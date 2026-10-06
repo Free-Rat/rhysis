@@ -1,2 +1,229 @@
 # paipes
 
+An executable demo of process dataflow: Nix packages the nodes and resolves the
+graph's executable paths; a small Rust engine routes JSON Lines between them.
+
+Run the original odd/even example:
+
+```sh
+nix run path:.
+# Fixed inputs make the branches easy to inspect:
+nix run path:. -- --input generator.value 17
+nix run path:. -- --input generator.value 18
+```
+
+The default graph is:
+
+```text
+generator.value -> condition.value
+                    odd  -> figlet.value -> text
+                    even -> cowsay.value -> text
+```
+
+The generator produces a random integer from 0 to 999 unless its optional
+`value` input is supplied. It wraps the number in a shared structured record.
+Only the selected renderer starts.
+
+Try fan-out, parallel execution, and a join:
+
+```sh
+nix run path:.#parallel -- --input generator.value 2
+```
+
+```text
+                  +-> square.value -> gather.square -+
+generator.value --+                                   +-> gather.value -> condition -> renderers
+                  +-> double.value -> gather.double -+
+```
+
+For `2`, square produces `4`, double produces `4`, and gather produces `8`.
+Square and double run concurrently; gather starts once both have completed.
+The runtime duplicates messages for fan-out and assembles inputs for the join.
+
+Every node has its own directory containing `default.nix` and `main.py`.
+Its interface is authored in Nix and serialized into `interface.json` by the
+package helper. Shared JSON Schema definitions are authored in
+`schemas/types.nix` and packaged by `schemas/default.nix`. A node declares:
+
+```nix
+inputs.value.schema = "${schemas.number-record}";
+outputs.odd.schema = "${schemas.number-record}";
+outputs.even.schema = "${schemas.number-record}";
+```
+
+Installed packages have this layout:
+
+```text
+bin/<executable>
+share/paipes/interface.json
+```
+
+The generated interface points to shared schema files in the Nix store.
+Nix tracks these references as part of the package closure, so the executable,
+interface, and schemas are available together. For example:
+
+```json
+{
+  "protocol": 1,
+  "execution": "one-shot",
+  "inputs": {"value": {"schema": "/nix/store/...-number-record.schema.json"}},
+  "outputs": {
+    "odd": {"schema": "/nix/store/...-number-record.schema.json"},
+    "even": {"schema": "/nix/store/...-number-record.schema.json"}
+  }
+}
+```
+
+Schemas are ordinary JSON Schema Draft 2020-12 documents. The record contains
+`value`, a nested `metadata` object, and a `history` array of records.
+`$defs` and local `$ref` reuse definitions for metadata and history entries.
+The schema also declares required fields, rejects additional fields, constrains
+number ranges and string lengths, requires unique tags, and enumerates allowed
+operations. Define additional record types in `schemas/types.nix`; Rust has
+no hardcoded list of payload types.
+
+Inspect the shared record schema:
+
+```sh
+nix build path:.#number-record-schema -o result-schema
+cat result-schema
+```
+
+The graph expressions live in `graphs/parity.nix` and `graphs/parallel.nix`.
+For example, a node entry is constructed with:
+
+```nix
+generator = {
+  executable = lib.getExe packages.generator;
+  interface = "${packages.generator}/share/paipes/interface.json";
+};
+```
+
+The flake serializes the graph with `builtins.toJSON` and `pkgs.writeText`.
+`nix run` builds its referenced packages and invokes the engine with the graph's
+store path. The engine reads JSON containing absolute store paths; it never
+evaluates Nix or searches for node executables on PATH.
+
+Inspect the resolved graph:
+
+```sh
+nix build path:.#graph -o result-graph
+cat result-graph
+```
+
+Nodes exchange one JSON object per line, with no IDs or correlation keys:
+
+```json
+{"port":"value","data":{"value":17,"metadata":{"label":"demo","tags":["number"]},"history":[{"operation":"seed","inputs":[17]}]}}
+```
+
+The condition emits:
+
+```json
+{"port":"odd","data":{"value":17,"metadata":{"label":"demo","tags":["number"]},"history":[{"operation":"seed","inputs":[17]}]}}
+```
+
+The runner changes the port to the destination input port when routing.
+For a join, stdin contains one record for each input:
+
+```json
+{"port":"double","data":{"value":4,"metadata":{"label":"demo","tags":["number"]},"history":[{"operation":"seed","inputs":[2]},{"operation":"double","inputs":[2]}]}}
+{"port":"square","data":{"value":4,"metadata":{"label":"demo","tags":["number"]},"history":[{"operation":"seed","inputs":[2]},{"operation":"square","inputs":[2]}]}}
+```
+
+Square and double preserve metadata and append a history entry. Gather adds
+the two values, requires identical metadata, concatenates both branch histories
+(including their shared seed entries), and appends a gather entry. Renderers
+extract the record's `value` and emit a plain string.
+
+Supply a complete structured input instead of a numeric seed:
+
+```sh
+nix run path:.#parallel -- --input generator.record \
+  '{"value":3,"metadata":{"label":"custom","tags":["example"]},"history":[{"operation":"seed","inputs":[3]}]}'
+```
+
+Supply either `generator.value` or `generator.record`, not both.
+
+Input record order has no meaning. The executable reads until EOF and addresses
+values by port name. All node stdout is JSON Lines, including renderer output:
+figlet and cowsay are wrapped in nodes that encode their multiline text as a
+JSON string. Node stderr is inherited for logs.
+
+The app uses `--text` to print exported strings for people. Select JSON Lines
+output from the engine instead:
+
+```sh
+nix run path:. -- --input generator.value 18 --json
+```
+
+The result has the form `{"port":"cowsay.text","data":"..."}`.
+
+Each invocation runs one DAG activation, and each node starts at most once.
+All required inputs must be available before it starts; optional inputs are
+declared with `"required": false`. Processes receive only their input records.
+The invocation itself supplies the correlation context, so node messages need
+no IDs. A node may emit at most one value per declared output port; conditional
+nodes may omit outputs. Exit and stdout EOF complete the activation.
+
+Before spawning any nodes, the engine checks graph and protocol versions,
+port names, cycles, required-input wiring, and schema identities. Connected
+ports must reference the exact same schema file path: the engine does not
+attempt to prove equivalence or subtyping between arbitrary schemas. Copying
+a schema to a different path does not establish compatibility.
+
+The Rust `jsonschema` library checks schema documents against the Draft 2020-12
+meta-schema and compiles each distinct schema once. CLI inputs, every node's
+inputs, and every node's outputs are validated. Errors identify the node/port,
+schema file, and failing payload location, such as `/metadata/tags/0`.
+Invalid outputs fail before being routed. Format validation is enabled;
+unknown formats fail schema compilation. HTTP and filesystem `$ref` retrieval
+are disabled; package reusable definitions inside a document with `$defs`
+and local references. Loading the declared schema file itself is supported.
+
+The demo's integer fields are constrained to -1,000,000 through 1,000,000.
+A transformation producing an out-of-range value fails validation. Other
+JSON Schema types and constraints can be declared without engine changes;
+JSON parsing still uses serde_json's ordinary numeric representation.
+
+An unselected branch with no input is skipped. A join that receives only some
+of its required inputs fails. Each input port has one writer; multiple producers
+must use distinct ports. Graphs are limited to 64 nodes, 256 edges, and 16 ports
+in each direction per node. Graph/interface/schema files and each node's total stdin
+and stdout are capped at 1 MiB.
+
+This is a bounded, one-shot DAG runner: it collects outputs before routing them
+and schedules nodes in parallel topological waves. It does not implement a
+persistent streaming scheduler, cycles, retries, process timeouts, or cancellation
+of other workers on failure.
+
+Build or invoke nodes independently:
+
+```sh
+nix run path:.#generator
+printf '{"port":"value","data":17}\n' | nix run path:.#generator
+# These commands test node executables directly; graph routing is in the engine.
+printf '{"port":"value","data":17}\n' | nix run path:.#generator | nix run path:.#condition
+nix build path:.#engine path:.#generator path:.#condition
+```
+
+Run the end-to-end tests and enter the Rust/Python development environment:
+
+```sh
+nix flake check path:.
+nix develop path:.
+cargo fmt --manifest-path engine/Cargo.toml
+cargo clippy --manifest-path engine/Cargo.toml -- -D warnings
+```
+
+The `path:.` syntax includes untracked files. To use the shorter `nix run .`
+form in this Git repository, first stage the flake and scripts:
+
+```sh
+git add flake.nix flake.lock engine nodes graphs schemas tests .gitignore README.md scripts
+nix run .
+```
+
+The earlier examples remain available as `hello`, `hello-pipeline`,
+`random-number`, `cow`, and `router` packages/apps; these legacy scripts do not
+implement the new node protocol.
