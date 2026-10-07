@@ -1,0 +1,75 @@
+# paipes
+
+Process dataflow graphs: Nix packages the nodes, a Rust engine routes JSON Lines messages between them, and visual tooling lets agents and humans build and watch graphs.
+
+## Graph structure
+
+**Node**:
+A Nix-packaged executable that reads input messages on stdin and writes output messages on stdout, one JSON object per line.
+_Avoid_: step, task, operator
+
+**Port**:
+A named input or output of a node. A message is always addressed to a port.
+_Avoid_: pin, socket, slot
+
+**Interface**:
+A node's declared ports, each with its schema and whether it is required, plus its execution mode and presentation metadata.
+_Avoid_: manifest, signature
+
+**Schema**:
+A JSON Schema document that a port's payload must satisfy. Two ports may be connected only if they reference the identical schema file.
+_Avoid_: type (when meaning the file)
+
+**Edge**:
+A connection from one node's output port to another node's input port. Identified by its destination endpoint (e.g. `gather.square`), since each input port has exactly one writer.
+_Avoid_: link, wire, connection
+
+**Join**:
+A node with more than one required input; it starts only once all of them have arrived.
+
+**Graph document**:
+The declarative JSON description of a graph: nodes named by catalog package, and edges. Says nothing about inputs or layout.
+_Avoid_: pipeline file, workflow
+
+**Graph version**:
+An immutable graph document identified by the hash of its content, optionally recording its parent version.
+_Avoid_: revision, snapshot
+
+**Ref**:
+A named, movable pointer to a graph version, shared by the agent and the human who edit it.
+_Avoid_: branch, tag
+
+**Layout**:
+Canvas positions for a graph's nodes, kept apart from the graph document; it never affects execution.
+
+## Packaging
+
+**Catalog**:
+The set of node packages a graph document may name, with each package's executable, interface and schemas.
+_Avoid_: registry, palette (the palette is the UI's view of the catalog)
+
+**Bundle**:
+A self-contained file holding a graph with its interfaces and schemas inlined, and optionally a run's event log. Lets a graph be viewed without access to the Nix store.
+_Avoid_: export, snapshot
+
+## Execution
+
+**Run**:
+One execution of a graph version with a given set of inputs, each node starting at most once.
+_Avoid_: job, execution, invocation
+
+**Run input**:
+A value supplied by a run for an input port that no edge feeds.
+_Avoid_: seed, parameter
+
+**Event**:
+A record of something the engine did during a run (a node started, a message crossed an edge, a node was skipped). Events are invisible to nodes.
+_Avoid_: log entry, trace
+
+**Event log**:
+The ordered events of one run; enough to replay the run without executing any node.
+_Avoid_: trace, history
+
+**Skipped node**:
+A node that never started because no branch selected it.
+_Avoid_: pruned, cancelled
