@@ -13,16 +13,6 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           schemas = import ./schemas { inherit pkgs; };
-          pythonScript = name: source: pkgs.writeTextFile {
-            inherit name;
-            destination = "/bin/${name}";
-            executable = true;
-            text = ''
-              #!${pkgs.python3}/bin/python3
-              ${builtins.readFile source}
-            '';
-            meta.mainProgram = name;
-          };
         in
         {
           engine = pkgs.rustPlatform.buildRustPackage {
@@ -31,10 +21,11 @@
             src = pkgs.lib.fileset.toSource {
               root = ./engine;
               fileset = pkgs.lib.fileset.unions [
-                ./engine/Cargo.toml ./engine/Cargo.lock ./engine/src
+                ./engine/Cargo.toml ./engine/Cargo.lock ./engine/crates
               ];
             };
             cargoLock.lockFile = ./engine/Cargo.lock;
+            cargoBuildFlags = [ "-p" "paipes" ];
             meta.mainProgram = "paipes";
           };
           generator = import ./nodes/generator { inherit pkgs schemas; };
@@ -54,17 +45,6 @@
               inherit (pkgs) lib;
               implement = import ./nodes/implement { inherit pkgs schemas; };
             }));
-
-          hello = pythonScript "hello" ./scripts/hello.py;
-          random-number = pythonScript "random-number" ./scripts/random_number.py;
-          router = pythonScript "route-number" ./scripts/route_number.py;
-          figlet = pkgs.figlet;
-
-          cow = pkgs.writeShellApplication {
-            name = "cow";
-            runtimeInputs = [ pkgs.cowsay ];
-            text = builtins.readFile ./scripts/cow.sh;
-          };
         });
 
       apps = forAllSystems (system:
@@ -88,12 +68,6 @@
             name = "implement-issues";
             text = ''
               exec ${packages.engine}/bin/paipes ${packages.implement-graph} --json "$@"
-            '';
-          };
-          helloPipeline = pkgs.writeShellApplication {
-            name = "hello-cow";
-            text = ''
-              ${packages.hello}/bin/hello | ${packages.cow}/bin/cow
             '';
           };
           issues = pkgs.writeShellApplication {
@@ -136,10 +110,6 @@
           engine = {
             type = "app";
             program = "${packages.engine}/bin/paipes";
-          };
-          hello-pipeline = {
-            type = "app";
-            program = "${helloPipeline}/bin/hello-cow";
           };
           # nix run .#tea -- issues create --title "..."
           tea = {

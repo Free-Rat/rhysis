@@ -207,13 +207,16 @@ printf '{"port":"value","data":17}\n' | nix run path:.#generator | nix run path:
 nix build path:.#engine path:.#generator path:.#condition
 ```
 
+The engine is a Cargo workspace under `engine/`: `crates/core` holds the graph,
+interface and message types, and `crates/engine` is the `paipes` CLI.
+
 Run the end-to-end tests and enter the Rust/Python development environment:
 
 ```sh
 nix flake check path:.
 nix develop path:.
-cargo fmt --manifest-path engine/Cargo.toml
-cargo clippy --manifest-path engine/Cargo.toml -- -D warnings
+cargo fmt --manifest-path engine/Cargo.toml --all
+cargo clippy --manifest-path engine/Cargo.toml --workspace -- -D warnings
 ```
 
 The `path:.` syntax includes untracked files. To use the shorter `nix run .`
@@ -223,7 +226,3 @@ form in this Git repository, first stage the flake and scripts:
 git add flake.nix flake.lock engine nodes graphs schemas tests .gitignore README.md scripts
 nix run .
 ```
-
-The earlier examples remain available as `hello`, `hello-pipeline`,
-`random-number`, `cow`, and `router` packages/apps; these legacy scripts do not
-implement the new node protocol.

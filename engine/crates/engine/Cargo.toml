@@ -1,0 +1,10 @@
+[package]
+name = "paipes"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+paipes-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jsonschema.workspace = true

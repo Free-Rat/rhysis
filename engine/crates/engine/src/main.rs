@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use paipes_core::{Endpoint, Graph, Interface, Message, Node, Port};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -10,64 +10,6 @@ type Result<T> = std::result::Result<T, String>;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_NODES: usize = 64;
 const MAX_PORTS: usize = 16;
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Node {
-    executable: String,
-    interface: String,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Endpoint {
-    node: String,
-    port: String,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Edge {
-    from: Endpoint,
-    to: Endpoint,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Graph {
-    version: u32,
-    nodes: BTreeMap<String, Node>,
-    edges: Vec<Edge>,
-    outputs: Vec<Endpoint>,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Port {
-    schema: String,
-    #[serde(default = "required")]
-    required: bool,
-}
-
-fn required() -> bool {
-    true
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Interface {
-    protocol: u32,
-    execution: String,
-    inputs: BTreeMap<String, Port>,
-    outputs: BTreeMap<String, Port>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Message {
-    port: String,
-    data: Value,
-}
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T> {
     let mut bytes = Vec::new();
