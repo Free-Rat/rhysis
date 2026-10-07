@@ -1,11 +1,14 @@
 { pkgs }:
-{ name, directory, inputs, outputs, replacements ? {} }:
+# label, description and category (and a port's description) are presentation
+# metadata for agents and the UI palette; the engine ignores them.
+{ name, directory, inputs, outputs, replacements ? {}
+, label ? null, description ? null, category ? null }:
 let
-  interface = pkgs.writeText "${name}-interface.json" (builtins.toJSON {
+  interface = pkgs.writeText "${name}-interface.json" (builtins.toJSON ({
     protocol = 1;
     execution = "one-shot";
     inherit inputs outputs;
-  });
+  } // pkgs.lib.filterAttrs (_: value: value != null) { inherit label description category; }));
 in
 pkgs.runCommand name { meta.mainProgram = name; } ''
   mkdir -p "$out/bin" "$out/share/paipes"

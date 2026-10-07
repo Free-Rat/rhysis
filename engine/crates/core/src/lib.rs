@@ -120,6 +120,9 @@ pub struct Port {
     pub schema: String,
     #[serde(default = "required")]
     pub required: bool,
+    /// Presentation metadata; the engine ignores it.
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 fn required() -> bool {
@@ -133,6 +136,13 @@ pub struct Interface {
     pub execution: String,
     pub inputs: BTreeMap<String, Port>,
     pub outputs: BTreeMap<String, Port>,
+    /// Presentation metadata for agents and the UI palette; the engine ignores it.
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

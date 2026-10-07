@@ -168,6 +168,30 @@ print(json.dumps({{"port": "value", "data": record}}))
         schema = json.loads(Path(shared).read_text())
         self.assertEqual(schema["properties"]["metadata"]["$ref"], "#/$defs/metadata")
 
+    def test_interfaces_carry_presentation_metadata(self):
+        for name, node in self.parallel["nodes"].items():
+            with self.subTest(node=name):
+                interface = json.loads(Path(node["interface"]).read_text())
+                for key in ("label", "description", "category"):
+                    self.assertTrue(interface[key])
+                for port in (*interface["inputs"].values(), *interface["outputs"].values()):
+                    self.assertTrue(port["description"])
+
+    def test_unknown_interface_fields_rejected(self):
+        for location in ("interface", "port"):
+            with self.subTest(location=location):
+                graph = copy.deepcopy(self.parity)
+                interface = json.loads(Path(graph["nodes"]["condition"]["interface"]).read_text())
+                target = interface if location == "interface" else interface["inputs"]["value"]
+                target["colour"] = "red"
+                path = self.root / "interface.json"
+                path.write_text(json.dumps(interface))
+                graph["nodes"]["condition"]["interface"] = str(path)
+                result = self.run_graph(graph)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("colour", result.stderr)
+                self.assertNotIn("[paipes] start", result.stderr)
+
     def test_structured_record_survives_branch_and_join(self):
         record = self.record(3)
         # Without the renderers, gather.value is unconnected and so the graph's output.
