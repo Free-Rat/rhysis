@@ -9,10 +9,29 @@
       forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
+      # Protocol-speaking nodes only; graph documents name them through the catalog.
+      paipesNodes = forAllSystems (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          schemas = import ./schemas { inherit pkgs; };
+        in
+        {
+          generator = import ./nodes/generator { inherit pkgs schemas; };
+          condition = import ./nodes/condition { inherit pkgs schemas; };
+          figlet = import ./nodes/figlet { inherit pkgs schemas; };
+          cowsay = import ./nodes/cowsay { inherit pkgs schemas; };
+          square = import ./nodes/square { inherit pkgs schemas; };
+          double = import ./nodes/double { inherit pkgs schemas; };
+          gather = import ./nodes/gather { inherit pkgs schemas; };
+        });
+
       packages = forAllSystems (system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
           schemas = import ./schemas { inherit pkgs; };
+          nodes = self.paipesNodes.${system};
+          catalog = import ./nodes/catalog.nix { inherit pkgs; };
+          implement = import ./nodes/implement { inherit pkgs schemas; };
         in
         {
           engine = pkgs.rustPlatform.buildRustPackage {
@@ -28,23 +47,18 @@
             cargoBuildFlags = [ "-p" "paipes" ];
             meta.mainProgram = "paipes";
           };
-          generator = import ./nodes/generator { inherit pkgs schemas; };
-          condition = import ./nodes/condition { inherit pkgs schemas; };
-          figlet-node = import ./nodes/figlet { inherit pkgs schemas; };
-          cowsay-node = import ./nodes/cowsay { inherit pkgs schemas; };
-          square = import ./nodes/square { inherit pkgs schemas; };
-          double = import ./nodes/double { inherit pkgs schemas; };
-          gather = import ./nodes/gather { inherit pkgs schemas; };
+          inherit (nodes) generator condition square double gather;
+          figlet-node = nodes.figlet;
+          cowsay-node = nodes.cowsay;
           number-record-schema = schemas.number-record;
-          graph = pkgs.writeText "parity-graph.json" (builtins.toJSON
-            (import ./graphs/parity.nix { inherit (pkgs) lib; packages = self.packages.${system}; }));
-          parallel-graph = pkgs.writeText "parallel-graph.json" (builtins.toJSON
-            (import ./graphs/parallel.nix { inherit (pkgs) lib; packages = self.packages.${system}; }));
+          catalog = catalog nodes;
+          # Implement nodes are parameterized per issue, so they get their own catalog.
+          implement-catalog = catalog (pkgs.lib.mapAttrs'
+            (issue: after: pkgs.lib.nameValuePair "implement-issue-${issue}"
+              (implement { issue = pkgs.lib.toInt issue; inherit after; }))
+            (builtins.fromJSON (builtins.readFile ./graphs/issues.json)));
           implement-graph = pkgs.writeText "implement-graph.json" (builtins.toJSON
-            (import ./graphs/implement.nix {
-              inherit (pkgs) lib;
-              implement = import ./nodes/implement { inherit pkgs schemas; };
-            }));
+            (import ./graphs/implement.nix { inherit (pkgs) lib; }));
         });
 
       apps = forAllSystems (system:
@@ -54,20 +68,23 @@
           pipeline = pkgs.writeShellApplication {
             name = "random-art";
             text = ''
-              exec ${packages.engine}/bin/paipes ${packages.graph} --text "$@"
+              exec ${packages.engine}/bin/paipes run ${./graphs/parity.json} \
+                --catalog ${packages.catalog} --text "$@"
             '';
           };
           parallel = pkgs.writeShellApplication {
             name = "parallel-art";
             text = ''
-              exec ${packages.engine}/bin/paipes ${packages.parallel-graph} --text "$@"
+              exec ${packages.engine}/bin/paipes run ${./graphs/parallel.json} \
+                --catalog ${packages.catalog} --text "$@"
             '';
           };
           # Run from the repository to implement: each node works in a git worktree.
           implement = pkgs.writeShellApplication {
             name = "implement-issues";
             text = ''
-              exec ${packages.engine}/bin/paipes ${packages.implement-graph} --json "$@"
+              exec ${packages.engine}/bin/paipes run ${packages.implement-graph} \
+                --catalog ${packages.implement-catalog} --json "$@"
             '';
           };
           issues = pkgs.writeShellApplication {
@@ -147,8 +164,9 @@
           demo = pkgs.runCommand "paipes-demo-check" {} ''
             ${pkgs.python3}/bin/python3 ${./tests/test_demo.py} \
               --engine ${packages.engine}/bin/paipes \
-              --parity ${packages.graph} \
-              --parallel ${packages.parallel-graph} -v
+              --catalog ${packages.catalog} \
+              --parity ${./graphs/parity.json} \
+              --parallel ${./graphs/parallel.json} -v
             touch "$out"
           '';
         });

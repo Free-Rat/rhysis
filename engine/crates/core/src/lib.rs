@@ -1,21 +1,43 @@
-//! Graph, interface and message types shared by the paipes engine and tools.
+//! Graph, catalog, interface and message types shared by the paipes engine and tools.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// A node's package reference. Only a catalog name today; an object form
+/// (e.g. `{"name": ..., "hash": ...}`) can be added as another variant.
 #[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Node {
-    pub executable: String,
-    pub interface: String,
+#[serde(untagged)]
+pub enum PackageRef {
+    Name(String),
+}
+
+impl PackageRef {
+    pub fn name(&self) -> &str {
+        match self {
+            PackageRef::Name(name) => name,
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DocumentNode {
+    pub package: PackageRef,
+}
+
+/// A node's port, written `[node, port]` in a graph document.
+#[derive(Clone, Deserialize)]
+#[serde(from = "(String, String)")]
 pub struct Endpoint {
     pub node: String,
     pub port: String,
+}
+
+impl From<(String, String)> for Endpoint {
+    fn from((node, port): (String, String)) -> Self {
+        Endpoint { node, port }
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -25,13 +47,71 @@ pub struct Edge {
     pub to: Endpoint,
 }
 
+/// The declarative graph as authored: nodes named by catalog package, and edges.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Graph {
+pub struct Document {
     pub version: u32,
+    pub nodes: BTreeMap<String, DocumentNode>,
+    pub edges: Vec<Edge>,
+}
+
+/// One catalog package, built by `nix build .#catalog`.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Package {
+    pub executable: String,
+    pub interface: String,
+    pub schemas: Vec<String>,
+    pub hash: String,
+}
+
+pub type Catalog = BTreeMap<String, Package>;
+
+#[derive(Clone)]
+pub struct Node {
+    pub executable: String,
+    pub interface: String,
+}
+
+/// A graph document whose packages have been looked up in a catalog.
+#[derive(Clone)]
+pub struct Graph {
     pub nodes: BTreeMap<String, Node>,
     pub edges: Vec<Edge>,
-    pub outputs: Vec<Endpoint>,
+}
+
+impl Document {
+    pub fn resolve(&self, catalog: &Catalog) -> Result<Graph, String> {
+        if self.version != 1 {
+            return Err(format!(
+                "unsupported graph document version {}; expected 1",
+                self.version
+            ));
+        }
+        let mut nodes = BTreeMap::new();
+        for (id, node) in &self.nodes {
+            let name = node.package.name();
+            let package = catalog.get(name).ok_or_else(|| {
+                let known: Vec<_> = catalog.keys().map(String::as_str).collect();
+                format!(
+                    "{id}: unknown package {name:?}; the catalog has: {}",
+                    known.join(", ")
+                )
+            })?;
+            nodes.insert(
+                id.clone(),
+                Node {
+                    executable: package.executable.clone(),
+                    interface: package.interface.clone(),
+                },
+            );
+        }
+        Ok(Graph {
+            nodes,
+            edges: self.edges.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -60,4 +140,43 @@ pub struct Interface {
 pub struct Message {
     pub port: String,
     pub data: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog() -> Catalog {
+        serde_json::from_str(
+            r#"{"square": {"executable": "/bin/square", "interface": "/i.json",
+                "schemas": ["/s.json"], "hash": "abc"}}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn resolves_package_names() {
+        let document: Document = serde_json::from_str(
+            r#"{"version": 1, "nodes": {"a": {"package": "square"}, "b": {"package": "square"}},
+                "edges": [{"from": ["a", "value"], "to": ["b", "value"]}]}"#,
+        )
+        .unwrap();
+        let graph = document.resolve(&catalog()).unwrap();
+        assert_eq!(graph.nodes["b"].executable, "/bin/square");
+        assert_eq!(graph.edges[0].from.node, "a");
+        assert_eq!(graph.edges[0].to.port, "value");
+    }
+
+    #[test]
+    fn unknown_package_names_the_node_and_package() {
+        let document: Document = serde_json::from_str(
+            r#"{"version": 1, "nodes": {"a": {"package": "sqare"}}, "edges": []}"#,
+        )
+        .unwrap();
+        let error = document.resolve(&catalog()).err().unwrap();
+        assert_eq!(
+            error,
+            r#"a: unknown package "sqare"; the catalog has: square"#
+        );
+    }
 }

@@ -1,4 +1,4 @@
-use paipes_core::{Endpoint, Graph, Interface, Message, Node, Port};
+use paipes_core::{Catalog, Document, Endpoint, Graph, Interface, Message, Node, Port};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -67,12 +67,8 @@ fn port<'a>(
 }
 
 fn validate(graph: &Graph) -> Result<(BTreeMap<String, Interface>, Schemas)> {
-    if graph.version != 1
-        || graph.nodes.is_empty()
-        || graph.nodes.len() > MAX_NODES
-        || graph.edges.len() > 256
-    {
-        return Err("expected graph version 1, 1–64 nodes, and at most 256 edges".into());
+    if graph.nodes.is_empty() || graph.nodes.len() > MAX_NODES || graph.edges.len() > 256 {
+        return Err("expected 1–64 nodes and at most 256 edges".into());
     }
     let mut interfaces = BTreeMap::new();
     let mut schemas = BTreeMap::new();
@@ -138,9 +134,6 @@ fn validate(graph: &Graph) -> Result<(BTreeMap<String, Interface>, Schemas)> {
                 edge.to.node, edge.to.port
             ));
         }
-    }
-    for ep in &graph.outputs {
-        port(&interfaces, ep, true)?;
     }
     let mut remaining: BTreeSet<_> = graph.nodes.keys().cloned().collect();
     while !remaining.is_empty() {
@@ -365,6 +358,7 @@ fn run(graph: &Graph, seeds: Vec<(Endpoint, Value)>) -> Result<Vec<Message>> {
         })?;
         for (name, messages) in results {
             for message in messages {
+                let mut routed = false;
                 for edge in graph
                     .edges
                     .iter()
@@ -374,12 +368,10 @@ fn run(graph: &Graph, seeds: Vec<(Endpoint, Value)>) -> Result<Vec<Message>> {
                         .get_mut(&edge.to.node)
                         .unwrap()
                         .insert(edge.to.port.clone(), message.data.clone());
+                    routed = true;
                 }
-                if graph
-                    .outputs
-                    .iter()
-                    .any(|ep| ep.node == name && ep.port == message.port)
-                {
+                // Unconnected output ports are the graph's outputs.
+                if !routed {
                     result.push(Message {
                         port: format!("{name}.{}", message.port),
                         data: message.data,
@@ -393,16 +385,21 @@ fn run(graph: &Graph, seeds: Vec<(Endpoint, Value)>) -> Result<Vec<Message>> {
 }
 
 fn main_result() -> Result<()> {
+    const USAGE: &str =
+        "usage: paipes run GRAPH.json --catalog CATALOG.json [--input NODE.PORT JSON] [--text|--json]";
     let mut args = std::env::args().skip(1);
-    let path = args
-        .next()
-        .ok_or("usage: paipes GRAPH.json [--input NODE.PORT JSON] [--text|--json]")?;
+    if args.next().as_deref() != Some("run") {
+        return Err(USAGE.into());
+    }
+    let path = args.next().ok_or(USAGE)?;
+    let mut catalog = None;
     let mut seeds = Vec::new();
     let mut text = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--text" => text = true,
             "--json" => text = false,
+            "--catalog" => catalog = Some(args.next().ok_or("--catalog requires a path")?),
             "--input" => {
                 let endpoint = args.next().ok_or("--input requires NODE.PORT and JSON")?;
                 let (node, p) = endpoint.split_once('.').ok_or("expected NODE.PORT")?;
@@ -421,7 +418,9 @@ fn main_result() -> Result<()> {
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
-    let graph = read_json(&path)?;
+    let catalog: Catalog = read_json(&catalog.ok_or(USAGE)?)?;
+    let document: Document = read_json(&path)?;
+    let graph = document.resolve(&catalog)?;
     let messages = run(&graph, seeds)?;
     let stdout = std::io::stdout();
     let mut out = stdout.lock();

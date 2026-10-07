@@ -10,6 +10,7 @@ import unittest
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--engine", required=True)
+parser.add_argument("--catalog", required=True)
 parser.add_argument("--parity", required=True)
 parser.add_argument("--parallel", required=True)
 args, unittest_args = parser.parse_known_args()
@@ -23,6 +24,7 @@ class Demo(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.parity = json.loads(Path(args.parity).read_text())
         self.parallel = json.loads(Path(args.parallel).read_text())
+        self.catalog = json.loads(Path(args.catalog).read_text())
 
     def script(self, name, body):
         path = self.root / name
@@ -30,16 +32,23 @@ class Demo(unittest.TestCase):
         path.chmod(0o755)
         return str(path)
 
-    def run_graph(self, graph, number=17, input_port="generator.value"):
-        path = self.root / "graph.json"
-        path.write_text(json.dumps(graph))
+    def run_graph(self, graph, number=17, input_port="generator.value", catalog=None):
+        return self.engine(graph, catalog, "--input", input_port, json.dumps(number))
+
+    def engine(self, graph, catalog=None, *extra):
+        path = self.root / "catalog.json"
+        path.write_text(json.dumps(catalog or self.catalog))
         return subprocess.run(
-            [args.engine, str(path), "--input", input_port, json.dumps(number)],
+            [args.engine, "run", self.write_graph(graph), "--catalog", str(path), *extra],
             capture_output=True, text=True, timeout=15,
         )
 
-    def output(self, graph, number):
-        result = self.run_graph(graph, number)
+    def package(self, catalog, graph, node):
+        """The catalog entry a graph's node resolves to, for tests to replace."""
+        return catalog[graph["nodes"][node]["package"]]
+
+    def output(self, graph, number, catalog=None):
+        result = self.run_graph(graph, number, catalog=catalog)
         self.assertEqual(result.returncode, 0, result.stderr)
         messages = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual(len(messages), 1)
@@ -69,9 +78,9 @@ class Demo(unittest.TestCase):
             self.assertIn(f"[paipes] start {name}", logs)
 
     def test_parallel_workers_overlap_and_receive_no_ids(self):
-        graph = copy.deepcopy(self.parallel)
+        catalog = copy.deepcopy(self.catalog)
         for name, other, operation in (("square", "double", "value ** 2"), ("double", "square", "value * 2")):
-            graph["nodes"][name]["executable"] = self.script(name, f'''
+            self.package(catalog, self.parallel, name)["executable"] = self.script(name, f'''
 import json, sys, time
 from pathlib import Path
 records = [json.loads(line) for line in sys.stdin]
@@ -88,15 +97,13 @@ record["value"] = {operation}
 record["history"].append({{"operation": {name!r}, "inputs": [value]}})
 print(json.dumps({{"port": "value", "data": record}}))
 ''')
-        message, _ = self.output(graph, 2)
+        message, _ = self.output(self.parallel, 2, catalog)
         self.assertIn("< 8 >", message["data"])
 
     def test_cycle_rejected_before_execution(self):
         graph = copy.deepcopy(self.parity)
-        graph["edges"].append({"from": {"node": "condition", "port": "odd"}, "to": {"node": "generator", "port": "record"}})
-        result = subprocess.run(
-            [args.engine, self.write_graph(graph)], capture_output=True, text=True, timeout=15
-        )
+        graph["edges"].append({"from": ["condition", "odd"], "to": ["generator", "record"]})
+        result = self.engine(graph)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cycle", result.stderr)
         self.assertNotIn("[paipes] start", result.stderr)
@@ -107,14 +114,15 @@ print(json.dumps({{"port": "value", "data": record}}))
         return str(path)
 
     def test_schema_mismatch_rejected_before_execution(self):
-        graph = copy.deepcopy(self.parity)
-        interface = json.loads(Path(graph["nodes"]["condition"]["interface"]).read_text())
-        renderer = json.loads(Path(graph["nodes"]["figlet"]["interface"]).read_text())
+        catalog = copy.deepcopy(self.catalog)
+        condition = self.package(catalog, self.parity, "condition")
+        interface = json.loads(Path(condition["interface"]).read_text())
+        renderer = json.loads(Path(self.package(catalog, self.parity, "figlet")["interface"]).read_text())
         interface["inputs"]["value"]["schema"] = renderer["outputs"]["text"]["schema"]
         path = self.root / "interface.json"
         path.write_text(json.dumps(interface))
-        graph["nodes"]["condition"]["interface"] = str(path)
-        result = self.run_graph(graph)
+        condition["interface"] = str(path)
+        result = self.run_graph(self.parity, catalog=catalog)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("schema mismatch", result.stderr)
         self.assertNotIn("[paipes] start", result.stderr)
@@ -131,9 +139,9 @@ print(json.dumps({{"port": "value", "data": record}}))
         ]
         for body, error in cases:
             with self.subTest(error=error):
-                graph = copy.deepcopy(self.parity)
-                graph["nodes"]["generator"]["executable"] = self.script("invalid", "import sys\nsys.stdin.read()\n" + body + "\n")
-                result = self.run_graph(graph)
+                catalog = copy.deepcopy(self.catalog)
+                self.package(catalog, self.parity, "generator")["executable"] = self.script("invalid", "import sys\nsys.stdin.read()\n" + body + "\n")
+                result = self.run_graph(self.parity, catalog=catalog)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(error, result.stderr)
 
@@ -146,8 +154,8 @@ print(json.dumps({{"port": "value", "data": record}}))
 
     def test_shared_schema_paths_in_generated_interfaces(self):
         interfaces = {
-            name: json.loads(Path(node["interface"]).read_text())
-            for name, node in self.parallel["nodes"].items()
+            name: json.loads(Path(self.package(self.catalog, self.parallel, name)["interface"]).read_text())
+            for name in self.parallel["nodes"]
         }
         shared = interfaces["generator"]["outputs"]["value"]["schema"]
         self.assertTrue(shared.startswith("/nix/store/"))
@@ -162,8 +170,11 @@ print(json.dumps({{"port": "value", "data": record}}))
 
     def test_structured_record_survives_branch_and_join(self):
         record = self.record(3)
+        # Without the renderers, gather.value is unconnected and so the graph's output.
         graph = copy.deepcopy(self.parallel)
-        graph["outputs"] = [{"node": "gather", "port": "value"}]
+        kept = {"generator", "square", "double", "gather"}
+        graph["nodes"] = {name: node for name, node in graph["nodes"].items() if name in kept}
+        graph["edges"] = [e for e in graph["edges"] if e["to"][0] in kept]
         result = self.run_graph(graph, record, "generator.record")
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(result.stdout)["data"]
@@ -171,7 +182,6 @@ print(json.dumps({{"port": "value", "data": record}}))
         self.assertEqual(output["metadata"], record["metadata"])
         self.assertEqual([step["operation"] for step in output["history"]], ["seed", "square", "seed", "double", "gather"])
         self.assertEqual(output["history"][-1]["inputs"], [9, 6])
-        self.assertIn("[paipes] start figlet", result.stderr)
 
     def test_nested_input_validation_before_execution(self):
         cases = []
@@ -211,22 +221,23 @@ print(json.dumps({{"port": "value", "data": record}}))
     def test_nested_output_validation_before_routing(self):
         record = self.record()
         record["metadata"]["tags"] = [False]
-        graph = copy.deepcopy(self.parity)
+        catalog = copy.deepcopy(self.catalog)
         message = json.dumps({"port": "value", "data": record})
-        graph["nodes"]["generator"]["executable"] = self.script("invalid-record", f"import sys\nsys.stdin.read()\nprint({message!r})\n")
-        result = self.run_graph(graph)
+        self.package(catalog, self.parity, "generator")["executable"] = self.script("invalid-record", f"import sys\nsys.stdin.read()\nprint({message!r})\n")
+        result = self.run_graph(self.parity, catalog=catalog)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("generator: output value: schema validation failed at /metadata/tags/0", result.stderr)
         self.assertNotIn("[paipes] start condition", result.stderr)
 
     def test_invalid_schema_rejected_before_execution(self):
-        graph = copy.deepcopy(self.parity)
-        interface = json.loads(Path(graph["nodes"]["generator"]["interface"]).read_text())
+        catalog = copy.deepcopy(self.catalog)
+        generator = self.package(catalog, self.parity, "generator")
+        interface = json.loads(Path(generator["interface"]).read_text())
         schema_path = self.root / "schema.json"
         interface["inputs"]["value"]["schema"] = str(schema_path)
         interface_path = self.root / "interface.json"
         interface_path.write_text(json.dumps(interface))
-        graph["nodes"]["generator"]["interface"] = str(interface_path)
+        generator["interface"] = str(interface_path)
         for schema, error in (
             ({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "made-up"}, "invalid schema"),
             ({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "minLength": "bad"}, "invalid schema"),
@@ -235,30 +246,31 @@ print(json.dumps({{"port": "value", "data": record}}))
         ):
             with self.subTest(schema=schema):
                 schema_path.write_text(json.dumps(schema))
-                result = self.run_graph(graph)
+                result = self.run_graph(self.parity, catalog=catalog)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(error, result.stderr)
                 self.assertNotIn("[paipes] start", result.stderr)
 
     def test_identical_copy_is_not_the_shared_schema(self):
-        graph = copy.deepcopy(self.parity)
-        interface = json.loads(Path(graph["nodes"]["condition"]["interface"]).read_text())
+        catalog = copy.deepcopy(self.catalog)
+        condition = self.package(catalog, self.parity, "condition")
+        interface = json.loads(Path(condition["interface"]).read_text())
         schema = Path(interface["inputs"]["value"]["schema"])
         copied = self.root / "copy.schema.json"
         copied.write_bytes(schema.read_bytes())
         interface["inputs"]["value"]["schema"] = str(copied)
         path = self.root / "interface.json"
         path.write_text(json.dumps(interface))
-        graph["nodes"]["condition"]["interface"] = str(path)
-        result = self.run_graph(graph)
+        condition["interface"] = str(path)
+        result = self.run_graph(self.parity, catalog=catalog)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("schema mismatch", result.stderr)
         self.assertNotIn("[paipes] start", result.stderr)
 
     def test_incomplete_join_is_an_error(self):
-        graph = copy.deepcopy(self.parallel)
-        graph["nodes"]["square"]["executable"] = self.script("silent", "import sys\nsys.stdin.read()\n")
-        result = self.run_graph(graph)
+        catalog = copy.deepcopy(self.catalog)
+        self.package(catalog, self.parallel, "square")["executable"] = self.script("silent", "import sys\nsys.stdin.read()\n")
+        result = self.run_graph(self.parallel, catalog=catalog)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("incomplete join", result.stderr)
 
@@ -266,13 +278,28 @@ print(json.dumps({{"port": "value", "data": record}}))
         for error in ("unknown", "multiple"):
             graph = copy.deepcopy(self.parity)
             if error == "unknown":
-                graph["edges"][0]["from"]["port"] = "missing"
+                graph["edges"][0]["from"][1] = "missing"
             else:
                 graph["edges"].append(copy.deepcopy(graph["edges"][0]))
             result = self.run_graph(graph)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(error, result.stderr)
             self.assertNotIn("[paipes] start", result.stderr)
+
+    def test_unknown_package_rejected_before_execution(self):
+        graph = copy.deepcopy(self.parity)
+        graph["nodes"]["figlet"]["package"] = "toilet"
+        result = self.run_graph(graph)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('figlet: unknown package "toilet"', result.stderr)
+        self.assertNotIn("[paipes] start", result.stderr)
+
+    def test_document_rejects_resolved_node_fields(self):
+        graph = copy.deepcopy(self.parity)
+        graph["nodes"]["generator"] = self.package(self.catalog, self.parity, "generator")
+        result = self.run_graph(graph)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown field", result.stderr)
 
 
 if __name__ == "__main__":

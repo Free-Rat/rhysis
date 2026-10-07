@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "nodes": {
+    "generator": {"package": "generator"},
+    "condition": {"package": "condition"},
+    "figlet": {"package": "figlet"},
+    "cowsay": {"package": "cowsay"}
+  },
+  "edges": [
+    {"from": ["generator", "value"], "to": ["condition", "value"]},
+    {"from": ["condition", "odd"], "to": ["figlet", "value"]},
+    {"from": ["condition", "even"], "to": ["cowsay", "value"]}
+  ]
+}

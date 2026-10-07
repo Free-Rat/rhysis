@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "nodes": {
+    "generator": {"package": "generator"},
+    "square": {"package": "square"},
+    "double": {"package": "double"},
+    "gather": {"package": "gather"},
+    "condition": {"package": "condition"},
+    "figlet": {"package": "figlet"},
+    "cowsay": {"package": "cowsay"}
+  },
+  "edges": [
+    {"from": ["generator", "value"], "to": ["square", "value"]},
+    {"from": ["generator", "value"], "to": ["double", "value"]},
+    {"from": ["square", "value"], "to": ["gather", "square"]},
+    {"from": ["double", "value"], "to": ["gather", "double"]},
+    {"from": ["gather", "value"], "to": ["condition", "value"]},
+    {"from": ["condition", "odd"], "to": ["figlet", "value"]},
+    {"from": ["condition", "even"], "to": ["cowsay", "value"]}
+  ]
+}

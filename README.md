@@ -1,7 +1,8 @@
 # paipes
 
-An executable demo of process dataflow: Nix packages the nodes and resolves the
-graph's executable paths; a small Rust engine routes JSON Lines between them.
+An executable demo of process dataflow: Nix packages the nodes into a catalog,
+JSON graph documents name them, and a small Rust engine routes JSON Lines
+between them.
 
 Run the original odd/even example:
 
@@ -89,27 +90,36 @@ nix build path:.#number-record-schema -o result-schema
 cat result-schema
 ```
 
-The graph expressions live in `graphs/parity.nix` and `graphs/parallel.nix`.
-For example, a node entry is constructed with:
+The graphs are JSON documents, `graphs/parity.json` and `graphs/parallel.json`.
+Nodes name a catalog package; edges join `[node, port]` endpoints:
 
-```nix
-generator = {
-  executable = lib.getExe packages.generator;
-  interface = "${packages.generator}/share/paipes/interface.json";
-};
+```json
+{
+  "version": 1,
+  "nodes": {
+    "generator": {"package": "generator"},
+    "condition": {"package": "condition"}
+  },
+  "edges": [{"from": ["generator", "value"], "to": ["condition", "value"]}]
+}
 ```
 
-The flake serializes the graph with `builtins.toJSON` and `pkgs.writeText`.
-`nix run` builds its referenced packages and invokes the engine with the graph's
-store path. The engine reads JSON containing absolute store paths; it never
-evaluates Nix or searches for node executables on PATH.
+A document carries no inputs: unconnected input ports are supplied with
+`--input`, and unconnected output ports are the graph's outputs.
 
-Inspect the resolved graph:
+The flake output `paipesNodes.<system>.<name>` holds the node packages.
+`nix build .#catalog` maps each name to its executable, interface, schemas and
+store hash. The engine resolves a document by looking names up in the catalog;
+an unknown package name fails before any node starts. It never evaluates Nix or
+searches for node executables on PATH:
 
 ```sh
-nix build path:.#graph -o result-graph
-cat result-graph
+nix build path:.#catalog -o result-catalog
+cat result-catalog
+nix run path:.#engine -- run graphs/parity.json --catalog result-catalog --input generator.value 17
 ```
+
+Adding a node means adding it to `paipesNodes` and rebuilding the catalog.
 
 Nodes exchange one JSON object per line, with no IDs or correlation keys:
 
@@ -207,8 +217,8 @@ printf '{"port":"value","data":17}\n' | nix run path:.#generator | nix run path:
 nix build path:.#engine path:.#generator path:.#condition
 ```
 
-The engine is a Cargo workspace under `engine/`: `crates/core` holds the graph,
-interface and message types, and `crates/engine` is the `paipes` CLI.
+The engine is a Cargo workspace under `engine/`: `crates/core` holds the graph
+document, catalog, interface and message types, and `crates/engine` is the `paipes` CLI.
 
 Run the end-to-end tests and enter the Rust/Python development environment:
 
