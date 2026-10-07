@@ -14,6 +14,21 @@ in
     type = "string";
   };
 
+  # A Forgejo issue implemented on its own branch; commit hashes are full SHA-1.
+  issue-result = {
+    "$schema" = draft;
+    "$id" = "urn:paipes:issue-result:v1";
+    type = "object";
+    required = [ "issue" "branch" "base" "commit" ];
+    additionalProperties = false;
+    properties = {
+      issue = { type = "integer"; minimum = 1; };
+      branch = { type = "string"; minLength = 1; };
+      base = { type = "string"; pattern = "^[0-9a-f]{40}$"; };
+      commit = { type = "string"; pattern = "^[0-9a-f]{40}$"; };
+    };
+  };
+
   number-record = {
     "$schema" = draft;
     "$id" = "urn:paipes:number-record:v1";

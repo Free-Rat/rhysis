@@ -49,6 +49,11 @@
             (import ./graphs/parity.nix { inherit (pkgs) lib; packages = self.packages.${system}; }));
           parallel-graph = pkgs.writeText "parallel-graph.json" (builtins.toJSON
             (import ./graphs/parallel.nix { inherit (pkgs) lib; packages = self.packages.${system}; }));
+          implement-graph = pkgs.writeText "implement-graph.json" (builtins.toJSON
+            (import ./graphs/implement.nix {
+              inherit (pkgs) lib;
+              implement = import ./nodes/implement { inherit pkgs schemas; };
+            }));
 
           hello = pythonScript "hello" ./scripts/hello.py;
           random-number = pythonScript "random-number" ./scripts/random_number.py;
@@ -78,10 +83,38 @@
               exec ${packages.engine}/bin/paipes ${packages.parallel-graph} --text "$@"
             '';
           };
+          # Run from the repository to implement: each node works in a git worktree.
+          implement = pkgs.writeShellApplication {
+            name = "implement-issues";
+            text = ''
+              exec ${packages.engine}/bin/paipes ${packages.implement-graph} --json "$@"
+            '';
+          };
           helloPipeline = pkgs.writeShellApplication {
             name = "hello-cow";
             text = ''
               ${packages.hello}/bin/hello | ${packages.cow}/bin/cow
+            '';
+          };
+          issues = pkgs.writeShellApplication {
+            name = "issues";
+            runtimeInputs = [ pkgs.tea ];
+            text = ''
+              exec tea issues "$@"
+            '';
+          };
+          login = pkgs.writeShellApplication {
+            name = "login";
+            runtimeInputs = [ pkgs.tea ];
+            text = ''
+              if [ $# -lt 1 ]; then
+                echo "usage: nix run .#login -- <forgejo-token>" >&2
+                echo "create one at https://git.free-rat.dev/user/settings/applications" >&2
+                echo "scopes: read/write on 'issue' and 'repository'" >&2
+                exit 1
+              fi
+              tea login add --name free-rat --url https://git.free-rat.dev --token "$1"
+              tea login list
             '';
           };
         in
@@ -95,6 +128,11 @@
             type = "app";
             program = "${parallel}/bin/parallel-art";
           };
+          # nix run path:.#implement
+          implement = {
+            type = "app";
+            program = "${implement}/bin/implement-issues";
+          };
           engine = {
             type = "app";
             program = "${packages.engine}/bin/paipes";
@@ -103,12 +141,31 @@
             type = "app";
             program = "${helloPipeline}/bin/hello-cow";
           };
+          # nix run .#tea -- issues create --title "..."
+          tea = {
+            type = "app";
+            program = pkgs.lib.getExe pkgs.tea;
+          };
+          # nix run .#issues -- list
+          issues = {
+            type = "app";
+            program = "${issues}/bin/issues";
+          };
+          # nix run .#login -- <token>
+          login = {
+            type = "app";
+            program = "${login}/bin/login";
+          };
         });
 
       devShells = forAllSystems (system:
         let pkgs = nixpkgs.legacyPackages.${system}; in {
           default = pkgs.mkShell {
-            packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.python3 ];
+            packages = [
+              pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.python3
+              # Issue tracker (Forgejo); see docs/agents/issue-tracker.md.
+              pkgs.tea pkgs.jq pkgs.curl
+            ];
           };
         });
 
