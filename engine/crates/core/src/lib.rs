@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 /// A node's package reference. Only a catalog name today; an object form
 /// (e.g. `{"name": ..., "hash": ...}`) can be added as another variant.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum PackageRef {
     Name(String),
@@ -20,15 +20,15 @@ impl PackageRef {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentNode {
     pub package: PackageRef,
 }
 
 /// A node's port, written `[node, port]` in a graph document.
-#[derive(Clone, Deserialize)]
-#[serde(from = "(String, String)")]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(from = "(String, String)", into = "(String, String)")]
 pub struct Endpoint {
     pub node: String,
     pub port: String,
@@ -40,7 +40,18 @@ impl From<(String, String)> for Endpoint {
     }
 }
 
-#[derive(Clone, Deserialize)]
+impl From<Endpoint> for (String, String) {
+    fn from(ep: Endpoint) -> Self {
+        (ep.node, ep.port)
+    }
+}
+impl Endpoint {
+    pub fn id(&self) -> String {
+        format!("{}.{}", self.node, self.port)
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edge {
     pub from: Endpoint,
@@ -48,7 +59,7 @@ pub struct Edge {
 }
 
 /// The declarative graph as authored: nodes named by catalog package, and edges.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
     pub version: u32,
@@ -57,7 +68,7 @@ pub struct Document {
 }
 
 /// One catalog package, built by `nix build .#catalog`.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Package {
     pub executable: String,
@@ -114,7 +125,7 @@ impl Document {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Port {
     pub schema: String,
@@ -129,7 +140,7 @@ fn required() -> bool {
     true
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Interface {
     pub protocol: u32,
@@ -189,4 +200,89 @@ mod tests {
             r#"a: unknown package "sqare"; the catalog has: square"#
         );
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ValidationError {
+    pub error: Box<str>,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<Box<str>>,
+}
+impl ValidationError {
+    pub fn new(kind: &str, message: impl Into<String>) -> Self {
+        Self {
+            error: kind.into(),
+            message: message.into(),
+            node: None,
+            port: None,
+            edge: None,
+            from: None,
+            to: None,
+        }
+    }
+    pub fn node(mut self, node: &str) -> Self {
+        self.node = Some(node.into());
+        self
+    }
+    pub fn port(mut self, port: &str) -> Self {
+        self.port = Some(port.into());
+        self
+    }
+    pub fn edge(mut self, edge: &Edge) -> Self {
+        self.edge = Some(edge.to.id().into());
+        self.from = Some(edge.from.id().into());
+        self.to = Some(edge.to.id().into());
+        self
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct BundleNode {
+    pub package: String,
+    pub hash: String,
+    pub interface: Interface,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Bundle {
+    pub version: u32,
+    pub graph: Document,
+    pub hash: String,
+    pub nodes: BTreeMap<String, BundleNode>,
+    pub schemas: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<Event>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Value>,
+}
+/// Protocol 1 envelope; timestamp is Unix milliseconds.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Event {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub run: String,
+    pub timestamp: u64,
+    #[serde(flatten)]
+    pub fields: BTreeMap<String, Value>,
+}
+/// Normalize semantic content, including order-independent edges.
+pub fn normalized_document(document: &Document) -> Value {
+    let mut value = serde_json::to_value(document).expect("document serialization");
+    let edges = value["edges"].as_array_mut().unwrap();
+    edges.sort_by_key(|edge| serde_json::to_string(edge).unwrap());
+    value
+}
+pub fn graph_hash(document: &Document) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&normalized_document(document)).unwrap())
+    )
 }
