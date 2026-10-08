@@ -1,0 +1,346 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { GraphCanvas } from '../components/GraphCanvas'
+import { Inspector } from '../components/Inspector'
+import { NodeList } from '../components/NodeList'
+import { ReplayBar } from '../components/ReplayBar'
+import { type Selection, buildFlowElements, nodeListRows } from '../flow'
+import { layoutGraph, parseLayoutSidecar, type Positions } from '../layout'
+import { nextStep, nextTick, replay, upsertEvent, type RunState } from '../reducer'
+import { openRunEvents } from '../sse'
+import { type Bundle, type Event } from '../types'
+
+export type ViewerProps = {
+  bundle: Bundle
+  title: string
+  subtitle?: string
+  initialEvents?: Event[]
+  liveRunId?: string
+  statusHint?: string
+  runForm?: ReactNode
+  banner?: { kind: 'info' | 'error'; text: string } | null
+  onOpenOther?: () => void
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
+}
+
+export function Viewer({
+  bundle,
+  title,
+  subtitle,
+  initialEvents,
+  liveRunId,
+  statusHint,
+  runForm,
+  banner,
+  onOpenOther,
+}: ViewerProps) {
+  const [events, setEvents] = useState<Event[]>(() => initialEvents ?? [])
+  const [cursor, setCursor] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [following, setFollowing] = useState(Boolean(liveRunId))
+  const [selection, setSelection] = useState<Selection>(null)
+  const [positions, setPositions] = useState<Positions>({})
+  const [layoutEpoch, setLayoutEpoch] = useState(0)
+  const [sidecar, setSidecar] = useState<Positions>({})
+  const [sidecarName, setSidecarName] = useState<string | null>(null)
+  const [flash, setFlash] = useState<ReadonlySet<string>>(new Set())
+  const [liveError, setLiveError] = useState<string | null>(null)
+  const layoutInput = useRef<HTMLInputElement>(null)
+  const startedRef = useRef(false)
+
+  const run: RunState = useMemo(() => replay(bundle.graph, events, cursor), [bundle, events, cursor])
+  const elements = useMemo(
+    () => buildFlowElements(bundle, run, positions, selection, flash),
+    [bundle, run, positions, selection, flash],
+  )
+  const rows = useMemo(() => nodeListRows(bundle, run), [bundle, run])
+  const total = events.length
+
+  // Layout: bundle positions or a sidecar override auto-layout (read-only).
+  useEffect(() => {
+    let cancelled = false
+    setPositions({})
+    layoutGraph(bundle, sidecar)
+      .then((next) => {
+        if (cancelled) return
+        setPositions(next)
+        setLayoutEpoch((epoch) => epoch + 1)
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        setLiveError(`auto-layout failed: ${error instanceof Error ? error.message : String(error)}`)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [bundle, sidecar])
+
+  // Live run: one SSE stream, folded through the same reducer as replay.
+  const sawRunFinished = useRef(false)
+  useEffect(() => {
+    if (!liveRunId) return
+    sawRunFinished.current = false
+    const source = openRunEvents(
+      liveRunId,
+      (event, offset) => {
+        setLiveError(null)
+        if (event.type === 'run.finished') {
+          sawRunFinished.current = true
+          source.close()
+        }
+        setEvents((previous) => upsertEvent(previous, event, offset))
+      },
+      () => {
+        // The server closes a finished stream after replaying the log; that is
+        // not an error, only a disconnect mid-run is.
+        if (sawRunFinished.current) {
+          source.close()
+          return
+        }
+        setLiveError('Live connection lost; reconnecting from the last event…')
+      },
+    )
+    return () => source.close()
+  }, [liveRunId])
+
+  // Following the live tail keeps the cursor at the end of the log.
+  useEffect(() => {
+    if (following) setCursor(events.length)
+  }, [following, events])
+
+  // Replay of a recorded log: open by playing it through once.
+  useEffect(() => {
+    if (startedRef.current || liveRunId) return
+    startedRef.current = true
+    if (!initialEvents || initialEvents.length === 0) return
+    if (prefersReducedMotion()) {
+      setCursor(initialEvents.length)
+      return
+    }
+    setPlaying(true)
+  }, [initialEvents, liveRunId])
+
+  // Play advances a whole transfer wave per tick so bursts animate honestly.
+  useEffect(() => {
+    if (!playing) return
+    if (cursor >= total) {
+      setPlaying(false)
+      return
+    }
+    const isTransfer = events[cursor]?.type === 'edge.transferred'
+    const delay = isTransfer ? 620 : 170
+    const timer = setTimeout(() => {
+      setCursor((previous) => Math.max(previous, nextTick(events, previous)))
+    }, delay)
+    return () => clearTimeout(timer)
+  }, [playing, cursor, total, events])
+
+  // The canvas flashes the edges of the wave currently under the cursor.
+  useEffect(() => {
+    if (run.wave.length === 0 || cursor === 0) return
+    setFlash(new Set(run.wave))
+    const timer = setTimeout(() => setFlash(new Set()), 950)
+    return () => clearTimeout(timer)
+  }, [run.waveIndex, cursor, run.wave])
+
+  const scrub = useCallback((next: number) => {
+    setPlaying(false)
+    setFollowing(false)
+    setCursor(Math.max(0, next))
+  }, [])
+
+  const step = useCallback(
+    (delta: number) => {
+      setPlaying(false)
+      setFollowing(false)
+      setCursor((previous) =>
+        delta > 0 ? nextStep(events, previous) : Math.max(0, previous + delta),
+      )
+    },
+    [events],
+  )
+
+  const playToggle = useCallback(() => {
+    setFollowing(false)
+    setPlaying((previous) => {
+      if (!previous && cursor >= total) setCursor(0)
+      return !previous
+    })
+  }, [cursor, total])
+
+  const restart = useCallback(() => {
+    setPlaying(false)
+    setFollowing(false)
+    setCursor(0)
+  }, [])
+
+  const follow = useCallback(() => {
+    if (!liveRunId) return
+    setPlaying(false)
+    setFollowing(true)
+  }, [liveRunId])
+
+  // Keyboard: space plays/pauses, arrows step, Home/End jump.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
+      if (event.key === ' ') {
+        event.preventDefault()
+        playToggle()
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        step(1)
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        step(-1)
+      } else if (event.key === 'Home') {
+        event.preventDefault()
+        restart()
+      } else if (event.key === 'End') {
+        event.preventDefault()
+        if (liveRunId) follow()
+        else scrub(total)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [playToggle, step, restart, follow, scrub, total, liveRunId])
+
+  const onSidecarFile = async (file: File | null) => {
+    if (!file) return
+    try {
+      const raw: unknown = JSON.parse(await file.text())
+      setSidecar(parseLayoutSidecar(raw))
+      setSidecarName(file.name)
+    } catch (error) {
+      setLiveError(
+        `layout sidecar rejected: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+
+  const lastEvent = cursor > 0 ? events[cursor - 1] : undefined
+  const nodeStatusMap = Object.fromEntries(
+    Object.entries(run.nodes).map(([id, state]) => [id, state.status]),
+  )
+
+  return (
+    <div className="viewer">
+      <header className="top-bar">
+        <div className="brand">
+          <span className="brand-name">paipes</span>
+          <span className="brand-kind">viewer</span>
+        </div>
+        <div className="top-title">
+          <strong>{title}</strong>
+          {subtitle ? <span className="muted mono">{subtitle}</span> : null}
+          {statusHint ? (
+            <span className={`status-chip run-${run.status === 'idle' ? statusHint : run.status}`}>run {run.status === 'idle' ? statusHint : run.status}</span>
+          ) : null}
+        </div>
+        <div className="top-actions">
+          {onOpenOther ? (
+            <button type="button" className="tool-button" onClick={onOpenOther}>
+              Open bundle…
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="tool-button"
+            onClick={() => layoutInput.current?.click()}
+            title="Load <graph>.layout.json positions"
+          >
+            Layout…
+          </button>
+          <input
+            ref={layoutInput}
+            type="file"
+            accept="application/json,.json"
+            hidden
+            onChange={(event) => {
+              void onSidecarFile(event.target.files?.[0] ?? null)
+              event.target.value = ''
+            }}
+          />
+          {sidecarName ? (
+            <button
+              type="button"
+              className="tool-button"
+              onClick={() => {
+                setSidecar({})
+                setSidecarName(null)
+              }}
+              title="Drop the sidecar and fall back to auto-layout"
+            >
+              {sidecarName} ×
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      {banner ? <div className={`banner ${banner.kind}`}>{banner.text}</div> : null}
+      {liveError ? <div className="banner error">{liveError}</div> : null}
+
+      <div className="viewer-body">
+        <NodeList
+          bundle={bundle}
+          run={run}
+          rows={rows}
+          selection={selection}
+          onSelect={setSelection}
+          extra={
+            runForm ? (
+              <div className="side-section">{runForm}</div>
+            ) : null
+          }
+        />
+        <main className="canvas-wrap">
+          {Object.keys(positions).length === 0 ? (
+            <div className="loading">laying out graph…</div>
+          ) : (
+            <GraphCanvas
+              elements={elements}
+              onSelect={setSelection}
+              layoutEpoch={layoutEpoch}
+            />
+          )}
+        </main>
+        <Inspector bundle={bundle} run={run} selection={selection} onSelect={setSelection} />
+      </div>
+
+      {total > 0 || liveRunId ? (
+        <ReplayBar
+          run={run}
+          total={total}
+          playing={playing}
+          following={following}
+          live={Boolean(liveRunId)}
+          lastEventType={lastEvent?.type}
+          onScrub={scrub}
+          onStep={step}
+          onPlayToggle={playToggle}
+          onRestart={restart}
+          onFollow={follow}
+        />
+      ) : null}
+
+      <div
+        id="paipes-state"
+        hidden
+        data-run-status={run.status}
+        data-cursor={cursor}
+        data-total={total}
+        data-wave-index={run.waveIndex}
+        data-nodes={JSON.stringify(nodeStatusMap)}
+        data-positions={JSON.stringify(positions)}
+        data-selected={selection ? JSON.stringify(selection) : ''}
+      />
+    </div>
+  )
+}

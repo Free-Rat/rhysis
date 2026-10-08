@@ -44,9 +44,41 @@
               ];
             };
             cargoLock.lockFile = ./engine/Cargo.lock;
-            cargoBuildFlags = [ "-p" "paipes" ];
+            cargoBuildFlags = [ "-p" "paipes" "-p" "paipes-server" ];
             meta.mainProgram = "paipes";
           };
+          ui = pkgs.buildNpmPackage {
+            pname = "paipes-ui";
+            version = "0.1.0";
+            src = pkgs.lib.fileset.toSource {
+              root = ./ui;
+              fileset = pkgs.lib.fileset.unions [
+                ./ui/package.json ./ui/package-lock.json ./ui/index.html
+                ./ui/tsconfig.json ./ui/vite.config.ts ./ui/src ./ui/public
+              ];
+            };
+            npmDepsHash = "sha256-DLlSgWcj/nvxR2Qi8zIIeE4UMVdeQ3W3W+fBiCDPy0Y=";
+            doCheck = true;
+            checkPhase = "npm test";
+            installPhase = "mkdir -p $out; cp -r dist/. $out/";
+          };
+          server = pkgs.writeShellApplication {
+            name = "paipes-server";
+            text = ''
+              exec ${self.packages.${system}.engine}/bin/paipes-server \
+                --catalog ${self.packages.${system}.catalog} \
+                --engine ${self.packages.${system}.engine}/bin/paipes \
+                --ui ${self.packages.${system}.ui} "$@"
+            '';
+          };
+          parity-bundle = pkgs.runCommand "parity.bundle.json" {} ''
+            ${self.packages.${system}.engine}/bin/paipes bundle ${./graphs/parity.json} \
+              --catalog ${self.packages.${system}.catalog} > "$out"
+          '';
+          parallel-bundle = pkgs.runCommand "parallel.bundle.json" {} ''
+            ${self.packages.${system}.engine}/bin/paipes bundle ${./graphs/parallel.json} \
+              --catalog ${self.packages.${system}.catalog} > "$out"
+          '';
           inherit (nodes) generator condition square double gather;
           figlet-node = nodes.figlet;
           cowsay-node = nodes.cowsay;
@@ -128,6 +160,10 @@
             type = "app";
             program = "${packages.engine}/bin/paipes";
           };
+          server = {
+            type = "app";
+            program = "${packages.server}/bin/paipes-server";
+          };
           # nix run .#tea -- issues create --title "..."
           tea = {
             type = "app";
@@ -151,7 +187,7 @@
             packages = [
               pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.python3
               # Issue tracker (Forgejo); see docs/agents/issue-tracker.md.
-              pkgs.tea pkgs.jq pkgs.curl
+              pkgs.tea pkgs.jq pkgs.curl pkgs.nodejs
             ];
           };
         });
@@ -161,6 +197,15 @@
           pkgs = nixpkgs.legacyPackages.${system};
           packages = self.packages.${system};
         in {
+          ui = packages.ui;
+          server = pkgs.runCommand "paipes-server-check" {} ''
+            ${pkgs.python3}/bin/python3 ${./tests/test_server.py} \
+              --server ${packages.engine}/bin/paipes-server \
+              --engine ${packages.engine}/bin/paipes \
+              --catalog ${packages.catalog} \
+              --parallel ${./graphs/parallel.json} -v
+            touch "$out"
+          '';
           demo = pkgs.runCommand "paipes-demo-check" {} ''
             ${pkgs.python3}/bin/python3 ${./tests/test_demo.py} \
               --engine ${packages.engine}/bin/paipes \

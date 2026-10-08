@@ -218,7 +218,7 @@ nix build path:.#engine path:.#generator path:.#condition
 ```
 
 The engine is a Cargo workspace under `engine/`: `crates/core` holds the graph
-document, catalog, interface and message types, and `crates/engine` is the `paipes` CLI.
+document, catalog, interface, bundle, event and message types; `crates/engine` is the `paipes` CLI and shared validation/scheduler library; `crates/server` is the HTTP server.
 
 Run the end-to-end tests and enter the Rust/Python development environment:
 
@@ -236,3 +236,104 @@ form in this Git repository, first stage the flake and scripts:
 git add flake.nix flake.lock engine nodes graphs schemas tests .gitignore README.md scripts
 nix run .
 ```
+
+Check a graph without executing nodes:
+
+```sh
+nix run path:.#engine -- check graphs/parallel.json --catalog result-catalog
+# Check a concrete run, including missing required run parameters:
+nix run path:.#engine -- check graphs/parallel.json --catalog result-catalog \
+  --require-inputs --input generator.value 2
+```
+
+`check` prints `{"errors": [...]}` and exits nonzero on invalid graphs or inputs.
+Errors identify their kind and the affected node, port or edge (the destination
+endpoint). Required unconnected inputs are valid graph parameters; `run` and
+`check --require-inputs` require their values. The runner uses the same validation.
+
+Record a run as a live JSON Lines event stream:
+
+```sh
+nix run path:.#engine -- run graphs/parallel.json --catalog result-catalog \
+  --input generator.value 2 --events /tmp/paipes-events.jsonl
+nix run path:.#engine -- bundle graphs/parallel.json --catalog result-catalog \
+  --events /tmp/paipes-events.jsonl > /tmp/parallel.bundle.json
+```
+
+`--inputs INPUTS.json` accepts a JSON object of run input values, which also avoids
+command argument size limits for large payloads. `--events` accepts a file or FIFO. Every protocol 1 event has a run ID and a Unix
+millisecond timestamp. Node stderr becomes `node.log`; without events it is
+forwarded with the node name. Transfers include their payloads, and lifecycle
+events mark starts, finishes, failures and skipped branches. Streams flush as
+events happen; graph output on stdout still arrives at the end. Scheduling
+remains one-shot and proceeds in topological waves.
+
+Bundles include the graph, interfaces, package store hashes and inlined schemas,
+plus optional events and `<graph>.layout.json` positions. They can be viewed
+without the Nix store:
+
+```sh
+nix build path:.#parallel-bundle -o result-parallel-bundle
+nix build path:.#parity-bundle -o result-parity-bundle
+nix build path:.#ui -o result-ui
+```
+
+Serve `result-ui` with any static HTTP server. Open a bundle through the file
+picker or `?bundle=<url>`. The React Flow canvas uses ELK auto-layout; a layout
+sidecar can override positions. Select nodes, ports and edges to inspect schemas,
+interfaces, logs and payloads. Recorded events can be stepped, scrubbed and played
+back in transfer waves.
+
+Start the local graph and run server with the built viewer:
+
+```sh
+nix run path:.#server -- --state-dir /tmp/paipes-state
+# Default address: http://127.0.0.1:3000
+```
+
+The state directory defaults to `$XDG_STATE_HOME/paipes` (or
+`~/.local/state/paipes`). The server exposes:
+
+| Request | Result |
+| --- | --- |
+| `GET /catalog` | Live package interfaces, hashes and schemas |
+| `POST /graphs` | Validate and store a graph; return `{id, link}` |
+| `GET /graphs/{id}` | Self-contained bundle |
+| `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess |
+| `GET /runs/{id}` | Run inputs, status, outputs and error |
+| `GET /runs/{id}/events` | Live or recorded SSE events |
+
+Invalid graphs return 422 with structured errors and are not stored. Graph IDs
+are SHA-256 hashes of normalized documents (sorted object keys and edges).
+Identical pushes collapse. Send `{graph: DOCUMENT, parent: HASH}` to record
+ancestry; the first stored parent is retained. Layout and ancestry do not change
+the content hash. Storage is `graphs/<hash>.json` with optional `.meta.json`
+ancestry, and `runs/<id>/{run.json,inputs.json,events.jsonl,outputs.jsonl,engine.log}`.
+
+Graph links open `/graphs/{id}/view`, with schema-derived run input forms. Run
+links open `/runs/{id}/view`, using the same event reducer as recorded replay.
+SSE IDs are zero-based event line offsets; `Last-Event-ID` resumes after the last
+received event. Each concurrent run gets its own engine subprocess. The server
+is intended for local use and has no authentication. There is no storage GC yet.
+
+The checked-in agent workflow is `.claude/skills/paipes/SKILL.md`. It discovers
+nodes from `GET /catalog`, pushes graphs, corrects structured errors and gives
+the human a graph or run link.
+
+For frontend development and verification:
+
+```sh
+nix develop path:.
+cd ui
+npm ci
+npm test
+npm run build
+npm run browser-check  # Requires system Chromium; CHROMIUM_PATH overrides it.
+# Real API + engine browser check, after building Rust and the catalog:
+node scripts/server-browser-check.mjs ../engine/target/debug/paipes-server \
+  ../engine/target/debug/paipes ../result-catalog ../graphs/parallel.json
+```
+
+`nix flake check path:.` checks the engine demos, server API/SSE integration,
+Rust unit tests and viewer reducer/form tests. Node is only needed to build the
+viewer, not to run the packaged server.

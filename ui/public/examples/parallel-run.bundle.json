@@ -1,0 +1,737 @@
+{
+  "version": 1,
+  "graph": {
+    "version": 1,
+    "nodes": {
+      "generator": {
+        "package": "generator"
+      },
+      "square": {
+        "package": "square"
+      },
+      "double": {
+        "package": "double"
+      },
+      "gather": {
+        "package": "gather"
+      },
+      "condition": {
+        "package": "condition"
+      },
+      "figlet": {
+        "package": "figlet-node"
+      },
+      "cowsay": {
+        "package": "cowsay-node"
+      }
+    },
+    "edges": [
+      {
+        "from": [
+          "generator",
+          "value"
+        ],
+        "to": [
+          "square",
+          "value"
+        ]
+      },
+      {
+        "from": [
+          "generator",
+          "value"
+        ],
+        "to": [
+          "double",
+          "value"
+        ]
+      },
+      {
+        "from": [
+          "square",
+          "value"
+        ],
+        "to": [
+          "gather",
+          "square"
+        ]
+      },
+      {
+        "from": [
+          "double",
+          "value"
+        ],
+        "to": [
+          "gather",
+          "double"
+        ]
+      },
+      {
+        "from": [
+          "gather",
+          "value"
+        ],
+        "to": [
+          "condition",
+          "value"
+        ]
+      },
+      {
+        "from": [
+          "condition",
+          "odd"
+        ],
+        "to": [
+          "figlet",
+          "value"
+        ]
+      },
+      {
+        "from": [
+          "condition",
+          "even"
+        ],
+        "to": [
+          "cowsay",
+          "value"
+        ]
+      }
+    ]
+  },
+  "hash": "8f4e2a91c6b3d05e7a1f9c2b8d4e6a0f3c5b7d9e1",
+  "nodes": {
+    "generator": {
+      "package": "generator",
+      "hash": "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d",
+      "interface": {
+        "protocol": 1,
+        "execution": "one-shot",
+        "label": "Generator",
+        "description": "Produces a number record from a given integer, a given record, or a random integer when neither is supplied.",
+        "category": "source",
+        "inputs": {
+          "value": {
+            "schema": "schemas/integer.schema.json",
+            "required": false,
+            "description": "An integer to seed the record with; exclusive with record."
+          },
+          "record": {
+            "schema": "schemas/number-record.schema.json",
+            "required": false,
+            "description": "A complete record to pass through unchanged; exclusive with value."
+          }
+        },
+        "outputs": {
+          "value": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The generated or supplied record."
+          }
+        }
+      }
+    },
+    "square": {
+      "package": "square",
+      "hash": "1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e",
+      "interface": {
+        "protocol": 1,
+        "execution": "one-shot",
+        "label": "Square",
+        "description": "Squares a number record's value and records the step in its history.",
+        "category": "arithmetic",
+        "inputs": {
+          "value": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The record to square."
+          }
+        },
+        "outputs": {
+          "value": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The record with its value squared."
+          }
+        }
+      }
+    },
+    "double": {
+      "package": "double",
+      "hash": "2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f",
+      "interface": {
+        "protocol": 1,
+        "execution": "one-shot",
+        "label": "Double",
+        "description": "Multiplies a number record's value by two and records the step in its history.",
+        "category": "arithmetic",
+        "inputs": {
+          "value": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The record to double."
+          }
+        },
+        "outputs": {
+          "value": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The record with its value doubled."
+          }
+        }
+      }
+    },
+    "gather": {
+      "package": "gather",
+      "hash": "3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "interface": {
+        "protocol": 1,
+        "execution": "one-shot",
+        "label": "Gather",
+        "description": "Joins two number records with the same metadata into one whose value is their sum and whose history combines both.",
+        "category": "arithmetic",
+        "inputs": {
+          "square": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The first addend, typically the squared branch."
+          },
+          "double": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The second addend, typically the doubled branch."
+          }
+        },
+        "outputs": {
+          "value": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The record holding the sum of both inputs."
+          }
+        }
+      }
+    },
+    "condition": {
+      "package": "condition",
+      "hash": "4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6071",
+      "interface": {
+        "protocol": 1,
+        "execution": "one-shot",
+        "label": "Condition",
+        "description": "Routes a number record to the odd or even output by the parity of its value.",
+        "category": "control",
+        "inputs": {
+          "value": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The record to route."
+          }
+        },
+        "outputs": {
+          "odd": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The unchanged record, when its value is odd."
+          },
+          "even": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The unchanged record, when its value is even (including zero)."
+          }
+        }
+      }
+    },
+    "figlet": {
+      "package": "figlet-node",
+      "hash": "5f60718293a4b5c6d7e8f90a1b2c3d4e5f607182",
+      "interface": {
+        "protocol": 1,
+        "execution": "one-shot",
+        "label": "Figlet",
+        "description": "Renders a number record's value as large figlet ASCII-art lettering.",
+        "category": "render",
+        "inputs": {
+          "value": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The record whose value is rendered."
+          }
+        },
+        "outputs": {
+          "text": {
+            "schema": "schemas/text.schema.json",
+            "description": "The figlet lettering as plain text."
+          }
+        }
+      }
+    },
+    "cowsay": {
+      "package": "cowsay-node",
+      "hash": "60718293a4b5c6d7e8f90a1b2c3d4e5f60718293",
+      "interface": {
+        "protocol": 1,
+        "execution": "one-shot",
+        "label": "Cowsay",
+        "description": "Renders a number record's value as a cowsay speech bubble.",
+        "category": "render",
+        "inputs": {
+          "value": {
+            "schema": "schemas/number-record.schema.json",
+            "description": "The record whose value is rendered."
+          }
+        },
+        "outputs": {
+          "text": {
+            "schema": "schemas/text.schema.json",
+            "description": "The cowsay drawing as plain text."
+          }
+        }
+      }
+    }
+  },
+  "schemas": {
+    "schemas/integer.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:paipes:integer:v1",
+      "type": "integer",
+      "minimum": -1000000,
+      "maximum": 1000000
+    },
+    "schemas/text.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:paipes:text:v1",
+      "type": "string"
+    },
+    "schemas/number-record.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:paipes:number-record:v1",
+      "type": "object",
+      "required": [
+        "value",
+        "metadata",
+        "history"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": "integer",
+          "minimum": -1000000,
+          "maximum": 1000000
+        },
+        "metadata": {
+          "$ref": "#/$defs/metadata"
+        },
+        "history": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/step"
+          }
+        }
+      },
+      "$defs": {
+        "metadata": {
+          "type": "object",
+          "required": [
+            "label",
+            "tags"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "tags": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "step": {
+          "type": "object",
+          "required": [
+            "operation",
+            "inputs"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "operation": {
+              "enum": [
+                "seed",
+                "random",
+                "square",
+                "double",
+                "gather"
+              ]
+            },
+            "inputs": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "events": [
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000000,
+      "type": "run.started",
+      "protocol": 1,
+      "graph": "8f4e2a91c6b3d05e7a1f9c2b8d4e6a0f3c5b7d9e1",
+      "inputs": {
+        "generator.value": 17
+      }
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000010,
+      "type": "node.started",
+      "node": "generator"
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000050,
+      "type": "node.finished",
+      "node": "generator",
+      "status": "ok",
+      "exit_code": 0
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000060,
+      "type": "edge.transferred",
+      "edge": "square.value",
+      "from": "generator.value",
+      "to": "square.value",
+      "data": {
+        "value": 17,
+        "metadata": {
+          "label": "demo",
+          "tags": [
+            "number"
+          ]
+        },
+        "history": [
+          {
+            "operation": "seed",
+            "inputs": [
+              17
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000060,
+      "type": "edge.transferred",
+      "edge": "double.value",
+      "from": "generator.value",
+      "to": "double.value",
+      "data": {
+        "value": 17,
+        "metadata": {
+          "label": "demo",
+          "tags": [
+            "number"
+          ]
+        },
+        "history": [
+          {
+            "operation": "seed",
+            "inputs": [
+              17
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000070,
+      "type": "node.started",
+      "node": "square"
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000070,
+      "type": "node.started",
+      "node": "double"
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000090,
+      "type": "node.finished",
+      "node": "double",
+      "status": "ok",
+      "exit_code": 0
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000100,
+      "type": "node.finished",
+      "node": "square",
+      "status": "ok",
+      "exit_code": 0
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000110,
+      "type": "edge.transferred",
+      "edge": "gather.square",
+      "from": "square.value",
+      "to": "gather.square",
+      "data": {
+        "value": 289,
+        "metadata": {
+          "label": "demo",
+          "tags": [
+            "number"
+          ]
+        },
+        "history": [
+          {
+            "operation": "seed",
+            "inputs": [
+              17
+            ]
+          },
+          {
+            "operation": "square",
+            "inputs": [
+              17
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000110,
+      "type": "edge.transferred",
+      "edge": "gather.double",
+      "from": "double.value",
+      "to": "gather.double",
+      "data": {
+        "value": 34,
+        "metadata": {
+          "label": "demo",
+          "tags": [
+            "number"
+          ]
+        },
+        "history": [
+          {
+            "operation": "seed",
+            "inputs": [
+              17
+            ]
+          },
+          {
+            "operation": "double",
+            "inputs": [
+              17
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000120,
+      "type": "node.started",
+      "node": "gather"
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000140,
+      "type": "node.finished",
+      "node": "gather",
+      "status": "ok",
+      "exit_code": 0
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000150,
+      "type": "edge.transferred",
+      "edge": "condition.value",
+      "from": "gather.value",
+      "to": "condition.value",
+      "data": {
+        "value": 323,
+        "metadata": {
+          "label": "demo",
+          "tags": [
+            "number"
+          ]
+        },
+        "history": [
+          {
+            "operation": "seed",
+            "inputs": [
+              17
+            ]
+          },
+          {
+            "operation": "square",
+            "inputs": [
+              17
+            ]
+          },
+          {
+            "operation": "seed",
+            "inputs": [
+              17
+            ]
+          },
+          {
+            "operation": "double",
+            "inputs": [
+              17
+            ]
+          },
+          {
+            "operation": "gather",
+            "inputs": [
+              289,
+              34
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000160,
+      "type": "node.started",
+      "node": "condition"
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000180,
+      "type": "node.finished",
+      "node": "condition",
+      "status": "ok",
+      "exit_code": 0
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000190,
+      "type": "edge.transferred",
+      "edge": "figlet.value",
+      "from": "condition.odd",
+      "to": "figlet.value",
+      "data": {
+        "value": 323,
+        "metadata": {
+          "label": "demo",
+          "tags": [
+            "number"
+          ]
+        },
+        "history": [
+          {
+            "operation": "seed",
+            "inputs": [
+              17
+            ]
+          },
+          {
+            "operation": "square",
+            "inputs": [
+              17
+            ]
+          },
+          {
+            "operation": "seed",
+            "inputs": [
+              17
+            ]
+          },
+          {
+            "operation": "double",
+            "inputs": [
+              17
+            ]
+          },
+          {
+            "operation": "gather",
+            "inputs": [
+              289,
+              34
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000200,
+      "type": "node.started",
+      "node": "figlet"
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000210,
+      "type": "node.log",
+      "node": "figlet",
+      "line": "font: standard"
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000260,
+      "type": "node.finished",
+      "node": "figlet",
+      "status": "ok",
+      "exit_code": 0
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000270,
+      "type": "node.skipped",
+      "node": "cowsay",
+      "reason": "no message arrived on any input; the branch was not selected"
+    },
+    {
+      "run": "demo-run-0001",
+      "timestamp": 1780000000280,
+      "type": "run.finished",
+      "status": "ok",
+      "outputs": [
+        {
+          "port": "figlet.text",
+          "data": "  ____  ____   ___ \n / ___||___ \\ / _ \\\n| |  _   __) | | | |\n| |_| | / __/| |_| |\n \\____||_____| \\___/"
+        }
+      ]
+    }
+  ],
+  "layout": {
+    "generator": {
+      "x": 0,
+      "y": 140
+    },
+    "square": {
+      "x": 280,
+      "y": 0
+    },
+    "double": {
+      "x": 280,
+      "y": 280
+    },
+    "gather": {
+      "x": 560,
+      "y": 140
+    },
+    "condition": {
+      "x": 840,
+      "y": 140
+    },
+    "figlet": {
+      "x": 1120,
+      "y": 0
+    },
+    "cowsay": {
+      "x": 1120,
+      "y": 280
+    }
+  }
+}
