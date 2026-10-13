@@ -9,16 +9,20 @@ A Nix-packaged executable that reads input messages on stdin and writes output m
 _Avoid_: step, task, operator
 
 **Port**:
-A named input or output of a node. A message is always addressed to a port.
+A named input or output of a node. A message is always addressed to a port. Always a node port, never a network port.
 _Avoid_: pin, socket, slot
+
+**Endpoint**:
+A node together with one of its ports, written `node.port` (e.g. `gather.square`). Edges connect endpoints.
+_Avoid_: address, terminal
 
 **Interface**:
 A node's declared ports, each with its schema and whether it is required, plus its execution mode and presentation metadata.
 _Avoid_: manifest, signature
 
 **Schema**:
-A JSON Schema document that a port's payload must satisfy. Two ports may be connected only if they reference the identical schema file.
-_Avoid_: type (when meaning the file)
+A JSON Schema that a port's payload must satisfy. Two ports may be connected only if they use the same schema.
+_Avoid_: type
 
 **Edge**:
 A connection from one node's output port to another node's input port. Identified by its destination endpoint (e.g. `gather.square`), since each input port has exactly one writer.
