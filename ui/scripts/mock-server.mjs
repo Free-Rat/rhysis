@@ -3,7 +3,7 @@
  * documented /catalog, /graphs, /runs and SSE endpoints, backed by the demo
  * bundles. Used by scripts/browser-check.mjs; also runnable for manual poking:
  *
- *   npm run build && npm run mock   # then open http://127.0.0.1:8787/
+ *   nix run path:.#ui-mock          # then open http://127.0.0.1:8787/
  */
 import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'

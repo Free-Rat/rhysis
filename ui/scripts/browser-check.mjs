@@ -3,7 +3,7 @@
  * paipes-server (scripts/mock-server.mjs). Uses the system Chromium through
  * puppeteer-core; screenshots land in /tmp/paipes-viewer-task/shots.
  *
- *   npm run browser-check          # builds, serves, drives, asserts
+ *   nix run path:.#ui-browser-check  # from the repository root
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
@@ -78,7 +78,9 @@ async function setInputValue(page, selector, value) {
 
 if (!skipBuild) {
   console.log('building…')
-  const build = spawnSync('npx', ['vite', 'build'], { cwd: uiRoot, stdio: 'inherit' })
+  const build = spawnSync(process.execPath,
+    [join(uiRoot, 'node_modules/vite/bin/vite.js'), 'build', '--configLoader', 'runner'],
+    { cwd: uiRoot, stdio: 'inherit' })
   if (build.status !== 0) {
     console.error('build failed')
     process.exit(1)

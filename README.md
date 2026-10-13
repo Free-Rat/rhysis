@@ -323,16 +323,25 @@ the human a graph or run link.
 For frontend development and verification:
 
 ```sh
-nix develop path:.
-cd ui
-npm ci
-npm test
-npm run build
-npm run browser-check  # Requires system Chromium; CHROMIUM_PATH overrides it.
-# Real API + engine browser check, after building Rust and the catalog:
-node scripts/server-browser-check.mjs ../engine/target/debug/paipes-server \
-  ../engine/target/debug/paipes ../result-catalog ../graphs/parallel.json
+nix build path:.#ui                     # Static frontend in result/; includes tests.
+nix run path:.#ui-dev                   # Vite with live updates at localhost:5173.
+nix run path:.#ui-test                  # Frontend unit tests.
+nix run path:.#ui-typecheck             # TypeScript verification.
+nix run path:.#ui-browser-check         # Browser check against the mock API.
+nix run path:.#ui-server-browser-check  # Browser check with the Nix-built API/engine.
+nix run path:.#ui-mock                  # Built viewer + mock API at localhost:8787.
+nix run path:.#ui-examples              # Regenerate checked-in demo bundles.
 ```
+
+Run these commands from the repository root. No manual Node installation or
+`npm install` is needed: Nix supplies Node and dependencies pinned by
+`ui/package-lock.json`. Development commands link `ui/node_modules` to the Nix
+store; an existing dependency directory is preserved under
+`ui/.node_modules-before-nix.*/`. Vite writes its cache under `ui/.cache/`.
+Pass tool arguments after `--`, for example
+`nix run path:.#ui-dev -- --port 5174` or
+`nix run path:.#ui-test -- src/router.test.ts`.
+Browser checks require system Chromium; `CHROMIUM_PATH` overrides its location.
 
 `nix flake check path:.` checks the engine demos, server API/SSE integration,
 Rust unit tests and viewer reducer/form tests. Node is only needed to build the

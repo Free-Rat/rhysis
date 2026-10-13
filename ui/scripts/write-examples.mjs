@@ -1,6 +1,6 @@
 /**
  * Writes the demo bundles under public/examples/ from one source of truth.
- * Run with `npm run examples`.
+ * Run from the repository root with `nix run path:.#ui-examples`.
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

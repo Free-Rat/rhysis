@@ -47,6 +47,23 @@
             cargoBuildFlags = [ "-p" "paipes" "-p" "paipes-server" ];
             meta.mainProgram = "paipes";
           };
+          # Source edits do not rebuild the installed development dependencies.
+          ui-deps = pkgs.buildNpmPackage {
+            pname = "paipes-ui-deps";
+            version = "0.1.0";
+            src = pkgs.lib.fileset.toSource {
+              root = ./ui;
+              fileset = pkgs.lib.fileset.unions [ ./ui/package.json ./ui/package-lock.json ];
+            };
+            npmDepsHash = "sha256-DLlSgWcj/nvxR2Qi8zIIeE4UMVdeQ3W3W+fBiCDPy0Y=";
+            dontNpmBuild = true;
+            installPhase = ''
+              runHook preInstall
+              mkdir -p "$out"
+              cp -r node_modules package.json package-lock.json "$out/"
+              runHook postInstall
+            '';
+          };
           ui = pkgs.buildNpmPackage {
             pname = "paipes-ui";
             version = "0.1.0";
@@ -57,7 +74,7 @@
                 ./ui/tsconfig.json ./ui/vite.config.ts ./ui/src ./ui/public
               ];
             };
-            npmDepsHash = "sha256-DLlSgWcj/nvxR2Qi8zIIeE4UMVdeQ3W3W+fBiCDPy0Y=";
+            npmDeps = self.packages.${system}.ui-deps.npmDeps;
             doCheck = true;
             checkPhase = "npm test";
             installPhase = "mkdir -p $out; cp -r dist/. $out/";
@@ -97,6 +114,36 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           packages = self.packages.${system};
+          # Work against the live checkout, with dependencies installed by Nix.
+          uiCommand = name: command: {
+            type = "app";
+            program = pkgs.lib.getExe (pkgs.writeShellApplication {
+              inherit name;
+              runtimeInputs = [ pkgs.nodejs pkgs.coreutils ];
+              text = ''
+                if [ -f ui/package.json ]; then
+                  cd ui
+                elif [ ! -f package.json ] || [ ! -f ../flake.nix ]; then
+                  echo "Run ${name} from the paipes repository or its ui directory." >&2
+                  exit 1
+                fi
+                for manifest in package.json package-lock.json; do
+                  if ! cmp -s "$manifest" "${packages.ui-deps}/$manifest"; then
+                    echo "$manifest differs from the Nix dependencies; rerun nix run path:.#${name} from the repository root." >&2
+                    exit 1
+                  fi
+                done
+                if [ -e node_modules ] && [ ! -L node_modules ]; then
+                  backup=$(mktemp -d .node_modules-before-nix.XXXXXX)
+                  mv node_modules "$backup/"
+                  echo "Previous node_modules preserved in $PWD/$backup/" >&2
+                fi
+                ln -sfn "${packages.ui-deps}/node_modules" node_modules
+                export PATH="$PWD/node_modules/.bin:$PATH"
+                ${command}
+              '';
+            });
+          };
           pipeline = pkgs.writeShellApplication {
             name = "random-art";
             text = ''
@@ -164,6 +211,27 @@
             type = "app";
             program = "${packages.server}/bin/paipes-server";
           };
+          # The runner loads TS config without writing .vite-temp into node_modules.
+          ui-dev = uiCommand "ui-dev" ''exec vite --configLoader runner "$@"'';
+          ui-test = uiCommand "ui-test" ''exec vitest run --configLoader runner "$@"'';
+          ui-typecheck = uiCommand "ui-typecheck" ''exec tsc --noEmit "$@"'';
+          ui-browser-check = uiCommand "ui-browser-check" ''
+            tsc --noEmit
+            vite build --configLoader runner
+            exec node scripts/browser-check.mjs --no-build "$@"
+          '';
+          ui-server-browser-check = uiCommand "ui-server-browser-check" ''
+            tsc --noEmit
+            vite build --configLoader runner
+            exec node scripts/server-browser-check.mjs \
+              ${packages.engine}/bin/paipes-server ${packages.engine}/bin/paipes \
+              ${packages.catalog} ${./graphs/parallel.json} "$@"
+          '';
+          ui-examples = uiCommand "ui-examples" ''exec node scripts/write-examples.mjs "$@"'';
+          ui-mock = uiCommand "ui-mock" ''
+            vite build --configLoader runner
+            exec node scripts/mock-server.mjs "$@"
+          '';
           # nix run .#tea -- issues create --title "..."
           tea = {
             type = "app";

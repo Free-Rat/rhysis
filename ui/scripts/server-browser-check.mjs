@@ -1,5 +1,5 @@
-/** Real-server browser smoke test. Build UI and Rust binaries first.
- * node scripts/server-browser-check.mjs SERVER ENGINE CATALOG GRAPH
+/** Real-server browser smoke test.
+ * nix run path:.#ui-server-browser-check (from the repository root)
  */
 import puppeteer from 'puppeteer-core'
 import {spawn,execFileSync} from 'node:child_process'
