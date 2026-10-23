@@ -346,3 +346,18 @@ Browser checks require system Chromium; `CHROMIUM_PATH` overrides its location.
 `nix flake check path:.` checks the engine demos, server API/SSE integration,
 Rust unit tests and viewer reducer/form tests. Node is only needed to build the
 viewer, not to run the packaged server.
+
+`main` is locked and takes no direct pushes: every change lands through a pull
+request. Work on a branch (`issue/<n>` for issue work, `<type>/<short-topic>`
+otherwise), push it, and open the request against `main`:
+
+```sh
+git push -u origin <branch>
+scripts/tea.sh pulls create --base main --head <branch> --title "..."
+# Or open it in the web UI:
+# https://git.free-rat.dev/Free-Rat/paipes/compare/main...<branch>
+```
+
+Run `nix flake check path:.` before asking for review.
+[docs/agents/pull-requests.md](docs/agents/pull-requests.md) has the full
+workflow, including review and merge commands.

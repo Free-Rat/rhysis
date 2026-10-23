@@ -115,6 +115,10 @@ label before first applying it:
 
 Off. External pull requests are not part of the triage queue.
 
+This flag is only about triage input. Our own changes always go through a pull
+request: `main` is locked, and [pull-requests.md](./pull-requests.md) has that
+workflow.
+
 ## Auth
 
 One-time, done by a human, not by an agent:
