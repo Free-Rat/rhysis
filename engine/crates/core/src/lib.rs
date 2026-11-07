@@ -1,4 +1,4 @@
-//! Graph, catalog, interface and message types shared by the paipes engine and tools.
+//! Graph, catalog, interface and message types shared by the rhysis engine and tools.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

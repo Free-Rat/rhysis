@@ -83,7 +83,7 @@ export function Home({ bundleUrl }: Props) {
     <div className="landing">
       <header className="landing-head">
         <h1>
-          paipes <span className="muted">viewer</span>
+          rhysis <span className="muted">viewer</span>
         </h1>
         <p className="lede">
           Open a <strong>bundle</strong> — a graph document with its interfaces and schemas
@@ -180,7 +180,7 @@ export function Home({ bundleUrl }: Props) {
       <section className="landing-card">
         <h2>server routes</h2>
         <p className="muted">
-          served by <code>paipes-server</code>: <code>/graphs/&#123;id&#125;/view</code> shows a
+          served by <code>rhysis-server</code>: <code>/graphs/&#123;id&#125;/view</code> shows a
           pushed graph with a run-input form; <code>/runs/&#123;id&#125;/view</code> streams a live
           run over Server-Sent Events and replays it with the same reducer.
         </p>

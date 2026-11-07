@@ -23,7 +23,7 @@ sys.argv = [sys.argv[0], *rest]
 
 class Server(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='paipes-server-test-')
+        self.temp = tempfile.TemporaryDirectory(prefix='rhysis-server-test-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / 'ui').mkdir()

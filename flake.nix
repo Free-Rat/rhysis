@@ -10,7 +10,7 @@
     in
     {
       # Protocol-speaking nodes only; graph documents name them through the catalog.
-      paipesNodes = forAllSystems (system:
+      rhysisNodes = forAllSystems (system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
           schemas = import ./schemas { inherit pkgs; };
@@ -29,13 +29,13 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           schemas = import ./schemas { inherit pkgs; };
-          nodes = self.paipesNodes.${system};
+          nodes = self.rhysisNodes.${system};
           catalog = import ./nodes/catalog.nix { inherit pkgs; };
           implement = import ./nodes/implement { inherit pkgs schemas; };
         in
         {
           engine = pkgs.rustPlatform.buildRustPackage {
-            pname = "paipes";
+            pname = "rhysis";
             version = "0.1.0";
             src = pkgs.lib.fileset.toSource {
               root = ./engine;
@@ -44,12 +44,12 @@
               ];
             };
             cargoLock.lockFile = ./engine/Cargo.lock;
-            cargoBuildFlags = [ "-p" "paipes" "-p" "paipes-server" ];
-            meta.mainProgram = "paipes";
+            cargoBuildFlags = [ "-p" "rhysis" "-p" "rhysis-server" ];
+            meta.mainProgram = "rhysis";
           };
           # Source edits do not rebuild the installed development dependencies.
           ui-deps = pkgs.buildNpmPackage {
-            pname = "paipes-ui-deps";
+            pname = "rhysis-ui-deps";
             version = "0.1.0";
             src = pkgs.lib.fileset.toSource {
               root = ./ui;
@@ -65,7 +65,7 @@
             '';
           };
           ui = pkgs.buildNpmPackage {
-            pname = "paipes-ui";
+            pname = "rhysis-ui";
             version = "0.1.0";
             src = pkgs.lib.fileset.toSource {
               root = ./ui;
@@ -80,20 +80,20 @@
             installPhase = "mkdir -p $out; cp -r dist/. $out/";
           };
           server = pkgs.writeShellApplication {
-            name = "paipes-server";
+            name = "rhysis-server";
             text = ''
-              exec ${self.packages.${system}.engine}/bin/paipes-server \
+              exec ${self.packages.${system}.engine}/bin/rhysis-server \
                 --catalog ${self.packages.${system}.catalog} \
-                --engine ${self.packages.${system}.engine}/bin/paipes \
+                --engine ${self.packages.${system}.engine}/bin/rhysis \
                 --ui ${self.packages.${system}.ui} "$@"
             '';
           };
           parity-bundle = pkgs.runCommand "parity.bundle.json" {} ''
-            ${self.packages.${system}.engine}/bin/paipes bundle ${./graphs/parity.json} \
+            ${self.packages.${system}.engine}/bin/rhysis bundle ${./graphs/parity.json} \
               --catalog ${self.packages.${system}.catalog} > "$out"
           '';
           parallel-bundle = pkgs.runCommand "parallel.bundle.json" {} ''
-            ${self.packages.${system}.engine}/bin/paipes bundle ${./graphs/parallel.json} \
+            ${self.packages.${system}.engine}/bin/rhysis bundle ${./graphs/parallel.json} \
               --catalog ${self.packages.${system}.catalog} > "$out"
           '';
           inherit (nodes) generator condition square double gather;
@@ -124,7 +124,7 @@
                 if [ -f ui/package.json ]; then
                   cd ui
                 elif [ ! -f package.json ] || [ ! -f ../flake.nix ]; then
-                  echo "Run ${name} from the paipes repository or its ui directory." >&2
+                  echo "Run ${name} from the rhysis repository or its ui directory." >&2
                   exit 1
                 fi
                 for manifest in package.json package-lock.json; do
@@ -147,14 +147,14 @@
           pipeline = pkgs.writeShellApplication {
             name = "random-art";
             text = ''
-              exec ${packages.engine}/bin/paipes run ${./graphs/parity.json} \
+              exec ${packages.engine}/bin/rhysis run ${./graphs/parity.json} \
                 --catalog ${packages.catalog} --text "$@"
             '';
           };
           parallel = pkgs.writeShellApplication {
             name = "parallel-art";
             text = ''
-              exec ${packages.engine}/bin/paipes run ${./graphs/parallel.json} \
+              exec ${packages.engine}/bin/rhysis run ${./graphs/parallel.json} \
                 --catalog ${packages.catalog} --text "$@"
             '';
           };
@@ -162,7 +162,7 @@
           implement = pkgs.writeShellApplication {
             name = "implement-issues";
             text = ''
-              exec ${packages.engine}/bin/paipes run ${packages.implement-graph} \
+              exec ${packages.engine}/bin/rhysis run ${packages.implement-graph} \
                 --catalog ${packages.implement-catalog} --json "$@"
             '';
           };
@@ -205,11 +205,11 @@
           };
           engine = {
             type = "app";
-            program = "${packages.engine}/bin/paipes";
+            program = "${packages.engine}/bin/rhysis";
           };
           server = {
             type = "app";
-            program = "${packages.server}/bin/paipes-server";
+            program = "${packages.server}/bin/rhysis-server";
           };
           # The runner loads TS config without writing .vite-temp into node_modules.
           ui-dev = uiCommand "ui-dev" ''exec vite --configLoader runner "$@"'';
@@ -224,7 +224,7 @@
             tsc --noEmit
             vite build --configLoader runner
             exec node scripts/server-browser-check.mjs \
-              ${packages.engine}/bin/paipes-server ${packages.engine}/bin/paipes \
+              ${packages.engine}/bin/rhysis-server ${packages.engine}/bin/rhysis \
               ${packages.catalog} ${./graphs/parallel.json} "$@"
           '';
           ui-examples = uiCommand "ui-examples" ''exec node scripts/write-examples.mjs "$@"'';
@@ -266,17 +266,17 @@
           packages = self.packages.${system};
         in {
           ui = packages.ui;
-          server = pkgs.runCommand "paipes-server-check" {} ''
+          server = pkgs.runCommand "rhysis-server-check" {} ''
             ${pkgs.python3}/bin/python3 ${./tests/test_server.py} \
-              --server ${packages.engine}/bin/paipes-server \
-              --engine ${packages.engine}/bin/paipes \
+              --server ${packages.engine}/bin/rhysis-server \
+              --engine ${packages.engine}/bin/rhysis \
               --catalog ${packages.catalog} \
               --parallel ${./graphs/parallel.json} -v
             touch "$out"
           '';
-          demo = pkgs.runCommand "paipes-demo-check" {} ''
+          demo = pkgs.runCommand "rhysis-demo-check" {} ''
             ${pkgs.python3}/bin/python3 ${./tests/test_demo.py} \
-              --engine ${packages.engine}/bin/paipes \
+              --engine ${packages.engine}/bin/rhysis \
               --catalog ${packages.catalog} \
               --parity ${./graphs/parity.json} \
               --parallel ${./graphs/parallel.json} -v

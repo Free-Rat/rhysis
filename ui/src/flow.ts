@@ -48,7 +48,7 @@ export type NodeData = {
   [key: string]: unknown
 }
 
-export type PaipesNode = FlowNode<NodeData, 'paipes'>
+export type RhysisNode = FlowNode<NodeData, 'rhysis'>
 
 export type EdgeData = {
   edgeId: string
@@ -134,7 +134,7 @@ export function buildFlowElements(
     const outputs = portViews(iface, 'outputs', bundle, nodeId, incoming, outgoing, run)
     return {
       id: nodeId,
-      type: 'paipes',
+      type: 'rhysis',
       position: positions[nodeId] ?? { x: 0, y: 0 },
       data: {
         nodeId,

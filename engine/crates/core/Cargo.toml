@@ -1,5 +1,5 @@
 [package]
-name = "paipes-core"
+name = "rhysis-core"
 version.workspace = true
 edition.workspace = true
 

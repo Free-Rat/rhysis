@@ -1,5 +1,5 @@
 /**
- * Client for the paipes server API (ADR-0005 phase 2). Same-origin: the server
+ * Client for the rhysis server API (ADR-0005 phase 2). Same-origin: the server
  * serves the UI and the API together.
  */
 
@@ -35,7 +35,7 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
     })
   } catch (error) {
     throw new ApiError(
-      `cannot reach the paipes server (${error instanceof Error ? error.message : String(error)})`,
+      `cannot reach the rhysis server (${error instanceof Error ? error.message : String(error)})`,
       0,
     )
   }

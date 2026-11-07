@@ -2,7 +2,7 @@
 # Maps each package name to its executable, interface, schemas and store hash.
 # Schemas are read from the built interface, so they need no second declaration.
 nodes:
-pkgs.runCommand "paipes-catalog.json" {
+pkgs.runCommand "rhysis-catalog.json" {
   packages = builtins.toJSON (pkgs.lib.mapAttrs
     (name: package: { inherit package; executable = pkgs.lib.getExe package; })
     nodes);
@@ -12,7 +12,7 @@ pkgs.runCommand "paipes-catalog.json" {
   import json, os, sys
   catalog = {}
   for name, entry in json.load(open(sys.argv[1])).items():
-      interface = f"{entry['package']}/share/paipes/interface.json"
+      interface = f"{entry['package']}/share/rhysis/interface.json"
       ports = json.load(open(interface))
       catalog[name] = {
           "executable": entry["executable"],

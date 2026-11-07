@@ -1,5 +1,5 @@
-use paipes::validation::{self, MAX_BYTES};
-use paipes_core::{Catalog, Document, Endpoint, Event, ValidationError};
+use rhysis::validation::{self, MAX_BYTES};
+use rhysis_core::{Catalog, Document, Endpoint, Event, ValidationError};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 
@@ -8,7 +8,7 @@ fn error(kind: &str, message: impl Into<String>) -> Vec<ValidationError> {
     vec![ValidationError::new(kind, message)]
 }
 fn main_result() -> Result<()> {
-    const USAGE: &str = "usage: paipes run|check|bundle GRAPH.json --catalog CATALOG.json [--input NODE.PORT JSON | --inputs INPUTS.json] [--events PATH] [--require-inputs] [--text|--json]";
+    const USAGE: &str = "usage: rhysis run|check|bundle GRAPH.json --catalog CATALOG.json [--input NODE.PORT JSON | --inputs INPUTS.json] [--events PATH] [--require-inputs] [--text|--json]";
     let mut args = std::env::args().skip(1);
     let command = args.next().ok_or_else(|| error("arguments", USAGE))?;
     if !["run", "check", "bundle"].contains(&command.as_str()) {
@@ -146,16 +146,16 @@ fn main_result() -> Result<()> {
         return Ok(());
     }
     let events =
-        paipes::Events::open(event_path.as_deref(), run_id).map_err(|e| error("events", e))?;
+        rhysis::Events::open(event_path.as_deref(), run_id).map_err(|e| error("events", e))?;
     let inputs: std::collections::BTreeMap<_, _> =
         seeds.iter().map(|(ep, v)| (ep.id(), v.clone())).collect();
     events
         .emit(
             "run.started",
-            json!({"protocol":1,"graph":paipes_core::graph_hash(&document),"inputs":inputs}),
+            json!({"protocol":1,"graph":rhysis_core::graph_hash(&document),"inputs":inputs}),
         )
         .map_err(|e| error("events", e))?;
-    let result = paipes::run(&checked, seeds, &events);
+    let result = rhysis::run(&checked, seeds, &events);
     events.emit("run.finished", json!({"status":if result.is_ok() {"ok"} else {"failed"},"outputs":result.as_ref().ok().cloned().unwrap_or_default(),"error":result.as_ref().err()})).map_err(|e| error("events", e))?;
     let messages = result.map_err(|e| error("run-failed", e))?;
     let stdout = std::io::stdout();
@@ -183,7 +183,7 @@ fn main() {
             println!("{}", json!({"errors":errors}));
         }
         for e in errors {
-            eprintln!("[paipes] error: {}", e.message);
+            eprintln!("[rhysis] error: {}", e.message);
         }
         std::process::exit(1);
     }

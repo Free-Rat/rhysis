@@ -11,9 +11,9 @@ let
   } // pkgs.lib.filterAttrs (_: value: value != null) { inherit label description category; }));
 in
 pkgs.runCommand name { meta.mainProgram = name; } ''
-  mkdir -p "$out/bin" "$out/share/paipes"
+  mkdir -p "$out/bin" "$out/share/rhysis"
   printf '%s\n' '#!${pkgs.python3}/bin/python3' > "$out/bin/${name}"
   cat ${pkgs.replaceVars (directory + /main.py) replacements} >> "$out/bin/${name}"
   chmod +x "$out/bin/${name}"
-  cp ${interface} "$out/share/paipes/interface.json"
+  cp ${interface} "$out/share/rhysis/interface.json"
 ''

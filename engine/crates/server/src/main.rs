@@ -8,8 +8,8 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use paipes::validation;
-use paipes_core::{Catalog, Document, ValidationError};
+use rhysis::validation;
+use rhysis_core::{Catalog, Document, ValidationError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, convert::Infallible, path::PathBuf, sync::Arc};
@@ -111,7 +111,7 @@ async fn check_process(
 async fn get_catalog(State(app): State<Arc<App>>) -> ApiResult<Json<Value>> {
     let mut entries = BTreeMap::new();
     for (name, package) in &app.catalog {
-        let interface: paipes_core::Interface =
+        let interface: rhysis_core::Interface =
             validation::read_json(&package.interface).map_err(|e| internal(e.message))?;
         let mut schemas = BTreeMap::new();
         for port in interface.inputs.values().chain(interface.outputs.values()) {
@@ -161,11 +161,11 @@ async fn push_graph(
     let temp = app
         .root
         .join(format!("check-{}.json", uuid::Uuid::new_v4()));
-    write_value(&temp, &paipes_core::normalized_document(&document)).await?;
+    write_value(&temp, &rhysis_core::normalized_document(&document)).await?;
     let checked = check_process(&app, &temp, None).await;
     let _ = tokio::fs::remove_file(&temp).await;
     checked?;
-    let id = paipes_core::graph_hash(&document);
+    let id = rhysis_core::graph_hash(&document);
     let path = app.root.join("graphs").join(format!("{id}.json"));
     // Serialize first insertion and publish complete files with atomic rename.
     let _lock = app.graph_lock.lock().await;
@@ -173,7 +173,7 @@ async fn push_graph(
         if let Some(parent) = parent {
             write_value(&path.with_extension("meta.json"), &json!({"parent":parent})).await?;
         }
-        write_value(&path, &paipes_core::normalized_document(&document)).await?;
+        write_value(&path, &rhysis_core::normalized_document(&document)).await?;
     }
     Ok(Json(json!({"id":id,"link":format!("/graphs/{id}/view")})))
 }
@@ -206,7 +206,7 @@ struct RunRecord {
     graph: String,
     inputs: BTreeMap<String, Value>,
     status: String,
-    outputs: Vec<paipes_core::Message>,
+    outputs: Vec<rhysis_core::Message>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     link: String,
@@ -381,7 +381,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut catalog_path = None;
     let mut listen = "127.0.0.1:3000".to_string();
     let mut engine = std::env::current_exe()?
-        .with_file_name("paipes")
+        .with_file_name("rhysis")
         .to_string_lossy()
         .into_owned();
     let mut ui = "ui/dist".to_string();
@@ -402,7 +402,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|| {
                 PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
             })
-            .join("paipes")
+            .join("rhysis")
     });
     let catalog_path = catalog_path.ok_or("--catalog is required")?;
     let catalog: Catalog = validation::read_json(&catalog_path).map_err(|e| e.message)?;
@@ -443,7 +443,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(app);
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     eprintln!(
-        "paipes-server listening at http://{}",
+        "rhysis-server listening at http://{}",
         listener.local_addr()?
     );
     axum::serve(listener, router).await?;

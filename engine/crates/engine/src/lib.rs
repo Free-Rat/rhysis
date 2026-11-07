@@ -1,5 +1,5 @@
 pub mod validation;
-use paipes_core::{Endpoint, Event, Interface, Message, Node};
+use rhysis_core::{Endpoint, Event, Interface, Message, Node};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -272,7 +272,7 @@ pub fn run(
                     ));
                 }
                 let node = &graph.nodes[name];
-                eprintln!("[paipes] start {name}");
+                eprintln!("[rhysis] start {name}");
                 jobs.push((
                     name.clone(),
                     scope.spawn(move || {

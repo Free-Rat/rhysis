@@ -678,41 +678,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
-name = "paipes"
-version = "0.1.0"
-dependencies = [
- "jsonschema",
- "paipes-core",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "paipes-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "paipes-server"
-version = "0.1.0"
-dependencies = [
- "async-stream",
- "axum",
- "paipes",
- "paipes-core",
- "serde",
- "serde_json",
- "tokio",
- "tower-http",
- "uuid",
-]
-
-[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -851,6 +816,41 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "rhysis"
+version = "0.1.0"
+dependencies = [
+ "jsonschema",
+ "rhysis-core",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "rhysis-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "rhysis-server"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "axum",
+ "rhysis",
+ "rhysis-core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower-http",
+ "uuid",
+]
 
 [[package]]
 name = "rustversion"

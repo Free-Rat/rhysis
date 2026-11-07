@@ -1,6 +1,6 @@
 ---
-name: paipes
-description: Build, validate, push, and run paipes process graphs through a local paipes server and give a human a viewer link. Use for paipes pipelines, not generic workflow systems.
+name: rhysis
+description: Build, validate, push, and run rhysis process graphs through a local rhysis server and give a human a viewer link. Use for rhysis pipelines, not generic workflow systems.
 ---
 
 Use the server URL supplied by the user, or `http://127.0.0.1:3000` for a local server. Start it with `nix run path:.#server` when requested. Refer to `GLOSSARY.md` and the accepted ADRs for graph and execution terminology.

@@ -11,7 +11,7 @@ mkdirSync(outDir, { recursive: true })
 
 const integerSchema = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',
-  $id: 'urn:paipes:integer:v1',
+  $id: 'urn:rhysis:integer:v1',
   type: 'integer',
   minimum: -1000000,
   maximum: 1000000,
@@ -19,13 +19,13 @@ const integerSchema = {
 
 const textSchema = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',
-  $id: 'urn:paipes:text:v1',
+  $id: 'urn:rhysis:text:v1',
   type: 'string',
 }
 
 const numberRecordSchema = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',
-  $id: 'urn:paipes:number-record:v1',
+  $id: 'urn:rhysis:number-record:v1',
   type: 'object',
   required: ['value', 'metadata', 'history'],
   additionalProperties: false,
