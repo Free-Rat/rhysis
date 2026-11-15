@@ -77,3 +77,15 @@ _Avoid_: trace, history
 **Skipped node**:
 A node that never started because no branch selected it.
 _Avoid_: pruned, cancelled
+
+**Execution host**:
+Where a run's engine (or any command) runs: local, a container, or a microVM. Prepared and torn down by rhysis-shell; the engine doesn't know which.
+_Avoid_: sandbox, environment, box
+
+**Runtime**:
+A named, Nix-built kind of execution host (e.g. `worker-vm`), resolved from a catalog like nodes. A graph may declare one; the server's policy decides whether it gets it.
+_Avoid_: image, flavour
+
+**Parent run**:
+The run whose node started a nested run with `rhysis run`; recorded so nested runs form a tree.
+_Avoid_: caller, super-run
