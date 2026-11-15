@@ -83,7 +83,7 @@ Where a run's engine (or any command) runs: local, a container, or a microVM. Pr
 _Avoid_: sandbox, environment, box
 
 **Runtime**:
-A named, Nix-built kind of execution host (e.g. `worker-vm`), resolved from a catalog like nodes. A graph may declare one; policy decides whether it gets it.
+A named, Nix-built kind of execution host (e.g. `worker-vm`), resolved from a catalog like nodes. A graph may declare one; the server's policy decides whether it gets it.
 _Avoid_: image, flavour
 
 **Parent run**:
