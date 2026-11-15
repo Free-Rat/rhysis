@@ -42,7 +42,7 @@ Long issue bodies: write the markdown to a scratch file first and pass it with
 
 ```bash
 scripts/forgejo-api.sh GET  issues/12/dependencies
-scripts/forgejo-api.sh POST issues/12/dependencies '{"index":7,"owner":"Free-Rat","repo":"paipes"}'
+scripts/forgejo-api.sh POST issues/12/dependencies '{"index":7,"owner":"Free-Rat","repo":"rhysis"}'
 ```
 
 Paths are relative to `/api/v1/repos/Free-Rat/paipes/`; a leading `/` means
@@ -57,10 +57,10 @@ readable without opening every issue.
 
 | Edge | Call |
 | --- | --- |
-| Make #12 blocked by #7 | `scripts/forgejo-api.sh POST issues/12/dependencies '{"index":7,"owner":"Free-Rat","repo":"paipes"}'` |
+| Make #12 blocked by #7 | `scripts/forgejo-api.sh POST issues/12/dependencies '{"index":7,"owner":"Free-Rat","repo":"rhysis"}'` |
 | List #12's blockers | `scripts/forgejo-api.sh GET issues/12/dependencies` |
 | List what #12 blocks | `scripts/forgejo-api.sh GET issues/12/blocks` |
-| Drop the edge | `scripts/forgejo-api.sh DELETE issues/12/dependencies '{"index":7,"owner":"Free-Rat","repo":"paipes"}'` |
+| Drop the edge | `scripts/forgejo-api.sh DELETE issues/12/dependencies '{"index":7,"owner":"Free-Rat","repo":"rhysis"}'` |
 
 The body is a full `IssueMeta`: `index` **plus** `owner` and `repo`. Sending
 `{"index":7}` alone fails with `IsErrRepoNotExist` (it resolves repo id 0), and the

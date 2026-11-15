@@ -137,7 +137,7 @@ function LoadingView({ label }: { label: string }) {
   return (
     <div className="landing">
       <header className="landing-head">
-        <h1>paipes viewer</h1>
+        <h1>rhysis viewer</h1>
       </header>
       <div className="loading">{label}</div>
     </div>

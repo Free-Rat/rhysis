@@ -1,4 +1,4 @@
-# paipes
+# rhysis
 
 Process dataflow graphs: Nix packages the nodes, a Rust engine routes JSON Lines messages between them, and visual tooling lets agents and humans build and watch graphs.
 

@@ -1,7 +1,7 @@
 /**
- * Browser verification of the paipes viewer against the built app and a mock
- * paipes-server (scripts/mock-server.mjs). Uses the system Chromium through
- * puppeteer-core; screenshots land in /tmp/paipes-viewer-task/shots.
+ * Browser verification of the rhysis viewer against the built app and a mock
+ * rhysis-server (scripts/mock-server.mjs). Uses the system Chromium through
+ * puppeteer-core; screenshots land in /tmp/rhysis-viewer-task/shots.
  *
  *   nix run path:.#ui-browser-check  # from the repository root
  */
@@ -14,7 +14,7 @@ import { startMockServer } from './mock-server.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const uiRoot = resolve(here, '..')
-const shotsDir = process.env.SHOTS_DIR ?? '/tmp/paipes-viewer-task/shots'
+const shotsDir = process.env.SHOTS_DIR ?? '/tmp/rhysis-viewer-task/shots'
 const skipBuild = process.argv.includes('--no-build')
 
 const results = []
@@ -44,7 +44,7 @@ function findChromium() {
 }
 
 async function state(page) {
-  return page.$eval('#paipes-state', (el) => ({
+  return page.$eval('#rhysis-state', (el) => ({
     status: el.getAttribute('data-run-status'),
     cursor: Number(el.getAttribute('data-cursor')),
     total: Number(el.getAttribute('data-total')),
@@ -155,7 +155,7 @@ try {
   // auto-play through the recorded log
   await page.waitForFunction(
     () => {
-      const el = document.getElementById('paipes-state')
+      const el = document.getElementById('rhysis-state')
       if (!el) return false
       return (
         Number(el.getAttribute('data-cursor')) > 0 &&
@@ -183,7 +183,7 @@ try {
   await page.waitForSelector('.replay-scrub input')
   await setInputValue(page, '.replay-scrub input', '0')
   await page.waitForFunction(
-    () => Number(document.getElementById('paipes-state')?.getAttribute('data-cursor')) === 0,
+    () => Number(document.getElementById('rhysis-state')?.getAttribute('data-cursor')) === 0,
   )
   const scrubbed = await state(page)
   check(
@@ -194,7 +194,7 @@ try {
   await shot(page, '04-scrub-start.png')
   await page.click('.replay-controls button:nth-child(4)')
   await page.waitForFunction(
-    () => Number(document.getElementById('paipes-state')?.getAttribute('data-cursor')) === 1,
+    () => Number(document.getElementById('rhysis-state')?.getAttribute('data-cursor')) === 1,
   )
   check('step advances exactly one event', (await state(page)).cursor === 1)
 
@@ -215,7 +215,7 @@ try {
   check(
     'port inspection shows the payload schema',
     portInspector.includes('schemas/number-record.schema.json') &&
-      portInspector.includes('urn:paipes:number-record'),
+      portInspector.includes('urn:rhysis:number-record'),
   )
   check('port inspection lists transferred payloads', portInspector.includes('received payloads'))
   await shot(page, '05-inspector.png')
@@ -227,7 +227,7 @@ try {
   await bundleInput.uploadFile(join(uiRoot, 'public', 'examples', 'parallel.bundle.json'))
   await page.waitForSelector('.node-card')
   await page.waitForFunction(() => {
-    const el = document.getElementById('paipes-state')
+    const el = document.getElementById('rhysis-state')
     return Boolean(el && el.getAttribute('data-positions') !== '{}')
   })
   const autoPositions = (await state(page)).positions
@@ -243,7 +243,7 @@ try {
   const [layoutInput] = await page.$$('.top-actions input[type=file]')
   await layoutInput.uploadFile(join(uiRoot, 'public', 'examples', 'parallel.layout.json'))
   await page.waitForFunction(() => {
-    const el = document.getElementById('paipes-state')
+    const el = document.getElementById('rhysis-state')
     const positions = JSON.parse(el?.getAttribute('data-positions') ?? '{}')
     return positions.generator?.x === 0 && positions.figlet?.x === 1120
   })
@@ -288,7 +288,7 @@ try {
   // ---------------------------------------------------------------- run page
   await page.waitForFunction(
     () => {
-      const el = document.getElementById('paipes-state')
+      const el = document.getElementById('rhysis-state')
       return (
         el &&
         Number(el.getAttribute('data-cursor')) === Number(el.getAttribute('data-total')) &&

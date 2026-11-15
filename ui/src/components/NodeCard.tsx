@@ -1,6 +1,6 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { createContext, useContext, type ReactNode } from 'react'
-import { type PaipesNode, type Selection, portTop } from '../flow'
+import { type RhysisNode, type Selection, portTop } from '../flow'
 
 export type SelectionSink = {
   select: (selection: Selection) => void
@@ -55,7 +55,7 @@ function PortRow({
   )
 }
 
-function NodeCard({ data, selected }: NodeProps<PaipesNode>) {
+function NodeCard({ data, selected }: NodeProps<RhysisNode>) {
   const status = data.status
   return (
     <div
@@ -138,7 +138,7 @@ function NodeCard({ data, selected }: NodeProps<PaipesNode>) {
   )
 }
 
-export const nodeTypes = { paipes: NodeCard }
+export const nodeTypes = { rhysis: NodeCard }
 
 export function FlowCallbacksProvider({
   select,

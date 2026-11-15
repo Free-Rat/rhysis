@@ -1,11 +1,11 @@
 [package]
-name = "paipes-server"
+name = "rhysis-server"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-paipes = { path = "../engine" }
-paipes-core.workspace = true
+rhysis = { path = "../engine" }
+rhysis-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

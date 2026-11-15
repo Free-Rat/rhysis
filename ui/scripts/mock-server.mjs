@@ -1,5 +1,5 @@
 /**
- * A stand-in for paipes-server: serves the built UI from a directory plus the
+ * A stand-in for rhysis-server: serves the built UI from a directory plus the
  * documented /catalog, /graphs, /runs and SSE endpoints, backed by the demo
  * bundles. Used by scripts/browser-check.mjs; also runnable for manual poking:
  *
@@ -177,5 +177,5 @@ export async function startMockServer({ root, port = 0, eventDelayMs = 40 } = {}
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = join(here, '..', 'dist')
   const { port } = await startMockServer({ root, port: Number(process.env.PORT ?? 8787) })
-  console.log(`mock paipes-server on http://127.0.0.1:${port}/ (serving ${root})`)
+  console.log(`mock rhysis-server on http://127.0.0.1:${port}/ (serving ${root})`)
 }

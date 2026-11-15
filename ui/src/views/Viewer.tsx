@@ -234,7 +234,7 @@ export function Viewer({
     <div className="viewer">
       <header className="top-bar">
         <div className="brand">
-          <span className="brand-name">paipes</span>
+          <span className="brand-name">rhysis</span>
           <span className="brand-kind">viewer</span>
         </div>
         <div className="top-title">
@@ -331,7 +331,7 @@ export function Viewer({
       ) : null}
 
       <div
-        id="paipes-state"
+        id="rhysis-state"
         hidden
         data-run-status={run.status}
         data-cursor={cursor}

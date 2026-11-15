@@ -5,19 +5,19 @@ in
 {
   integer = integer // {
     "$schema" = draft;
-    "$id" = "urn:paipes:integer:v1";
+    "$id" = "urn:rhysis:integer:v1";
   };
 
   text = {
     "$schema" = draft;
-    "$id" = "urn:paipes:text:v1";
+    "$id" = "urn:rhysis:text:v1";
     type = "string";
   };
 
   # A Forgejo issue implemented on its own branch; commit hashes are full SHA-1.
   issue-result = {
     "$schema" = draft;
-    "$id" = "urn:paipes:issue-result:v1";
+    "$id" = "urn:rhysis:issue-result:v1";
     type = "object";
     required = [ "issue" "branch" "base" "commit" ];
     additionalProperties = false;
@@ -31,7 +31,7 @@ in
 
   number-record = {
     "$schema" = draft;
-    "$id" = "urn:paipes:number-record:v1";
+    "$id" = "urn:rhysis:number-record:v1";
     type = "object";
     required = [ "value" "metadata" "history" ];
     additionalProperties = false;

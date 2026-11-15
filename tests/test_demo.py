@@ -21,7 +21,7 @@ sys.argv = [sys.argv[0], *unittest_args]
 
 class Demo(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix="paipes-test-")
+        self.directory = tempfile.TemporaryDirectory(prefix="rhysis-test-")
         self.root = Path(self.directory.name)
         self.addCleanup(self.directory.cleanup)
         self.parity = json.loads(Path(args.parity).read_text())
@@ -59,8 +59,8 @@ class Demo(unittest.TestCase):
     def test_odd_uses_figlet_only(self):
         message, logs = self.output(self.parity, 17)
         self.assertEqual(message["port"], "figlet.text")
-        self.assertIn("[paipes] start figlet", logs)
-        self.assertNotIn("[paipes] start cowsay", logs)
+        self.assertIn("[rhysis] start figlet", logs)
+        self.assertNotIn("[rhysis] start cowsay", logs)
         self.assertTrue(message["data"].strip())
 
     def test_even_and_zero_use_cowsay(self):
@@ -69,7 +69,7 @@ class Demo(unittest.TestCase):
                 message, logs = self.output(self.parity, number)
                 self.assertEqual(message["port"], "cowsay.text")
                 self.assertIn(str(number), message["data"])
-                self.assertNotIn("[paipes] start figlet", logs)
+                self.assertNotIn("[rhysis] start figlet", logs)
 
     def test_parallel_join(self):
         # 2 squared + 2 doubled = 8, rendered by cowsay.
@@ -77,7 +77,7 @@ class Demo(unittest.TestCase):
         self.assertEqual(message["port"], "cowsay.text")
         self.assertIn("< 8 >", message["data"])
         for name in ("square", "double", "gather"):
-            self.assertIn(f"[paipes] start {name}", logs)
+            self.assertIn(f"[rhysis] start {name}", logs)
 
     def test_parallel_workers_overlap_and_receive_no_ids(self):
         catalog = copy.deepcopy(self.catalog)
@@ -108,7 +108,7 @@ print(json.dumps({{"port": "value", "data": record}}))
         result = self.engine(graph)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cycle", result.stderr)
-        self.assertNotIn("[paipes] start", result.stderr)
+        self.assertNotIn("[rhysis] start", result.stderr)
 
     def write_graph(self, graph):
         path = self.root / "graph.json"
@@ -127,7 +127,7 @@ print(json.dumps({{"port": "value", "data": record}}))
         result = self.run_graph(self.parity, catalog=catalog)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("schema mismatch", result.stderr)
-        self.assertNotIn("[paipes] start", result.stderr)
+        self.assertNotIn("[rhysis] start", result.stderr)
 
     def test_invalid_node_outputs(self):
         valid = json.dumps({"port": "value", "data": self.record(1)})
@@ -194,7 +194,7 @@ print(json.dumps({{"port": "value", "data": record}}))
                 result = self.run_graph(graph, catalog=catalog)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("colour", result.stderr)
-                self.assertNotIn("[paipes] start", result.stderr)
+                self.assertNotIn("[rhysis] start", result.stderr)
 
     def test_structured_record_survives_branch_and_join(self):
         record = self.record(3)
@@ -244,7 +244,7 @@ print(json.dumps({{"port": "value", "data": record}}))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("input generator.record: schema validation failed", result.stderr)
                 self.assertIn(location, result.stderr)
-                self.assertNotIn("[paipes] start", result.stderr)
+                self.assertNotIn("[rhysis] start", result.stderr)
 
     def test_nested_output_validation_before_routing(self):
         record = self.record()
@@ -255,7 +255,7 @@ print(json.dumps({{"port": "value", "data": record}}))
         result = self.run_graph(self.parity, catalog=catalog)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("generator: output value: schema validation failed at /metadata/tags/0", result.stderr)
-        self.assertNotIn("[paipes] start condition", result.stderr)
+        self.assertNotIn("[rhysis] start condition", result.stderr)
 
     def test_invalid_schema_rejected_before_execution(self):
         catalog = copy.deepcopy(self.catalog)
@@ -277,7 +277,7 @@ print(json.dumps({{"port": "value", "data": record}}))
                 result = self.run_graph(self.parity, catalog=catalog)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(error, result.stderr)
-                self.assertNotIn("[paipes] start", result.stderr)
+                self.assertNotIn("[rhysis] start", result.stderr)
 
     def test_identical_copy_is_not_the_shared_schema(self):
         catalog = copy.deepcopy(self.catalog)
@@ -293,7 +293,7 @@ print(json.dumps({{"port": "value", "data": record}}))
         result = self.run_graph(self.parity, catalog=catalog)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("schema mismatch", result.stderr)
-        self.assertNotIn("[paipes] start", result.stderr)
+        self.assertNotIn("[rhysis] start", result.stderr)
 
     def test_incomplete_join_is_an_error(self):
         catalog = copy.deepcopy(self.catalog)
@@ -312,7 +312,7 @@ print(json.dumps({{"port": "value", "data": record}}))
             result = self.run_graph(graph)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(error, result.stderr)
-            self.assertNotIn("[paipes] start", result.stderr)
+            self.assertNotIn("[rhysis] start", result.stderr)
 
     def test_unknown_package_rejected_before_execution(self):
         graph = copy.deepcopy(self.parity)
@@ -320,7 +320,7 @@ print(json.dumps({{"port": "value", "data": record}}))
         result = self.run_graph(graph)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('figlet: unknown package "toilet"', result.stderr)
-        self.assertNotIn("[paipes] start", result.stderr)
+        self.assertNotIn("[rhysis] start", result.stderr)
 
     def test_document_rejects_resolved_node_fields(self):
         graph = copy.deepcopy(self.parity)
@@ -356,7 +356,7 @@ print(json.dumps({{"port": "value", "data": record}}))
                 self.assertTrue(error["message"])
                 if kind in ("unknown-node", "unknown-port", "multiple-writers"):
                     self.assertEqual(error["edge"], ".".join(graph["edges"][0]["to"]))
-                self.assertNotIn("[paipes] start",result.stderr)
+                self.assertNotIn("[rhysis] start",result.stderr)
 
     def test_check_schema_interface_and_input_errors(self):
         catalog = copy.deepcopy(self.catalog)

@@ -1,4 +1,4 @@
-use paipes_core::{
+use rhysis_core::{
     Bundle, BundleNode, Catalog, Document, Graph, Interface, Port, ValidationError as Error,
 };
 use serde::de::DeserializeOwned;
@@ -281,7 +281,7 @@ pub fn check(document: &Document, catalog: &Catalog) -> Result<Checked, Vec<Erro
 /// and must be supplied when checking a concrete run.
 pub fn check_inputs(
     checked: &Checked,
-    seeds: &[(paipes_core::Endpoint, Value)],
+    seeds: &[(rhysis_core::Endpoint, Value)],
     require: bool,
 ) -> Result<(), Vec<Error>> {
     let mut errors = Vec::new();
@@ -368,7 +368,7 @@ pub fn bundle(document: &Document, catalog: &Catalog, checked: &Checked) -> Resu
     Ok(Bundle {
         version: 1,
         graph: document.clone(),
-        hash: paipes_core::graph_hash(document),
+        hash: rhysis_core::graph_hash(document),
         nodes,
         schemas,
         events: None,

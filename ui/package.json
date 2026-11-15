@@ -1,9 +1,9 @@
 {
-  "name": "paipes-ui",
+  "name": "rhysis-ui",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "paipes viewer: graph canvas, bundle viewer and run replay for paipes pipelines",
+  "description": "rhysis viewer: graph canvas, bundle viewer and run replay for rhysis pipelines",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

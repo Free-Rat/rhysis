@@ -4,7 +4,7 @@
 # ~/.config/tea/config.yml, so there is no second credential to manage.
 #
 #   scripts/forgejo-api.sh GET  issues/12/dependencies
-#   scripts/forgejo-api.sh POST issues/12/dependencies '{"index":7,"owner":"Free-Rat","repo":"paipes"}'
+#   scripts/forgejo-api.sh POST issues/12/dependencies '{"index":7,"owner":"Free-Rat","repo":"rhysis"}'
 #
 # Paths are relative to /api/v1/repos/<owner>/<repo>/ unless they start with '/'.
 #

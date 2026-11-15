@@ -36,9 +36,9 @@ blockers = sorted((m["data"] for m in map(json.loads, sys.stdin)), key=lambda r:
 
 # The engine's working directory selects the repository.
 repo = Path(git("rev-parse", "--show-toplevel"))
-state = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "paipes"
+state = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "rhysis"
 state.mkdir(exist_ok=True)
-worktrees = Path(os.environ.get("PAIPES_WORKTREES", repo.parent / f"{repo.name}-worktrees"))
+worktrees = Path(os.environ.get("RHYSIS_WORKTREES", repo.parent / f"{repo.name}-worktrees"))
 worktree = worktrees / f"issue-{ISSUE}"
 marker = state / f"issue-{ISSUE}.json"
 existing = git("rev-parse", "--verify", "-q", f"refs/heads/{BRANCH}", check=False)
@@ -64,7 +64,7 @@ if existing:
 if blockers:
     start = blockers[0]["commit"]
 else:
-    base_ref = os.environ.get("PAIPES_BASE", "main")
+    base_ref = os.environ.get("RHYSIS_BASE", "main")
     start = git("rev-parse", "--verify", f"{base_ref}^{{commit}}")
 worktrees.mkdir(parents=True, exist_ok=True)
 subprocess.run([GIT, "worktree", "add", "-b", BRANCH, str(worktree), start],
@@ -87,15 +87,15 @@ prompt = (
     "or change the issue."
 )
 command = [
-    os.environ.get("PAIPES_CLAUDE", "claude"), "-p", prompt,
-    *shlex.split(os.environ.get("PAIPES_CLAUDE_ARGS", "--permission-mode auto")),
+    os.environ.get("RHYSIS_CLAUDE", "claude"), "-p", prompt,
+    *shlex.split(os.environ.get("RHYSIS_CLAUDE_ARGS", "--permission-mode auto")),
 ]
 log(f"running Claude in {worktree}")
 # Claude's transcript goes to stderr and a log file; stdout carries only the result record.
 with open(state / f"issue-{ISSUE}.log", "w") as transcript:
     claude = subprocess.Popen(command, cwd=worktree, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    timeout = float(os.environ.get("PAIPES_TIMEOUT_HOURS", "3")) * 3600
+    timeout = float(os.environ.get("RHYSIS_TIMEOUT_HOURS", "3")) * 3600
     timer = threading.Timer(timeout, claude.kill)
     timer.start()
     for line in claude.stdout:

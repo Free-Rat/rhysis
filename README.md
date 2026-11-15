@@ -1,4 +1,4 @@
-# paipes
+# rhysis
 
 An executable demo of process dataflow: Nix packages the nodes into a catalog,
 JSON graph documents name them, and a small Rust engine routes JSON Lines
@@ -56,7 +56,7 @@ Installed packages have this layout:
 
 ```text
 bin/<executable>
-share/paipes/interface.json
+share/rhysis/interface.json
 ```
 
 The generated interface points to shared schema files in the Nix store.
@@ -107,7 +107,7 @@ Nodes name a catalog package; edges join `[node, port]` endpoints:
 A document carries no inputs: unconnected input ports are supplied with
 `--input`, and unconnected output ports are the graph's outputs.
 
-The flake output `paipesNodes.<system>.<name>` holds the node packages.
+The flake output `rhysisNodes.<system>.<name>` holds the node packages.
 `nix build .#catalog` maps each name to its executable, interface, schemas and
 store hash. The engine resolves a document by looking names up in the catalog;
 an unknown package name fails before any node starts. It never evaluates Nix or
@@ -119,7 +119,7 @@ cat result-catalog
 nix run path:.#engine -- run graphs/parity.json --catalog result-catalog --input generator.value 17
 ```
 
-Adding a node means adding it to `paipesNodes` and rebuilding the catalog.
+Adding a node means adding it to `rhysisNodes` and rebuilding the catalog.
 
 Nodes exchange one JSON object per line, with no IDs or correlation keys:
 
@@ -218,7 +218,7 @@ nix build path:.#engine path:.#generator path:.#condition
 ```
 
 The engine is a Cargo workspace under `engine/`: `crates/core` holds the graph
-document, catalog, interface, bundle, event and message types; `crates/engine` is the `paipes` CLI and shared validation/scheduler library; `crates/server` is the HTTP server.
+document, catalog, interface, bundle, event and message types; `crates/engine` is the `rhysis` CLI and shared validation/scheduler library; `crates/server` is the HTTP server.
 
 Run the end-to-end tests and enter the Rust/Python development environment:
 
@@ -255,9 +255,9 @@ Record a run as a live JSON Lines event stream:
 
 ```sh
 nix run path:.#engine -- run graphs/parallel.json --catalog result-catalog \
-  --input generator.value 2 --events /tmp/paipes-events.jsonl
+  --input generator.value 2 --events /tmp/rhysis-events.jsonl
 nix run path:.#engine -- bundle graphs/parallel.json --catalog result-catalog \
-  --events /tmp/paipes-events.jsonl > /tmp/parallel.bundle.json
+  --events /tmp/rhysis-events.jsonl > /tmp/parallel.bundle.json
 ```
 
 `--inputs INPUTS.json` accepts a JSON object of run input values, which also avoids
@@ -287,12 +287,12 @@ back in transfer waves.
 Start the local graph and run server with the built viewer:
 
 ```sh
-nix run path:.#server -- --state-dir /tmp/paipes-state
+nix run path:.#server -- --state-dir /tmp/rhysis-state
 # Default address: http://127.0.0.1:3000
 ```
 
-The state directory defaults to `$XDG_STATE_HOME/paipes` (or
-`~/.local/state/paipes`). The server exposes:
+The state directory defaults to `$XDG_STATE_HOME/rhysis` (or
+`~/.local/state/rhysis`). The server exposes:
 
 | Request | Result |
 | --- | --- |
@@ -316,7 +316,7 @@ SSE IDs are zero-based event line offsets; `Last-Event-ID` resumes after the las
 received event. Each concurrent run gets its own engine subprocess. The server
 is intended for local use and has no authentication. There is no storage GC yet.
 
-The checked-in agent workflow is `.claude/skills/paipes/SKILL.md`. It discovers
+The checked-in agent workflow is `.claude/skills/rhysis/SKILL.md`. It discovers
 nodes from `GET /catalog`, pushes graphs, corrects structured errors and gives
 the human a graph or run link.
 
