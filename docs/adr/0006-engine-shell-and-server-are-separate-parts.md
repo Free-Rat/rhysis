@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Engine, shell and server are separate parts; a graph runs on an execution host
