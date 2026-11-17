@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Nested runs carry their parent run's ID

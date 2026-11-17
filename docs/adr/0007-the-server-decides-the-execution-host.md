@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # The server validates runs and decides the execution host

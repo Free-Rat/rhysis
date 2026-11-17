@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Graphs are authored in Nix; the graph document is their compiled form
