@@ -83,7 +83,11 @@ Where a run's engine (or any command) runs: local, a container, or a microVM. Pr
 _Avoid_: sandbox, environment, box
 
 **Runtime**:
-A named, Nix-built kind of execution host (e.g. `worker-vm`), resolved from a catalog like nodes. A graph may declare one; the server's policy decides whether it gets it.
+The kind of execution host a run or node asks for: local, a container, or a microVM. For a microVM it is described by a VM spec, not by a name from a catalog. The server's policy decides whether it gets it.
+_Avoid_: image, flavour
+
+**VM spec**:
+Data in a node, copied into the graph document, that says what VM the node needs: entrypoint, packages, CPU, memory, disk, deadline, a network profile name and roles. It never names the hypervisor, kernel, shares or devices; the host owns those. The server's policy checks it; the capability a run gets lists the hashes of the specs it may start. See ADR 0010.
 _Avoid_: image, flavour
 
 **Parent run**:
