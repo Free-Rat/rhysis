@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub mod vm;
+pub use vm::VmSpec;
+
 /// A node's package reference. Only a catalog name today; an object form
 /// (e.g. `{"name": ..., "hash": ...}`) can be added as another variant.
 #[derive(Clone, Deserialize, Serialize)]
@@ -24,6 +27,9 @@ impl PackageRef {
 #[serde(deny_unknown_fields)]
 pub struct DocumentNode {
     pub package: PackageRef,
+    /// The VM this node asks for (ADR 0010). The engine ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm: Option<VmSpec>,
 }
 
 /// A node's port, written `[node, port]` in a graph document.
@@ -63,6 +69,9 @@ pub struct Edge {
 #[serde(deny_unknown_fields)]
 pub struct Document {
     pub version: u32,
+    /// The graph's own execution host (the graph VM, ADR 0007 and 0010). The engine ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm: Option<VmSpec>,
     pub nodes: BTreeMap<String, DocumentNode>,
     pub edges: Vec<Edge>,
 }
