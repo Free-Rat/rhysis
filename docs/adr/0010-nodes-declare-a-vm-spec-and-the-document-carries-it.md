@@ -31,7 +31,7 @@ Rules:
 - **Data only, strictly validated.** Unknown fields are rejected. Store paths match `^/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+$`; names (`network`, `roles`) match `^[a-z0-9][a-z0-9-]{0,30}$`; integers have fixed upper bounds in the schema, and policy sets lower ones. No field is ever interpolated into shell or Nix code.
 - **Not in the spec:** the hypervisor, kernel, host shares, devices, tap, vsock CID, credential paths, environment variables, and the run's inputs. These belong to the host (stocznia) or arrive at run time.
 - **Inputs are not part of the spec.** Per-run data (prompt, repository, branch) reaches the VM as a size-limited input file at run time. The graph chooses inputs; it cannot change the spec.
-- **Spec hash:** SHA-256 of the canonical JSON of the spec (sorted keys, no whitespace, UTF-8, integers only, as in RFC 8785). The slot a VM runs in is not part of the spec, so the hash is the same on every host.
+- **Spec hash:** SHA-256 of the canonical JSON of the spec (sorted keys, no whitespace, UTF-8, integers only, as in RFC 8785). The spec names nothing host-specific (no tap, vsock CID or credential path; stocznia starts every run in its own namespaces from one runner per spec), so the hash is the same on every host.
 
 ## Who checks what
 
