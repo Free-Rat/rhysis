@@ -55,7 +55,7 @@
               root = ./ui;
               fileset = pkgs.lib.fileset.unions [ ./ui/package.json ./ui/package-lock.json ];
             };
-            npmDepsHash = "sha256-DLlSgWcj/nvxR2Qi8zIIeE4UMVdeQ3W3W+fBiCDPy0Y=";
+            npmDepsHash = "sha256-24UN4uQAmXYJx2iNf/aOr2PrTgvsaOy9ePp9mXOEJIc=";
             dontNpmBuild = true;
             installPhase = ''
               runHook preInstall
