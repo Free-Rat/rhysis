@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # rhysis-shell starts VMs through stocznia with a spec, a role and a credential file
@@ -28,7 +28,7 @@ For `--runtime local|container` the same `run` is used without `--vm-spec`, `--r
 | `--result DIR` | Where to put the VM's result disk contents after it ends. Without it the result disk is dropped. |
 | `--events PATH` | As in the engine (ADR 0003): a file or FIFO that receives the guest's event stream. |
 | `--run-id ID` | The run's ID, as in the engine; passed to stocznia for its records. |
-| `--host URL` | The stocznia API; falls back to the `RHYSIS_STOCZNIA` environment variable. Open (TODO #27). |
+| `--host URL` | The stocznia API; falls back to the `RHYSIS_STOCZNIA` environment variable, which the VM template sets inside the graph VM. |
 | `--json` | Write a one-line summary to stderr at the end (see "What comes back"). |
 
 `check` is local: it checks that the file is JSON and prints its spec hash, `sha256:<hex>` of its canonical JSON (ADR 0010), so an author can compare it with the hash they expect. It starts nothing and does not decide whether the spec is valid; stocznia does.
@@ -40,7 +40,7 @@ For `--runtime local|container` the same `run` is used without `--vm-spec`, `--r
 1. The shell reads the spec, the input and the token, and sends `{spec, role, input}` to stocznia with the token as bearer credential. The token is never logged or echoed. The shell sends no hash.
 2. stocznia computes the SHA-256 of the canonical JSON of the spec itself, looks for it in the capability the token stands for, checks that the spec is valid, the role is in `spec.roles`, the child limit is not used up, and the queue has room.
 3. stocznia starts the runner for that spec (built earlier by CI), the VM pulls its credentials and input over vsock, and runs the spec's `entrypoint`. The shell takes **no command argument**: what runs is the entrypoint in the spec, which the hash covers.
-4. While the VM runs, the shell relays guest stdout to its stdout, guest stderr to its stderr, and the guest event stream to `--events`. Output is byte for byte; the shell adds no prefix to guest lines.
+4. While the VM runs, the shell relays guest stdout to its stdout, guest stderr to its stderr, and the guest event stream to `--events`, all live over the one connection. Output is byte for byte; the shell adds no prefix to guest lines. How stocznia carries the three streams is stocznia's to define (TODO stocznia#16).
 5. When the VM ends, the shell fetches the result disk (if `--result`), tells stocznia it is done, and exits with the code below.
 
 ## Graph VM and role VM
@@ -55,12 +55,12 @@ A role VM counts against the child limit in the capability. The node passes `RHY
 ## What comes back
 
 - **stdout and stderr** are relayed as above. The shell's own diagnostics go to stderr with the `[rhysis-shell]` prefix, so they can be told apart from guest lines.
-- **The result disk** is a small, size-limited disk the VM writes its files to (stocznia ADR 0001). With `--result DIR` the shell creates `DIR` (refusing an existing non-empty one) and unpacks the disk's files into it after the VM ends, also after a failure or a deadline. The disk's limit and format are stocznia's and not yet specified there (TODO). Large artifacts go through Forgejo, not the result disk.
+- **The result disk** is a small, size-limited disk the VM writes its files to (stocznia ADR 0001). With `--result DIR` the shell creates `DIR` (refusing an existing non-empty one) and unpacks the disk's files into it after the VM ends, also after a failure or a deadline. The disk's limit and format are stocznia's and not yet specified there (TODO stocznia#16). Large artifacts go through Forgejo, not the result disk.
 - **`--json`** writes one last line to stderr, since stdout belongs to the guest: `{"run":"r-17","spec_hash":"sha256:...","exit":0,"reason":"exited","result":"out"}`. `reason` is one of `exited`, `deadline`, `refused`, `invalid`, `queue-full`, `unavailable`, `signalled`. It also carries a guest exit code of 120 or more unclamped.
 
 ## Input size
 
-The input is limited to about **1 MiB**. **Unverified:** stocznia ADR 0001 says "about 1 MiB to start" and the engine's `MAX_BYTES` is the same, but the real limit is stocznia's setting and may differ. The graph VM's input (graph document plus run inputs) must fit in it. The shell checks the same constant locally only to fail fast; stocznia's answer wins.
+The input is limited to about **1 MiB**. **Unverified:** stocznia ADR 0001 says "about 1 MiB to start" and the engine's `MAX_BYTES` is the same, but the real limit is stocznia's setting and may differ (measured in TODO stocznia#9, experiment 11). The graph VM's input (graph document plus run inputs) must fit in it. The shell checks the same constant locally only to fail fast; stocznia's answer wins.
 
 ## Exit codes
 
@@ -83,7 +83,7 @@ Every failure prints one line on stderr with the cause, for example `[rhysis-she
 
 The deadline is the spec's `deadlineS`, enforced **by stocznia**, which kills and tears down the VM. The shell has no timer and no `--timeout`. Queue wait is not counted: the clock starts when the VM boots. On a deadline the shell has already relayed what the guest wrote, still fetches the result disk, and exits `124`.
 
-Cancelling is killing the shell (ADR 0006): on SIGINT or SIGTERM it asks stocznia to destroy the VM, waits for the answer, and exits `128 + n`. SIGKILL cannot be caught, so stocznia must also destroy a VM whose shell connection is gone (a requirement on stocznia, not something this ADR can promise).
+Cancelling is killing the shell (ADR 0006): on SIGINT or SIGTERM it asks stocznia to destroy the VM, waits for the answer, and exits `128 + n`. SIGKILL cannot be caught, so stocznia must also destroy a VM whose shell connection is gone (a requirement on stocznia, not something this ADR can promise; TODO stocznia#16). Whether the shell reattaches to its VM after a stocznia restart, instead of exiting `125`, is decided with it.
 
 ## Worked example
 
@@ -126,7 +126,10 @@ $ echo $?
 - **A `--hash` flag the shell sends along.** Rejected: stocznia would have to verify the claim against the spec anyway. Sending only the spec leaves nothing to trust.
 - **The token as `--token` or an environment variable.** Rejected: visible in `ps` or `/proc/<pid>/environ`. A file with mode `0600` is the only form.
 - **Separate commands for the graph VM and a role VM.** Rejected: the difference is the credential, not the command.
-- **The shell retries when the queue is full.** Rejected: it is stateless, and the caller knows whether waiting is worth it.
+- **Always exit 1 on a shell error**, as the engine does. Rejected: the caller must tell "queue full, retry" from "refused".
+- **A config file or a fixed socket path to find stocznia.** Rejected: the flag with an environment fallback is enough, and the template sets the variable inside the graph VM.
+- **The shell retries when the queue is full, or a `--wait` flag.** Rejected: it is stateless, stocznia already queues a request before it answers "queue full", and the caller knows whether waiting longer is worth it.
+- **The `--json` summary in a file (`--summary PATH`).** Rejected for now: the last stderr line is enough, since the shell writes it after the guest's streams have ended.
 - **A `--timeout` on the shell.** Rejected: a second deadline that could disagree with the spec.
 - **The result as one JSON document on stdout.** Rejected: stdout belongs to the guest, so nodes keep the JSON Lines contract.
 
