@@ -205,13 +205,19 @@ export function Viewer({
     setFollowing(true)
   }, [liveRunId])
 
-  // Keyboard: space plays/pauses, arrows step, Home/End jump.
+  // Keyboard: space plays/pauses, arrows step, Home/End jump. Only when there
+  // is something to replay, and never while focus is in the inspector (whose
+  // content scrolls with these keys) or on a control that handles Space itself.
+  const hasReplay = total > 0 || Boolean(liveRunId)
   useEffect(() => {
+    if (!hasReplay) return
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
-      // A focused control handles Space itself (buttons activate on it).
-      const control = target?.closest('button, a[href], summary, [role="button"], [contenteditable="true"]')
+      if (target?.closest('.inspector')) return
+      const control = target?.closest(
+        'button, a[href], summary, [role="button"], [contenteditable="true"]',
+      )
       if (event.key === ' ' && control) return
       if (event.key === ' ') {
         event.preventDefault()
@@ -233,7 +239,7 @@ export function Viewer({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [playToggle, step, restart, follow, scrub, total, liveRunId])
+  }, [hasReplay, playToggle, step, restart, follow, scrub, total, liveRunId])
 
   const onSidecarFile = async (file: File | null) => {
     if (!file) return

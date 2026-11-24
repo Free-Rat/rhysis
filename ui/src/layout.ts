@@ -13,10 +13,17 @@ export type Size = { width: number; height: number }
 export type Positions = Record<string, Position>
 
 /*
- * Card geometry. NodeCard renders exactly this, top to bottom: the card's
- * border, a fixed-height header, the port rows with their padding, the VM rows
- * (vm.ts), and the bottom border. HEADER_HEIGHT runs from the card's outer top
- * edge to the end of the header; port handles are placed from the inner edge.
+ * Card geometry. NodeCard renders exactly this, top to bottom: the card's top
+ * border, a fixed-height header box, the port rows with their padding, the VM
+ * rows (vm.ts), and the bottom border.
+ *
+ * HEADER_HEIGHT is the card's top border plus its header box (1.5 + 75 =
+ * 78 px of the card's outer height). portTop() also starts its handles at
+ * HEADER_HEIGHT, but handles are positioned from the inner (padding) edge,
+ * where the header box ends at 75 px. PORTS_PADDING_TOP = 2 * CARD_BORDER
+ * makes up that difference, so the first port row's centre is HEADER_HEIGHT +
+ * PORT_ROW / 2 from the inner edge, exactly where its handle sits. Height
+ * still adds up: 2 borders + header box + port padding = HEADER_HEIGHT + 10.
  */
 export const NODE_WIDTH = 248
 export const CARD_BORDER = 1.5
@@ -73,10 +80,16 @@ export async function layoutGraph(
   if (free.length === 0) return explicit
   if (Object.keys(explicit).length === 0) return automatic
 
-  // Partial sidecar: keep explicit nodes exactly where they are and move the
-  // auto-laid-out ones clear of them.
+  // Partial sidecar: keep explicit nodes exactly where they are and park the
+  // auto-laid-out block below them. The long-standing placement (a fixed
+  // 64 px under the lowest pinned top edge) stays when it already clears every
+  // pinned card; only when it would overlap one is the block pushed below the
+  // pinned cards' real bottom edge.
+  const gap = 80
+  let explicitTop = 0
   let explicitBottom = 0
   for (const [id, position] of Object.entries(explicit)) {
+    explicitTop = Math.max(explicitTop, position.y)
     explicitBottom = Math.max(explicitBottom, position.y + sizes[id].height)
   }
   let automaticTop = Infinity
@@ -87,14 +100,40 @@ export async function layoutGraph(
     automaticTop = Math.min(automaticTop, position.y)
     automaticLeft = Math.min(automaticLeft, position.x)
   }
-  const shiftY = Number.isFinite(automaticTop) ? explicitBottom + 80 - automaticTop : 0
-  const shiftX = Number.isFinite(automaticLeft) ? -automaticLeft : 0
-  const merged: Positions = { ...explicit }
-  for (const id of free) {
-    const position = automatic[id]
-    if (position) merged[id] = { x: position.x + shiftX, y: position.y + shiftY }
+  if (!Number.isFinite(automaticTop)) return { ...explicit, ...automatic }
+  const shiftX = -automaticLeft
+  const placedAt = (shiftY: number): Positions => {
+    const merged: Positions = { ...explicit }
+    for (const id of free) {
+      const position = automatic[id]
+      if (position) merged[id] = { x: position.x + shiftX, y: position.y + shiftY }
+    }
+    return merged
   }
-  return merged
+  const usual = placedAt(explicitTop + 64 + gap - automaticTop)
+  if (!overlapsAny(free, Object.keys(explicit), usual, sizes)) return usual
+  return placedAt(explicitBottom + gap - automaticTop)
+}
+
+function overlapsAny(
+  moved: string[],
+  pinned: string[],
+  positions: Positions,
+  sizes: Record<string, Size>,
+): boolean {
+  return moved.some((a) =>
+    pinned.some((b) => {
+      const pa = positions[a]
+      const pb = positions[b]
+      if (!pa || !pb) return false
+      return (
+        pa.x < pb.x + sizes[b].width &&
+        pb.x < pa.x + sizes[a].width &&
+        pa.y < pb.y + sizes[b].height &&
+        pb.y < pa.y + sizes[a].height
+      )
+    }),
+  )
 }
 
 async function elkLayout(

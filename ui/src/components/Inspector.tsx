@@ -121,7 +121,9 @@ function VmSection({
         {privileged ? <PrivilegedBadge /> : <span className="topo-chip">no roles, no network</span>}
         {isInvalidVm(vm) ? <> <InvalidVmBadge /></> : null}
       </h4>
-      {privileged ? (
+      {isInvalidVm(vm) ? (
+        <p className="privileged-note">Marked privileged because the VM spec is invalid.</p>
+      ) : privileged ? (
         <p className="privileged-note">May be given {privilegeReasons(vm).join(' and ')}.</p>
       ) : null}
       {isInvalidVm(vm) ? <InvalidVmDetail vm={vm} /> : <VmFacts spec={vm} />}
@@ -133,7 +135,7 @@ function InvalidVmDetail({ vm }: { vm: InvalidVmSpec }) {
   return (
     <>
       <p className="invalid-vm-note">
-        This <code>vm</code> is not a valid ADR 0010 spec, so no values are shown as if it were:
+        This <code>vm</code> is not a valid VM spec, so no values are shown as if it were:
       </p>
       <ul className="invalid-vm-problems">
         {vm.problems.map((problem) => (
@@ -424,7 +426,9 @@ export function Inspector({ bundle, run, selection, onSelect }: Props) {
         </section>
       )
   }
-  return <aside className="inspector">{body}</aside>
+  // `nokey`: React Flow leaves keys alone in here (its Space-to-pan would
+  // otherwise stop Space from scrolling the inspector).
+  return <aside className="inspector nokey">{body}</aside>
 }
 
 function sentTransfers(bundle: Bundle, run: RunState, nodeId: string, portName: string): Transfer[] {

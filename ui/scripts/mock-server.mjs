@@ -6,8 +6,10 @@
  *   nix run path:.#ui-mock          # then open http://127.0.0.1:8787/
  *
  * /graphs/vm-demo/view shows a graph whose nodes declare VM specs (ADR 0010);
- * it is view-only: running it returns 409, since the mock only replays the
- * parallel demo's recorded run. Every other graph id serves the parallel demo.
+ * it is view-only: its GET carries an X-Rhysis-View-Only header with the
+ * reason, so the viewer shows that instead of a run form, and a run request
+ * still gets 409, since the mock only replays the parallel demo's recorded
+ * run. Every other graph id serves the parallel demo.
  */
 import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
@@ -18,6 +20,10 @@ import { dirname } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const examplesDir = join(here, '..', 'public', 'examples')
+
+/** Why the VM spec demo cannot run here (ASCII: it is also a header value). */
+const VM_DEMO_VIEW_ONLY =
+  "it is a demo of VM specs, and the mock API only replays the parallel demo's recorded run."
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -39,9 +45,9 @@ async function loadExamples() {
   return { withRun, graphOnly, vmDemo }
 }
 
-function json(res, status, body) {
+function json(res, status, body, headers = {}) {
   const text = JSON.stringify(body)
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers })
   res.end(text)
 }
 
@@ -89,7 +95,10 @@ export async function startMockServer({ root, port = 0, eventDelayMs = 40 } = {}
     if (graphMatch && req.method === 'GET') {
       // /graphs/vm-demo (or its hash) is the demo whose nodes declare VM specs.
       const id = graphMatch[1]
-      return json(res, 200, id === 'vm-demo' || id === vmDemo.hash ? vmDemo : graphOnly)
+      if (id === 'vm-demo' || id === vmDemo.hash) {
+        return json(res, 200, vmDemo, { 'X-Rhysis-View-Only': VM_DEMO_VIEW_ONLY })
+      }
+      return json(res, 200, graphOnly)
     }
 
     const runsMatch = path.match(/^\/graphs\/([^/]+)\/runs$/)
@@ -98,7 +107,7 @@ export async function startMockServer({ root, port = 0, eventDelayMs = 40 } = {}
         await readBody(req)
         return json(res, 409, {
           error:
-            'the VM spec demo is view-only: the mock API has no run for it (it only replays the parallel demo)',
+            `the VM spec demo is view-only: ${VM_DEMO_VIEW_ONLY}`,
         })
       }
       const raw = await readBody(req)

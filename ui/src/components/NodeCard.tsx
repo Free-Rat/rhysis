@@ -1,5 +1,5 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import { createContext, useContext, type ReactNode } from 'react'
+import { createContext, useContext, type CSSProperties, type ReactNode } from 'react'
 import { type RhysisNode, type Selection, portTop } from '../flow'
 import {
   CARD_BORDER,
@@ -81,6 +81,7 @@ function PortRow({
  */
 function VmFooter({ vm }: { vm: VmDeclaration }) {
   const privileged = isPrivileged(vm)
+  const grants = isInvalidVm(vm) ? null : vmGrants(vm)
   const rowStyle = { height: VM_ROW }
   return (
     <div
@@ -108,15 +109,20 @@ function VmFooter({ vm }: { vm: VmDeclaration }) {
       </div>
       {privileged ? (
         <div className="node-vm-row vm-grants" style={rowStyle}>
-          {isInvalidVm(vm) ? (
+          {grants === null ? (
             <span className="vm-grant">see the inspector</span>
           ) : (
             <>
               <span className="vm-grant">
-                <span className="muted">roles</span> {vmGrants(vm).roles}
+                <span className="muted">roles</span>
+                <span className="vm-grant-name">{grants.role}</span>
+                {grants.moreRoles > 0 ? (
+                  <span className="vm-grant-more">+{grants.moreRoles}</span>
+                ) : null}
               </span>
               <span className="vm-grant">
-                <span className="muted">net</span> {vmGrants(vm).network}
+                <span className="muted">net</span>
+                <span className="vm-grant-name">{grants.network}</span>
               </span>
             </>
           )}
@@ -141,19 +147,21 @@ function NodeCard({ data, selected }: NodeProps<RhysisNode>) {
       ]
         .filter(Boolean)
         .join(' ')}
-      style={{ borderWidth: CARD_BORDER }}
+      // The port row height reaches CSS from layout.ts (.port-row uses it).
+      style={{ borderWidth: CARD_BORDER, '--port-row': `${PORT_ROW}px` } as CSSProperties}
       data-node-id={data.nodeId}
       data-height={data.height}
     >
       <div className="node-head" style={{ height: HEAD_BOX }}>
         <div className="node-title-row">
+          {/* Up to two lines inside the fixed header; the full label is the title. */}
           <span className="node-title" title={data.label}>
             {data.label}
           </span>
           <span className={`status-chip status-${status}`}>{status}</span>
         </div>
         <div className="node-sub">
-          <span className="node-package" title={data.hash}>
+          <span className="node-package" title={`${data.packageName} · ${data.hash}`}>
             {data.packageName}
           </span>
           {data.join ? <span className="topo-chip join">join</span> : null}

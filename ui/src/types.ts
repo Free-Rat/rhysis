@@ -274,8 +274,32 @@ function normalizeEndpoint(raw: unknown): Endpoint {
   return [asString(endpoint.node), asString(endpoint.port)] as const
 }
 
+/*
+ * VM spec rules, ported from engine/crates/core/src/vm.rs (VmSpec::validate,
+ * is_store_path, is_entrypoint_path, is_name and the MAX_* constants), so a
+ * spec is "valid" in the viewer exactly when the engine would accept it. Keep
+ * these in step with that file.
+ */
 /** The only VM spec schema version understood today (ADR 0010). */
 export const VM_SPEC_VERSION = 1
+const MAX_VCPU = 64
+const MAX_MEM_MIB = 262_144
+const MAX_DISK_MIB = 1_048_576
+const MAX_DEADLINE_S = 604_800
+const MAX_ARGS = 64
+const MAX_ARG_BYTES = 4096
+const MAX_PACKAGES = 256
+const MAX_ROLES = 16
+/** `[min, max]` per integer field; diskMiB 0 means the read-only store only. */
+const VM_BOUNDS: Record<'vcpu' | 'memMiB' | 'diskMiB' | 'deadlineS', [number, number]> = {
+  vcpu: [1, MAX_VCPU],
+  memMiB: [1, MAX_MEM_MIB],
+  diskMiB: [0, MAX_DISK_MIB],
+  deadlineS: [1, MAX_DEADLINE_S],
+}
+const STORE_PATH = /^\/nix\/store\/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+$/
+const STORE_SEGMENT = /^[A-Za-z0-9+._?=-]+$/
+const NAME = /^[a-z0-9][a-z0-9-]{0,30}$/
 
 const VM_FIELDS = [
   'version',
@@ -299,16 +323,37 @@ function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string')
 }
 
-function isCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+export function isStorePath(path: string): boolean {
+  return STORE_PATH.test(path)
 }
+
+/** A store path or a path inside one, with no empty, `.` or `..` segment. */
+export function isEntrypointPath(path: string): boolean {
+  const rest = path.startsWith('/nix/store/') ? path.slice('/nix/store/'.length) : null
+  if (rest === null) return false
+  const [top, ...inner] = rest.split('/')
+  return (
+    isStorePath(`/nix/store/${top}`) &&
+    inner.every((segment) => segment !== '.' && segment !== '..' && STORE_SEGMENT.test(segment))
+  )
+}
+
+export function isVmName(name: string): boolean {
+  return NAME.test(name)
+}
+
+const utf8Length = (text: string) => new TextEncoder().encode(text).length
 
 /**
  * Read a VM spec. Every field is required and nothing is defaulted (ADR
- * 0010), so a spec with a missing, unknown or mistyped field, or an
- * unsupported version, comes back as an `InvalidVmSpec` listing what is
- * wrong. The viewer checks the shape only; bounds, store paths and names are
- * for rhysis-server and stocznia. An absent (or null) value means no VM.
+ * 0010). A spec the engine would refuse (a missing, unknown or mistyped
+ * field, an unsupported version, a value out of bounds, a bad store path or
+ * name, a list too long) comes back as an `InvalidVmSpec` listing every
+ * problem, not only the first. An absent (or null) value means no VM.
+ *
+ * One case cannot be detected: JSON `1.0` parses to the same number as `1` in
+ * JavaScript, so a float written as a whole number passes here while the
+ * engine would refuse it.
  */
 export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
   if (raw === undefined || raw === null) return undefined
@@ -341,18 +386,57 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
       }
       if (!('path' in entrypoint)) problems.push('entrypoint.path is missing')
       else if (typeof entrypoint.path !== 'string') problems.push('entrypoint.path must be a string')
+      else if (!isEntrypointPath(entrypoint.path)) {
+        problems.push(`entrypoint.path ${JSON.stringify(entrypoint.path)} is not a store path or a path inside one`)
+      }
       if (!('args' in entrypoint)) problems.push('entrypoint.args is missing')
       else if (!isStringList(entrypoint.args)) {
         problems.push('entrypoint.args must be a list of strings')
+      } else {
+        if (entrypoint.args.length > MAX_ARGS) {
+          problems.push(`entrypoint.args has more than ${MAX_ARGS} entries`)
+        }
+        if (entrypoint.args.some((arg) => utf8Length(arg) > MAX_ARG_BYTES)) {
+          problems.push(`an entrypoint.args entry is longer than ${MAX_ARG_BYTES} bytes`)
+        }
+        if (entrypoint.args.some((arg) => arg.includes('\0'))) {
+          problems.push('an entrypoint.args entry contains a NUL byte')
+        }
       }
     }
   }
-  field('packages', isStringList(raw.packages), 'a list of strings')
-  for (const key of ['vcpu', 'memMiB', 'diskMiB', 'deadlineS']) {
-    field(key, isCount(raw[key]), 'a non-negative integer')
+  if ('packages' in raw) {
+    if (!isStringList(raw.packages)) problems.push('packages must be a list of strings')
+    else {
+      if (raw.packages.length > MAX_PACKAGES) {
+        problems.push(`packages has more than ${MAX_PACKAGES} entries`)
+      }
+      const bad = raw.packages.find((path) => !isStorePath(path))
+      if (bad !== undefined) problems.push(`packages entry ${JSON.stringify(bad)} is not a store path`)
+    }
   }
-  field('network', typeof raw.network === 'string', 'a string')
-  field('roles', isStringList(raw.roles), 'a list of strings')
+  for (const [key, [min, max]] of Object.entries(VM_BOUNDS)) {
+    if (!(key in raw)) continue
+    const value = raw[key]
+    if (!Number.isInteger(value)) problems.push(`${key} must be an integer`)
+    else if ((value as number) < min || (value as number) > max) {
+      problems.push(`${key} is ${String(value)}; expected ${min} to ${max}`)
+    }
+  }
+  if ('network' in raw) {
+    if (typeof raw.network !== 'string') problems.push('network must be a string')
+    else if (!isVmName(raw.network)) {
+      problems.push(`network ${JSON.stringify(raw.network)} is not a valid name`)
+    }
+  }
+  if ('roles' in raw) {
+    if (!isStringList(raw.roles)) problems.push('roles must be a list of strings')
+    else {
+      if (raw.roles.length > MAX_ROLES) problems.push(`roles has more than ${MAX_ROLES} entries`)
+      const bad = raw.roles.find((role) => !isVmName(role))
+      if (bad !== undefined) problems.push(`roles entry ${JSON.stringify(bad)} is not a valid name`)
+    }
+  }
   field('workspace', typeof raw.workspace === 'boolean', 'true or false')
   if (problems.length > 0) return { invalid: true, problems, raw }
   const entrypoint = raw.entrypoint as { path: string; args: string[] }

@@ -7,7 +7,15 @@
 import type { Edge as FlowEdge, Node as FlowNode } from '@xyflow/react'
 import { HEADER_HEIGHT, PORT_ROW, type Positions, nodeSize } from './layout'
 import type { RunState } from './reducer'
-import { type Bundle, type Interface, type JsonSchema, type VmDeclaration, edgeId, endpointId } from './types'
+import {
+  type Bundle,
+  type Interface,
+  type JsonSchema,
+  type VmDeclaration,
+  edgeId,
+  endpointId,
+  isInvalidVm,
+} from './types'
 import { isPrivileged } from './vm'
 
 export function portTop(index: number): number {
@@ -161,6 +169,7 @@ export function buildFlowElements(
         height: size.height,
       },
       selected: selection?.kind === 'node' && selection.nodeId === nodeId,
+      ...(bundleNode.vm ? { ariaLabel: nodeAriaLabel(iface.label ?? nodeId, bundleNode.vm) } : {}),
       width: size.width,
       height: size.height,
     }
@@ -230,4 +239,12 @@ export function nodeListRows(bundle: Bundle, run: RunState): {
       privileged: isPrivileged(vm),
     }
   })
+}
+
+/** The canvas node's accessible name: its label, and its VM and privileged state. */
+export function nodeAriaLabel(label: string, vm: VmDeclaration | undefined): string {
+  if (vm === undefined) return label
+  const parts = [label, isInvalidVm(vm) ? 'invalid VM spec' : 'VM']
+  if (isPrivileged(vm)) parts.push('privileged')
+  return parts.join(', ')
 }

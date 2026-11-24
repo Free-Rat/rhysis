@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { buildFlowElements, nodeListRows } from './flow'
+import { buildFlowElements, nodeAriaLabel, nodeListRows } from './flow'
 import { layoutGraph, nodeSize } from './layout'
 import { replay } from './reducer'
 import {
@@ -19,7 +19,6 @@ import {
   formatSeconds,
   isPrivileged,
   privilegeReasons,
-  rolesShort,
   vmFacts,
   vmFooterHeight,
   vmGrants,
@@ -156,7 +155,7 @@ describe('a privileged node (role)', () => {
     expect(agent.network).toBe('none')
     expect(isPrivileged(agent)).toBe(true)
     expect(privilegeReasons(agent)).toEqual(['role majtek'])
-    expect(vmGrants(agent)).toEqual({ roles: 'majtek', network: 'none' })
+    expect(vmGrants(agent)).toEqual({ role: 'majtek', moreRoles: 0, network: 'none' })
     expect(vmSize(agent)).toBe('2 vCPU · 2 GiB')
   })
 
@@ -181,7 +180,7 @@ describe('a privileged node (role)', () => {
 
   it('keeps empty args and whitespace visible', () => {
     const args = vmFacts(
-      spec({ entrypoint: { path: '/nix/store/x', args: ['', 'a  b', '\t'] } }),
+      spec({ entrypoint: { path: '/nix/store/00000000000000000000000000000000-x/bin/x', args: ['', 'a  b', '\t'] } }),
     ).find((fact) => fact.field === 'entrypoint.args')?.list
     expect(args).toEqual(['""', '"a  b"', '"\\t"'])
   })
@@ -189,8 +188,8 @@ describe('a privileged node (role)', () => {
   it('names several roles and abbreviates them on the card', () => {
     const many = spec({ roles: ['majtek', 'deploy', 'audit'], network: 'forgejo' })
     expect(privilegeReasons(many)).toEqual(['roles majtek, deploy, audit', 'network forgejo'])
-    expect(vmGrants(many)).toEqual({ roles: 'majtek +2', network: 'forgejo' })
-    expect(rolesShort([])).toBe('none')
+    expect(vmGrants(many)).toEqual({ role: 'majtek', moreRoles: 2, network: 'forgejo' })
+    expect(vmGrants(spec({ network: 'forgejo' }))).toMatchObject({ role: 'none', moreRoles: 0 })
   })
 })
 
@@ -200,15 +199,17 @@ describe('a privileged node (network only)', () => {
   it('is privileged by its network profile with no role', () => {
     expect(checkout.roles).toEqual([])
     expect(privilegeReasons(checkout)).toEqual(['network forgejo'])
-    expect(vmGrants(checkout)).toEqual({ roles: 'none', network: 'forgejo' })
+    expect(vmGrants(checkout)).toEqual({ role: 'none', moreRoles: 0, network: 'forgejo' })
     expect(flowNodes(vmBundle).get('checkout')?.privileged).toBe(true)
     expect(flowNodes(vmBundle).get('checkout')?.height).toBe(159)
   })
 
   it('treats any profile but none, even an empty name, as network access', () => {
     expect(isPrivileged(spec({ network: 'egress' }))).toBe(true)
-    expect(isPrivileged(spec({ network: '' }))).toBe(true)
-    expect(privilegeReasons(spec({ network: '' }))).toEqual(['network (empty name)'])
+    // An empty network is not a valid name, so the spec is invalid, and still privileged.
+    const empty = parseVmSpec(rawSpec({ network: '' }))
+    expect(isInvalidVm(empty)).toBe(true)
+    expect(isPrivileged(empty)).toBe(true)
     expect(isPrivileged(spec())).toBe(false)
     expect(isPrivileged(undefined)).toBe(false)
   })
@@ -260,7 +261,7 @@ describe('invalid specs', () => {
   it('lists missing fields instead of inventing values', () => {
     const { vcpu: _vcpu, workspace: _workspace, ...rest } = rawSpec()
     expect(problemsOf(rest)).toEqual(['vcpu is missing', 'workspace is missing'])
-    expect(problemsOf({ ...rawSpec(), entrypoint: { path: '/nix/store/x' } })).toEqual([
+    expect(problemsOf({ ...rawSpec(), entrypoint: { path: '/nix/store/00000000000000000000000000000000-x/bin/x' } })).toEqual([
       'entrypoint.args is missing',
     ])
   })
@@ -280,8 +281,8 @@ describe('invalid specs', () => {
     ).toEqual([
       'unknown field extra',
       'kind must be "worker" or "service"',
-      'vcpu must be a non-negative integer',
-      'memMiB must be a non-negative integer',
+      'vcpu must be an integer',
+      'memMiB must be an integer',
       'roles must be a list of strings',
       'workspace must be true or false',
     ])
@@ -306,7 +307,7 @@ describe('invalid specs', () => {
     expect(check?.privileged).toBe(true)
     expect(check?.height).toBe(159)
     expect(privilegeReasons(check?.vm)).toEqual([
-      'an invalid spec, which the viewer cannot check',
+      'the VM spec is invalid',
     ])
   })
 })
@@ -338,5 +339,92 @@ describe('partial layout sidecar', () => {
         expect(overlap, `${a.id} overlaps ${b.id}`).toBe(false)
       }
     }
+  })
+})
+
+describe('engine rules (ported from vm.rs)', () => {
+  const problemsOf = (overrides: Record<string, unknown>) => {
+    const vm = parseVmSpec(rawSpec(overrides))
+    if (!isInvalidVm(vm)) throw new Error(`expected ${JSON.stringify(overrides)} to be refused`)
+    return vm.problems
+  }
+  const store = '/nix/store/00000000000000000000000000000000'
+
+  it('refuses out-of-bounds integers, and accepts diskMiB 0', () => {
+    expect(problemsOf({ vcpu: 0 })).toEqual(['vcpu is 0; expected 1 to 64'])
+    expect(problemsOf({ memMiB: 262_145 })).toEqual(['memMiB is 262145; expected 1 to 262144'])
+    expect(problemsOf({ deadlineS: -1 })).toEqual(['deadlineS is -1; expected 1 to 604800'])
+    expect(problemsOf({ diskMiB: 2 ** 32 })).toEqual([
+      'diskMiB is 4294967296; expected 0 to 1048576',
+    ])
+    expect(isInvalidVm(parseVmSpec(rawSpec({ diskMiB: 0 })))).toBe(false)
+  })
+
+  it('refuses an entrypoint outside the store or with bad segments', () => {
+    const path = (p: string) => problemsOf({ entrypoint: { path: p, args: [] } })
+    expect(path('/bin/sh')).toEqual([
+      'entrypoint.path "/bin/sh" is not a store path or a path inside one',
+    ])
+    expect(path(`${store}-x/../etc/passwd`)).toHaveLength(1)
+    expect(path(`${store}-x/./bin/x`)).toHaveLength(1)
+    expect(path(`${store}-x//bin`)).toHaveLength(1)
+    expect(path(`${store}-x/bin/`)).toHaveLength(1)
+    expect(path('/nix/store/short-x')).toHaveLength(1)
+    expect(isInvalidVm(parseVmSpec(rawSpec({ entrypoint: { path: `${store}-x`, args: [] } })))).toBe(
+      false,
+    )
+  })
+
+  it('refuses bad args: too many, too long, NUL', () => {
+    const args = (list: string[]) => problemsOf({ entrypoint: { path: `${store}-x/bin/x`, args: list } })
+    expect(args(['a\0b'])).toEqual(['an entrypoint.args entry contains a NUL byte'])
+    expect(args(Array(65).fill('a'))).toEqual(['entrypoint.args has more than 64 entries'])
+    // 4096 bytes is fine; 2049 two-byte characters are 4098 bytes.
+    expect(isInvalidVm(parseVmSpec(rawSpec({ entrypoint: { path: `${store}-x`, args: ['a'.repeat(4096)] } })))).toBe(false)
+    expect(args(['é'.repeat(2049)])).toEqual(['an entrypoint.args entry is longer than 4096 bytes'])
+  })
+
+  it('refuses packages that are not store paths, and too many', () => {
+    expect(problemsOf({ packages: [`${store}-git/bin/git`] })).toEqual([
+      `packages entry "${store}-git/bin/git" is not a store path`,
+    ])
+    expect(problemsOf({ packages: Array(257).fill(`${store}-git`) })).toEqual([
+      'packages has more than 256 entries',
+    ])
+  })
+
+  it('refuses bad names for network and roles, and too many roles', () => {
+    expect(problemsOf({ roles: ['Majtek'] })).toEqual(['roles entry "Majtek" is not a valid name'])
+    expect(problemsOf({ roles: ['-lead'] })).toHaveLength(1)
+    expect(problemsOf({ network: 'a'.repeat(32) })).toEqual([
+      `network "${'a'.repeat(32)}" is not a valid name`,
+    ])
+    expect(problemsOf({ roles: Array.from({ length: 17 }, (_, i) => `r${i}`) })).toEqual([
+      'roles has more than 16 entries',
+    ])
+    expect(isInvalidVm(parseVmSpec(rawSpec({ network: 'a'.repeat(31) })))).toBe(false)
+  })
+})
+
+describe('canvas accessible names', () => {
+  it('name the VM and privileged state, and leave VM-free nodes as before', () => {
+    const nodes = buildFlowElements(vmBundle, replay(vmBundle.graph, []), {}, null).nodes
+    const label = (id: string) => nodes.find((node) => node.id === id)?.ariaLabel
+    expect(label('agent')).toBe('Agent, VM, privileged')
+    expect(label('check')).toBe('Check, VM')
+    expect(label('report')).toBeUndefined()
+    expect(nodeAriaLabel('Broken', parseVmSpec({}))).toBe('Broken, invalid VM spec, privileged')
+  })
+})
+
+describe('partial layout sidecar, cards already clear', () => {
+  it('keeps the long-standing placement when it does not overlap', async () => {
+    const auto = await layoutGraph(plainBundle)
+    const pinned = await layoutGraph(plainBundle, { square: { x: 0, y: 0 } })
+    expect(pinned.square).toEqual({ x: 0, y: 0 })
+    // The auto block starts 64 + 80 px under the pinned card's top, as before.
+    const free = Object.keys(auto).filter((id) => id !== 'square')
+    const top = Math.min(...free.map((id) => pinned[id].y))
+    expect(top).toBe(144)
   })
 })

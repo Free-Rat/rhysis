@@ -45,6 +45,7 @@ function GraphPage({ graphId }: { graphId: string }) {
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [runError, setRunError] = useState<string | undefined>(undefined)
+  const [viewOnly, setViewOnly] = useState<string | undefined>(undefined)
 
   useEffect(() => {
     let cancelled = false
@@ -52,7 +53,9 @@ function GraphPage({ graphId }: { graphId: string }) {
     setError(null)
     fetchGraphBundle(graphId)
       .then((next) => {
-        if (!cancelled) setBundle(next)
+        if (cancelled) return
+        setBundle(next.bundle)
+        setViewOnly(next.viewOnly)
       })
       .catch((cause: unknown) => {
         if (!cancelled) setError(errorText(cause))
@@ -82,7 +85,14 @@ function GraphPage({ graphId }: { graphId: string }) {
       title={`graph ${graphId}`}
       subtitle={bundle.hash}
       runForm={
-        <RunForm bundle={bundle} onSubmit={run} submitting={submitting} error={runError} />
+        viewOnly ? (
+          <div className="view-only-note">
+            <h3>run</h3>
+            <p>This graph is view-only: {viewOnly}</p>
+          </div>
+        ) : (
+          <RunForm bundle={bundle} onSubmit={run} submitting={submitting} error={runError} />
+        )
       }
       onOpenOther={() => navigate('/')}
     />
@@ -104,7 +114,7 @@ function RunPage({ runId }: { runId: string }) {
       .then(async (next) => {
         if (cancelled) return
         setSummary(next)
-        setBundle(await fetchGraphBundle(next.graph))
+        setBundle((await fetchGraphBundle(next.graph)).bundle)
       })
       .catch((cause: unknown) => {
         if (!cancelled) setError(errorText(cause))
