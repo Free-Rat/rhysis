@@ -28,7 +28,7 @@ For `--runtime local|container` the same `run` is used without `--vm-spec`, `--r
 | `--result DIR` | Where to put the VM's result disk contents after it ends. Without it the result disk is dropped. |
 | `--events PATH` | As in the engine (ADR 0003): a file or FIFO that receives the guest's event stream. |
 | `--run-id ID` | The run's ID, as in the engine; passed to stocznia for its records. |
-| `--host URL` | The stocznia API; falls back to the `RHYSIS_STOCZNIA` environment variable. Needs your decision, see the PR. |
+| `--host URL` | The stocznia API; falls back to the `RHYSIS_STOCZNIA` environment variable. Open (TODO #27). |
 | `--json` | Write a one-line summary to stderr at the end (see "What comes back"). |
 
 `check` is local: it checks that the file is JSON and prints its spec hash, `sha256:<hex>` of its canonical JSON (ADR 0010), so an author can compare it with the hash they expect. It starts nothing and does not decide whether the spec is valid; stocznia does.
