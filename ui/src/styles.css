@@ -233,7 +233,9 @@ p {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  flex: 1 1 320px;
+  /* Sized to its content, so the actions move to a second line before the
+     title truncates; inside, the hash and the VM size give way first. */
+  flex: 1 1 auto;
 }
 
 .top-title strong {
@@ -391,16 +393,17 @@ p {
   overflow-wrap: anywhere;
 }
 
+/*
+ * A row with a VM puts its whole badge group (topology, log count, VM) on a
+ * wrapping line under the label, so no set of badges squeezes the label.
+ */
 .node-row.has-vm {
-  grid-template-areas: 'dot label badges' 'dot id badges' 'dot vm vm';
+  grid-template-columns: 12px minmax(0, 1fr);
+  grid-template-areas: 'dot label' 'dot id' 'dot badges';
 }
 
-/* VM badges get their own full-width line, so they never squeeze the label. */
-.node-row-vm {
-  grid-area: vm;
-  display: flex;
+.node-row.has-vm .node-row-badges {
   flex-wrap: wrap;
-  gap: 4px;
   margin-top: 2px;
 }
 
@@ -730,7 +733,7 @@ textarea:focus {
 }
 
 .port-row {
-  height: var(--port-row, 22px);
+  height: var(--port-row);
   width: 100%;
   display: flex;
   align-items: center;
@@ -1256,6 +1259,7 @@ textarea:focus {
   padding-left: 18px;
   color: var(--failed);
   font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .vm-list {
@@ -1285,7 +1289,7 @@ textarea:focus {
   font-size: 10px;
 }
 
-.view-only-note p {
-  color: var(--text-muted);
-  margin: 0;
+/* The graph hash in the sidebar wraps instead of running past its edge. */
+.node-list .wrap {
+  overflow-wrap: anywhere;
 }

@@ -344,6 +344,10 @@ export function isVmName(name: string): boolean {
 
 const utf8Length = (text: string) => new TextEncoder().encode(text).length
 
+/** serde_json refuses strings with an unpaired UTF-16 surrogate. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+const hasLoneSurrogate = (text: string) => LONE_SURROGATE.test(text)
+
 /**
  * Read a VM spec. Every field is required and nothing is defaulted (ADR
  * 0010). A spec the engine would refuse (a missing, unknown or mistyped
@@ -351,9 +355,10 @@ const utf8Length = (text: string) => new TextEncoder().encode(text).length
  * name, a list too long) comes back as an `InvalidVmSpec` listing every
  * problem, not only the first. An absent (or null) value means no VM.
  *
- * One case cannot be detected: JSON `1.0` parses to the same number as `1` in
- * JavaScript, so a float written as a whole number passes here while the
- * engine would refuse it.
+ * Parity with the engine holds for the parsed JSON value. JSON.parse already
+ * loses what Rust would also check in the text: number spelling (`1.0` and
+ * `1e3` read as integers here, while the engine refuses them for integer
+ * fields) and duplicate keys (the last one wins here; the engine refuses).
  */
 export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
   if (raw === undefined || raw === null) return undefined
@@ -396,7 +401,9 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
         if (entrypoint.args.length > MAX_ARGS) {
           problems.push(`entrypoint.args has more than ${MAX_ARGS} entries`)
         }
-        if (entrypoint.args.some((arg) => utf8Length(arg) > MAX_ARG_BYTES)) {
+        if (entrypoint.args.some(hasLoneSurrogate)) {
+          problems.push('an entrypoint.args entry is not valid Unicode (a lone surrogate)')
+        } else if (entrypoint.args.some((arg) => utf8Length(arg) > MAX_ARG_BYTES)) {
           problems.push(`an entrypoint.args entry is longer than ${MAX_ARG_BYTES} bytes`)
         }
         if (entrypoint.args.some((arg) => arg.includes('\0'))) {
@@ -418,7 +425,8 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
   for (const [key, [min, max]] of Object.entries(VM_BOUNDS)) {
     if (!(key in raw)) continue
     const value = raw[key]
-    if (!Number.isInteger(value)) problems.push(`${key} must be an integer`)
+    // serde reads -0 as a float, which a u32 field refuses.
+    if (!Number.isInteger(value) || Object.is(value, -0)) problems.push(`${key} must be an integer`)
     else if ((value as number) < min || (value as number) > max) {
       problems.push(`${key} is ${String(value)}; expected ${min} to ${max}`)
     }

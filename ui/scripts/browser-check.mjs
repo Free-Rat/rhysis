@@ -16,6 +16,8 @@ const here = dirname(fileURLToPath(import.meta.url))
 const uiRoot = resolve(here, '..')
 const shotsDir = process.env.SHOTS_DIR ?? '/tmp/rhysis-viewer-task/shots'
 const skipBuild = process.argv.includes('--no-build')
+const example = (name) =>
+  JSON.parse(readFileSync(join(uiRoot, 'public', 'examples', name), 'utf8'))
 
 const results = []
 let failures = 0
@@ -79,8 +81,9 @@ async function setInputValue(page, selector, value) {
 /**
  * Card geometry in canvas units (the screen size divided by the zoom): the
  * rendered card must have exactly its modelled height, the last content row
- * must end on the inner bottom edge, the header must not overflow, every port
- * row on both sides must have its handle, and each handle must sit on its row.
+ * must end on the inner bottom edge, the header must not overflow, and each
+ * port row must have a handle of the same name sitting on it. Port names are
+ * also returned, for checking against the bundle (checkGeometry).
  */
 async function cardGeometry(page) {
   return page.$$eval('.node-card', (cards) =>
@@ -92,9 +95,11 @@ async function cardGeometry(page) {
       const footer = card.querySelector('.node-vm')
       const last = footer ?? card.querySelector('.node-body')
       const head = card.querySelector('.node-head')
+      const name = (el) => el.querySelector('.port-name')?.textContent ?? ''
+      const handleId = (el) => el.getAttribute('data-handleid') ?? ''
       const drift = (rows, handles) =>
-        rows.map((row, index) => {
-          const handle = handles[index]
+        rows.map((row) => {
+          const handle = handles.find((candidate) => handleId(candidate) === name(row))
           if (!handle) return Infinity
           const r = row.getBoundingClientRect()
           const h = handle.getBoundingClientRect()
@@ -113,8 +118,12 @@ async function cardGeometry(page) {
         modelled: Number(card.getAttribute('data-height')),
         bottomGap: (innerBottom - last.getBoundingClientRect().bottom) / scale,
         headOverflow: head.scrollHeight - head.clientHeight,
-        handles: `${left.length}/${inputs.length} in, ${right.length}/${outputs.length} out`,
-        handlesMatch: left.length === inputs.length && right.length === outputs.length,
+        ports: {
+          inputs: inputs.map(name),
+          outputs: outputs.map(name),
+          inputHandles: left.map(handleId),
+          outputHandles: right.map(handleId),
+        },
         maxHandleDrift: Math.max(0, ...drift(inputs, left), ...drift(outputs, right)),
         chipInside: chipRect
           ? chipRect.left >= footerRect.left - 0.5 &&
@@ -128,7 +137,29 @@ async function cardGeometry(page) {
   )
 }
 
-function checkGeometry(label, cards, expectedCards) {
+/** Ports per node as the bundle declares them, the reference for checkGeometry. */
+function declaredPorts(bundle) {
+  return Object.fromEntries(
+    Object.entries(bundle.nodes).map(([id, node]) => [
+      id,
+      { inputs: Object.keys(node.interface.inputs), outputs: Object.keys(node.interface.outputs) },
+    ]),
+  )
+}
+
+function checkGeometry(label, cards, expected) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const portsMatch = (card) => {
+    const want = expected[card.id]
+    return (
+      want !== undefined &&
+      same(card.ports.inputs, want.inputs) &&
+      same(card.ports.inputHandles, want.inputs) &&
+      same(card.ports.outputs, want.outputs) &&
+      same(card.ports.outputHandles, want.outputs)
+    )
+  }
+  const expectedCards = Object.keys(expected).length
   const bad = cards.filter(
     (card) =>
       card.height !== card.modelled ||
@@ -137,7 +168,7 @@ function checkGeometry(label, cards, expectedCards) {
       card.bottomGap < -0.5 ||
       card.bottomGap > 1.5 ||
       card.headOverflow > 0 ||
-      !card.handlesMatch ||
+      !portsMatch(card) ||
       card.maxHandleDrift > 1 ||
       card.chipInside === false,
   )
@@ -293,7 +324,7 @@ try {
     (els) => els.length,
   )
   check('a document without vm shows no VM marks', vmMarks === 0, `got ${vmMarks}`)
-  checkGeometry('parallel demo', await cardGeometry(page), 7)
+  checkGeometry('parallel demo', await cardGeometry(page), declaredPorts(example('parallel.bundle.json')))
 
   // auto-play through the recorded log
   await page.waitForFunction(
@@ -516,7 +547,7 @@ try {
     cards.report?.vm === null && !cards.report.privileged,
     JSON.stringify(cards.report),
   )
-  checkGeometry('VM demo', await cardGeometry(page), 4)
+  checkGeometry('VM demo', await cardGeometry(page), declaredPorts(example('vm.bundle.json')))
   await checkVisible(page, 'node list VM labels are fully visible', '.node-list .node-row .topo-chip', '.node-row', 6)
   await checkVisible(page, 'legend VM labels are fully visible', '.node-list .legend .topo-chip', '.legend', 4)
   const ariaLabels = await page.$$eval('.react-flow__node', (els) =>
@@ -528,19 +559,18 @@ try {
     JSON.stringify(ariaLabels),
   )
 
-  // The VM demo is view-only in the mock: no run form, and the API refuses runs.
-  const viewOnly = await page.$eval('.node-list', (el) => ({
-    note: el.querySelector('.view-only-note')?.textContent ?? '',
-    form: Boolean(el.querySelector('.run-form')),
+  // The VM demo is view-only in the mock: its graph route redirects to the
+  // standalone bundle viewer (no run form), and the API refuses runs.
+  const demoPage = await page.evaluate(() => ({
+    url: window.location.pathname + window.location.search,
+    form: Boolean(document.querySelector('.run-form')),
   }))
   check(
-    'the VM demo shows a view-only note instead of a run form',
-    viewOnly.note.includes('This graph is view-only') && !viewOnly.form,
-    JSON.stringify(viewOnly),
+    'the VM demo opens in the bundle viewer, with no run form',
+    demoPage.url === '/?bundle=examples/vm.bundle.json' && !demoPage.form,
+    JSON.stringify(demoPage),
   )
-  const vmDemoHash = JSON.parse(
-    readFileSync(join(uiRoot, 'public', 'examples', 'vm.bundle.json'), 'utf8'),
-  ).hash
+  const vmDemoHash = example('vm.bundle.json').hash
   const refusals = []
   for (const id of ['vm-demo', vmDemoHash]) {
     const response = await fetch(`${base}/graphs/${id}/runs`, {
@@ -698,10 +728,16 @@ try {
         focusable: document.activeElement === el,
       }
     }
+    const title = document.querySelector('.top-title strong')
+    result.title = {
+      text: title.textContent,
+      visible: title.scrollWidth <= title.clientWidth && title.getBoundingClientRect().width > 0,
+      focusable: true,
+    }
     return result
   })
   check(
-    'at 1000 px with a sidecar loaded, the graph VM chip and the sidecar action stay visible and focusable',
+    'at 1000 px with a sidecar loaded, the full title, the graph VM chip and the sidecar action stay visible',
     Object.values(headerControls).every((control) => control.visible && control.focusable),
     JSON.stringify(headerControls),
   )
@@ -731,6 +767,76 @@ try {
     afterHome === 0 && afterEndInInspector === 0,
     `after Home ${afterHome}, after End in the inspector ${afterEndInInspector}`,
   )
+
+  // Space on an active replay: in the background it plays and pauses; on a
+  // focused node-list row or port it selects that item and leaves the replay
+  // alone; in the inspector it scrolls and leaves the replay alone.
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const selection = () =>
+    page.$eval('#rhysis-state', (el) => el.getAttribute('data-selected') ?? '')
+  await page.evaluate(() => document.activeElement?.blur())
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Space')
+  await sleep(700)
+  const playedTo = (await state(page)).cursor
+  await page.keyboard.press('Space')
+  await sleep(150)
+  const pausedAt = (await state(page)).cursor
+  await sleep(500)
+  const stillAt = (await state(page)).cursor
+  check(
+    'Space in the background plays and pauses the replay',
+    playedTo > 0 && pausedAt === stillAt,
+    `played to ${playedTo}, paused at ${pausedAt}, still at ${stillAt}`,
+  )
+  await page.keyboard.press('Home')
+  await page.focus('.node-list .node-row')
+  await page.keyboard.press('Space')
+  await sleep(500)
+  const rowSpace = { selected: await selection(), cursor: (await state(page)).cursor }
+  await page.focus('.node-card[data-node-id="square"] .ports.inputs .port-row')
+  await page.keyboard.press('Space')
+  await sleep(500)
+  const portSpace = { selected: await selection(), cursor: (await state(page)).cursor }
+  check(
+    'Space on a focused node-list row or port selects it without advancing the replay',
+    rowSpace.selected.includes('"node"') &&
+      rowSpace.selected.includes('generator') &&
+      rowSpace.cursor === 0 &&
+      portSpace.selected.includes('"input"') &&
+      portSpace.selected.includes('square') &&
+      portSpace.cursor === 0,
+    JSON.stringify({ rowSpace, portSpace }),
+  )
+  await page.setViewport({ width: 1680, height: 420 })
+  await page.click('.node-card[data-node-id="gather"] .node-head')
+  await page.waitForSelector('.inspector .port-chip')
+  const inspectorFocus = await page.$eval('.inspector', (el) => {
+    el.scrollTop = 0
+    el.focus()
+    // Chromium makes scrollable containers focusable; fall back to tabindex.
+    if (document.activeElement !== el) {
+      el.setAttribute('tabindex', '-1')
+      el.focus()
+    }
+    return { focused: document.activeElement === el, scrollable: el.scrollHeight > el.clientHeight }
+  })
+  await page.keyboard.press('Space')
+  await sleep(500)
+  const inspectorSpace = {
+    ...inspectorFocus,
+    scrollTop: await page.$eval('.inspector', (el) => el.scrollTop),
+    cursor: (await state(page)).cursor,
+  }
+  check(
+    'Space in the inspector scrolls it without advancing the replay',
+    inspectorSpace.focused &&
+      inspectorSpace.scrollable &&
+      inspectorSpace.scrollTop > 0 &&
+      inspectorSpace.cursor === 0,
+    JSON.stringify(inspectorSpace),
+  )
+  await page.setViewport({ width: 1680, height: 1000 })
 
   // Stress: a 16-port privileged VM node with a long label and a long id, a
   // skipped privileged node, an invalid spec, and a VM-free node with a long
@@ -777,7 +883,7 @@ try {
         skipper: { package: 'skipper', vm: { ...stressSpec, roles: [], network: 'forgejo' } },
         broken: {
           package: 'broken',
-          vm: { ...stressSpec, version: 2, vcpu: undefined, roles: [], network: 'none' },
+          vm: { ...stressSpec, version: 2, vcpu: undefined, roles: ['X'.repeat(300)], network: 'none' },
         },
         plain: { package: plainPackage },
       },
@@ -787,7 +893,14 @@ try {
       ],
     },
     nodes: {
-      [wide]: { package: 'wide', hash: 'h1', interface: iface(longLabel, ports(16)) },
+      [wide]: {
+        package: 'wide',
+        hash: 'h1',
+        interface: {
+          ...iface(longLabel, ports(16)),
+          outputs: { out: { schema: textSchema }, out2: { schema: textSchema } },
+        },
+      },
       skipper: { package: 'skipper', hash: 'h2', interface: iface('Skipper', ports(1)) },
       broken: {
         package: 'broken',
@@ -800,6 +913,7 @@ try {
     events: [
       { type: 'run.started', run: 's', timestamp: 1, protocol: 1, graph: 'stress', inputs: {} },
       { type: 'node.started', run: 's', timestamp: 2, node: wide },
+      { type: 'node.log', run: 's', timestamp: 2, node: wide, line: 'working' },
       { type: 'node.finished', run: 's', timestamp: 3, node: wide, status: 'ok', exit_code: 0 },
       { type: 'node.skipped', run: 's', timestamp: 4, node: 'skipper', reason: 'test' },
       { type: 'node.skipped', run: 's', timestamp: 5, node: 'plain', reason: 'test' },
@@ -820,7 +934,7 @@ try {
     { timeout: 15000 },
   )
   const stressCards = await cardGeometry(page)
-  checkGeometry('stress bundle (16 ports, long labels, invalid spec, no vm)', stressCards, 4)
+  checkGeometry('stress bundle (16 ports, long labels, invalid spec, no vm)', stressCards, declaredPorts(stress))
   check(
     'the 16-port VM card is modelled with every port and both VM rows',
     stressCards.find((card) => card.id === wide)?.modelled === 78 + 16 * 22 + 10 + 49,
@@ -879,17 +993,25 @@ try {
       return {
         labelShare: label.width / row.getBoundingClientRect().width,
         listOverflow: list.scrollWidth - list.clientWidth,
+        badges: [...row.querySelectorAll('.node-row-badges > *')].map((el) => el.textContent),
       }
     }, wide)
   const wideRow = await listRows()
-  await checkVisible(page, 'stress: node list labels fully visible', '.node-list .node-row .topo-chip', '.node-row', 7)
+  await checkVisible(page, 'stress: node list labels fully visible', '.node-list .node-row .topo-chip, .node-list .node-row .count-badge', '.node-row', 10)
   await page.setViewport({ width: 1000, height: 900 })
   await new Promise((resolve) => setTimeout(resolve, 200))
   const narrowWideRow = await listRows()
-  await checkVisible(page, 'stress, narrow: node list labels fully visible', '.node-list .node-row .topo-chip', '.node-row', 7)
+  await checkVisible(page, 'stress, narrow: node list labels fully visible', '.node-list .node-row .topo-chip, .node-list .node-row .count-badge', '.node-row', 10)
   check(
-    'a long label and id keep most of the row and do not widen the node list, at both widths',
-    [wideRow, narrowWideRow].every((row) => row.labelShare >= 0.5 && row.listOverflow <= 0),
+    'a row with every badge (join, branch, log, privileged, VM) keeps most of its width for the label, at both widths',
+    [wideRow, narrowWideRow].every(
+      (row) =>
+        row.labelShare >= 0.5 &&
+        row.listOverflow <= 0 &&
+        ['join', 'branch', '1 log', 'privileged', 'VM'].every((badge) =>
+          row.badges.some((text) => text.includes(badge)),
+        ),
+    ),
     JSON.stringify({ wideRow, narrowWideRow }),
   )
   await page.setViewport({ width: 1680, height: 1000 })
@@ -909,6 +1031,16 @@ try {
       brokenInspector.includes('version 2 is not supported'),
     brokenInspector,
   )
+  await page.setViewport({ width: 1000, height: 900 })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  await checkVisible(
+    page,
+    'at the narrow breakpoint, a long invalid value wraps inside the inspector',
+    '.inspector .invalid-vm-problems li',
+    '.inspector',
+    3,
+  )
+  await page.setViewport({ width: 1680, height: 1000 })
   await page.click(`.node-card[data-node-id="${wide}"] .node-head`)
   await page.waitForFunction(() => document.querySelector('.inspector')?.textContent?.includes('VM spec'))
   const argsText = await page.$eval('.inspector', (el) => el.innerText)

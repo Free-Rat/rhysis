@@ -17,13 +17,15 @@ export type Positions = Record<string, Position>
  * border, a fixed-height header box, the port rows with their padding, the VM
  * rows (vm.ts), and the bottom border.
  *
- * HEADER_HEIGHT is the card's top border plus its header box (1.5 + 75 =
- * 78 px of the card's outer height). portTop() also starts its handles at
- * HEADER_HEIGHT, but handles are positioned from the inner (padding) edge,
- * where the header box ends at 75 px. PORTS_PADDING_TOP = 2 * CARD_BORDER
- * makes up that difference, so the first port row's centre is HEADER_HEIGHT +
- * PORT_ROW / 2 from the inner edge, exactly where its handle sits. Height
- * still adds up: 2 borders + header box + port padding = HEADER_HEIGHT + 10.
+ * HEADER_HEIGHT = HEAD_BOX + 2 * CARD_BORDER (75 + 3 = 78). Port rows and
+ * their handles are both placed from the card's inner (padding) edge: the
+ * rows start after HEAD_BOX + PORTS_PADDING_TOP, and portTop() puts handle i
+ * at HEADER_HEIGHT + i * PORT_ROW + PORT_ROW / 2. With PORTS_PADDING_TOP =
+ * 2 * CARD_BORDER those two offsets are equal, so each handle sits on the
+ * centre of its row. The outer height adds up to nodeSize: 2 * CARD_BORDER +
+ * HEAD_BOX + PORTS_PADDING_TOP + rows * PORT_ROW + PORTS_PADDING_BOTTOM + VM
+ * rows = HEADER_HEIGHT + rows * PORT_ROW + 10 + VM rows. PORT_ROW reaches
+ * CSS as --port-row, set on each card.
  */
 export const NODE_WIDTH = 248
 export const CARD_BORDER = 1.5

@@ -66,13 +66,9 @@ export function NodeList({ bundle, run, rows, selection, onSelect, extra }: Prop
                     {row.join ? <span className="topo-chip join">join</span> : null}
                     {row.branch ? <span className="topo-chip branch">branch</span> : null}
                     {row.logCount > 0 ? <span className="count-badge">{row.logCount} log</span> : null}
+                    {row.privileged ? <PrivilegedBadge /> : null}
+                    {row.vm ? <span className="topo-chip vm-badge">VM</span> : null}
                   </span>
-                  {row.vm ? (
-                    <span className="node-row-vm">
-                      {row.privileged ? <PrivilegedBadge /> : null}
-                      <span className="topo-chip vm-badge">VM</span>
-                    </span>
-                  ) : null}
                 </button>
               </li>
             )

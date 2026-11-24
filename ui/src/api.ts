@@ -27,13 +27,6 @@ export class ApiError extends Error {
 }
 
 async function request(path: string, init?: RequestInit): Promise<unknown> {
-  return (await requestWithHeaders(path, init)).body
-}
-
-async function requestWithHeaders(
-  path: string,
-  init?: RequestInit,
-): Promise<{ body: unknown; headers: Headers }> {
   let response: Response
   try {
     response = await fetch(path, {
@@ -66,7 +59,7 @@ async function requestWithHeaders(
           : response.statusText
     throw new ApiError(`${response.status}: ${detail}`, response.status)
   }
-  return { body, headers: response.headers }
+  return body
 }
 
 function graphHashOf(graph: unknown): string {
@@ -79,19 +72,9 @@ function graphHashOf(graph: unknown): string {
   throw new ApiError('run response has no graph hash', 502)
 }
 
-/**
- * Response header by which a server marks a graph view-only: its value is the
- * reason, shown instead of the run form. rhysis-server never sends it; the
- * mock API (scripts/mock-server.mjs) does for its VM spec demo.
- */
-export const VIEW_ONLY_HEADER = 'X-Rhysis-View-Only'
-
-export async function fetchGraphBundle(
-  graphId: string,
-): Promise<{ bundle: Bundle; viewOnly?: string }> {
-  const { body, headers } = await requestWithHeaders(`/graphs/${encodeURIComponent(graphId)}`)
-  const viewOnly = headers.get(VIEW_ONLY_HEADER) ?? undefined
-  return { bundle: parseBundle(body), ...(viewOnly ? { viewOnly } : {}) }
+export async function fetchGraphBundle(graphId: string): Promise<Bundle> {
+  const body = await request(`/graphs/${encodeURIComponent(graphId)}`)
+  return parseBundle(body)
 }
 
 export async function fetchRun(runId: string): Promise<RunSummary> {

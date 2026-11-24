@@ -5,11 +5,11 @@
  *
  *   nix run path:.#ui-mock          # then open http://127.0.0.1:8787/
  *
- * /graphs/vm-demo/view shows a graph whose nodes declare VM specs (ADR 0010);
- * it is view-only: its GET carries an X-Rhysis-View-Only header with the
- * reason, so the viewer shows that instead of a run form, and a run request
- * still gets 409, since the mock only replays the parallel demo's recorded
- * run. Every other graph id serves the parallel demo.
+ * The VM spec demo (ADR 0010) is view-only: /graphs/vm-demo/view (or its
+ * hash) redirects to the standalone bundle viewer, /?bundle=examples/vm.bundle.json,
+ * which has no run form, and a run request for it gets 409, since the mock
+ * only replays the parallel demo's recorded run. Every other graph id serves
+ * the parallel demo.
  */
 import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
@@ -21,9 +21,10 @@ import { dirname } from 'node:path'
 const here = dirname(fileURLToPath(import.meta.url))
 const examplesDir = join(here, '..', 'public', 'examples')
 
-/** Why the VM spec demo cannot run here (ASCII: it is also a header value). */
+/** Why the VM spec demo cannot run here. */
 const VM_DEMO_VIEW_ONLY =
   "it is a demo of VM specs, and the mock API only replays the parallel demo's recorded run."
+const VM_DEMO_BUNDLE_VIEW = '/?bundle=examples/vm.bundle.json'
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -95,10 +96,13 @@ export async function startMockServer({ root, port = 0, eventDelayMs = 40 } = {}
     if (graphMatch && req.method === 'GET') {
       // /graphs/vm-demo (or its hash) is the demo whose nodes declare VM specs.
       const id = graphMatch[1]
-      if (id === 'vm-demo' || id === vmDemo.hash) {
-        return json(res, 200, vmDemo, { 'X-Rhysis-View-Only': VM_DEMO_VIEW_ONLY })
-      }
-      return json(res, 200, graphOnly)
+      return json(res, 200, id === 'vm-demo' || id === vmDemo.hash ? vmDemo : graphOnly)
+    }
+
+    const vmDemoView = path.match(/^\/graphs\/([^/]+)\/view\/?$/)
+    if (vmDemoView && (vmDemoView[1] === 'vm-demo' || vmDemoView[1] === vmDemo.hash)) {
+      res.writeHead(302, { Location: VM_DEMO_BUNDLE_VIEW })
+      return res.end()
     }
 
     const runsMatch = path.match(/^\/graphs\/([^/]+)\/runs$/)

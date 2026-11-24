@@ -428,3 +428,24 @@ describe('partial layout sidecar, cards already clear', () => {
     expect(top).toBe(144)
   })
 })
+
+describe('values JSON.parse lets through but serde refuses', () => {
+  const problemsOf = (overrides: Record<string, unknown>) => {
+    const vm = parseVmSpec(rawSpec(overrides))
+    if (!isInvalidVm(vm)) throw new Error(`expected ${JSON.stringify(overrides)} to be refused`)
+    return vm.problems
+  }
+
+  it('refuses -0 for an integer field', () => {
+    expect(problemsOf(JSON.parse('{"diskMiB": -0}'))).toEqual(['diskMiB must be an integer'])
+  })
+
+  it('refuses an arg with an unpaired surrogate, and keeps paired ones', () => {
+    const path = '/nix/store/00000000000000000000000000000000-x/bin/x'
+    expect(problemsOf({ entrypoint: { path, args: JSON.parse('["\\ud800"]') } })).toEqual([
+      'an entrypoint.args entry is not valid Unicode (a lone surrogate)',
+    ])
+    expect(problemsOf({ entrypoint: { path, args: ['a\udc00'] } })).toHaveLength(1)
+    expect(isInvalidVm(parseVmSpec(rawSpec({ entrypoint: { path, args: ['🦀'] } })))).toBe(false)
+  })
+})
