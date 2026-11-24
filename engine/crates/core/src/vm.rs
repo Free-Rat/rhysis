@@ -4,7 +4,8 @@
 //! The spec is plain data and strictly validated when it is deserialized:
 //! unknown fields, malformed store paths or names, and out-of-range integers
 //! are errors. The engine never looks at it; rhysis-server reads it for policy.
-//! Its identity is [`VmSpec::hash`], the SHA-256 of its canonical JSON.
+//! Its identity is [`VmSpec::hash`], the SHA-256 of its canonical JSON, written
+//! `sha256:<hex>`.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,14 +13,15 @@ use sha2::{Digest, Sha256};
 /// The only schema version understood today. Part of the spec hash.
 pub const VM_SPEC_VERSION: u32 = 1;
 
-// Fixed upper bounds of the schema. Policy sets lower ones per trigger
-// (ADR 0010); these only keep the data sane. The lower bound of every integer
-// is 1.
+// Fixed bounds of the schema. They only reject nonsense values; the policy
+// file (ADR 0011) is the real envelope the server enforces, and a host can
+// tighten it. The lower bound of every integer is 1, except `diskMiB`, where 0
+// means no writable store layer in the guest (ADR 0010).
 /// Most virtual CPUs a spec may ask for.
 pub const MAX_VCPU: u32 = 64;
 /// Most guest memory, MiB (256 GiB).
 pub const MAX_MEM_MIB: u32 = 262_144;
-/// Most writable scratch space, MiB (1 TiB).
+/// Largest writable store layer, MiB (1 TiB).
 pub const MAX_DISK_MIB: u32 = 1_048_576;
 /// Longest wall-clock deadline, seconds (7 days).
 pub const MAX_DEADLINE_S: u32 = 604_800;
@@ -135,6 +137,30 @@ pub fn is_store_path(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"+._?=-".contains(c))
 }
 
+/// A store path or a path inside one:
+/// `^/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+(/[A-Za-z0-9+._?=-]+)*$`,
+/// with no `.` or `..` segment.
+pub fn is_entrypoint_path(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("/nix/store/") else {
+        return false;
+    };
+    let (top, inner) = match rest.split_once('/') {
+        Some((top, inner)) => (top, Some(inner)),
+        None => (rest, None),
+    };
+    is_store_path(&format!("/nix/store/{top}"))
+        && inner.is_none_or(|inner| {
+            inner.split('/').all(|seg| {
+                !seg.is_empty()
+                    && seg != "."
+                    && seg != ".."
+                    && seg
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"+._?=-".contains(&c))
+            })
+        })
+}
+
 /// `^[a-z0-9][a-z0-9-]{0,30}$`
 pub fn is_name(s: &str) -> bool {
     let b = s.as_bytes();
@@ -146,11 +172,11 @@ pub fn is_name(s: &str) -> bool {
             .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase() || *c == b'-')
 }
 
-fn bounded(field: &str, value: u32, max: u32) -> Result<(), String> {
-    if (1..=max).contains(&value) {
+fn bounded(field: &str, value: u32, min: u32, max: u32) -> Result<(), String> {
+    if (min..=max).contains(&value) {
         Ok(())
     } else {
-        Err(format!("vm.{field} is {value}; expected 1..={max}"))
+        Err(format!("vm.{field} is {value}; expected {min}..={max}"))
     }
 }
 
@@ -162,9 +188,9 @@ impl VmSpec {
                 self.version
             ));
         }
-        if !is_store_path(&self.entrypoint.path) {
+        if !is_entrypoint_path(&self.entrypoint.path) {
             return Err(format!(
-                "vm.entrypoint.path {:?} is not a store path",
+                "vm.entrypoint.path {:?} is not a store path or a path inside one",
                 self.entrypoint.path
             ));
         }
@@ -189,10 +215,11 @@ impl VmSpec {
         if let Some(bad) = self.packages.iter().find(|p| !is_store_path(p)) {
             return Err(format!("vm.packages entry {bad:?} is not a store path"));
         }
-        bounded("vcpu", self.vcpu, MAX_VCPU)?;
-        bounded("memMiB", self.mem_mib, MAX_MEM_MIB)?;
-        bounded("diskMiB", self.disk_mib, MAX_DISK_MIB)?;
-        bounded("deadlineS", self.deadline_s, MAX_DEADLINE_S)?;
+        bounded("vcpu", self.vcpu, 1, MAX_VCPU)?;
+        bounded("memMiB", self.mem_mib, 1, MAX_MEM_MIB)?;
+        // 0: no writable store layer, the guest gets the read-only store only.
+        bounded("diskMiB", self.disk_mib, 0, MAX_DISK_MIB)?;
+        bounded("deadlineS", self.deadline_s, 1, MAX_DEADLINE_S)?;
         if !is_name(&self.network) {
             return Err(format!("vm.network {:?} is not a valid name", self.network));
         }
@@ -234,9 +261,13 @@ impl VmSpec {
         )
     }
 
-    /// Lowercase hex SHA-256 of [`VmSpec::canonical_json`]. The same on every host.
+    /// `sha256:<lowercase hex>` of [`VmSpec::canonical_json`], the form used
+    /// everywhere (documents, capabilities, logs, CLI). The same on every host.
     pub fn hash(&self) -> String {
-        format!("{:x}", Sha256::digest(self.canonical_json().as_bytes()))
+        format!(
+            "sha256:{:x}",
+            Sha256::digest(self.canonical_json().as_bytes())
+        )
     }
 }
 
@@ -297,8 +328,72 @@ mod tests {
         // Computed independently: printf '%s' '<expected>' | sha256sum
         assert_eq!(
             spec.hash(),
-            "4b0ca8ac7e69666c86afae5a28660a236cea9fd69d09c788da4dbb566847e985"
+            "sha256:4b0ca8ac7e69666c86afae5a28660a236cea9fd69d09c788da4dbb566847e985"
         );
+    }
+
+    #[test]
+    fn hash_is_prefixed_lowercase_hex() {
+        let h = parse(json()).unwrap().hash();
+        let hex = h.strip_prefix("sha256:").expect("sha256: prefix");
+        assert_eq!(hex.len(), 64);
+        assert!(hex
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+    }
+
+    #[test]
+    fn disk_may_be_zero() {
+        let mut v = json();
+        v["diskMiB"] = 0.into();
+        let spec = parse(v).unwrap();
+        assert_eq!(spec.disk_mib, 0);
+        assert!(spec.canonical_json().contains(r#""diskMiB":0,"#));
+    }
+
+    #[test]
+    fn entrypoint_inside_a_store_path() {
+        let mut v = json();
+        v["entrypoint"]["path"] = format!("{SH}/bin/agent").into();
+        let spec = parse(v).unwrap();
+        assert!(spec.entrypoint.path.ends_with("-agent-1.0/bin/agent"));
+        assert!(is_entrypoint_path(SH));
+        assert!(is_entrypoint_path(&format!("{SH}/libexec/x/run-1.2+b")));
+        assert!(is_entrypoint_path(&format!("{SH}/bin/.hidden")));
+    }
+
+    #[test]
+    fn entrypoint_refuses_dot_segments_and_empty_segments() {
+        for bad in [
+            "/..",
+            "/bin/../../etc/passwd",
+            "/bin/..",
+            "/./bin",
+            "//bin",
+            "/bin//x",
+            "/",
+            "/bin/",
+            "/bin/a b",
+        ] {
+            assert!(!is_entrypoint_path(&format!("{SH}{bad}")), "accepted {bad}");
+            let mut v = json();
+            v["entrypoint"]["path"] = format!("{SH}{bad}").into();
+            assert!(parse(v).is_err(), "parsed {bad}");
+        }
+        assert!(!is_entrypoint_path("/nix/store/../etc/passwd"));
+        assert!(!is_entrypoint_path(
+            "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-/bin/x"
+        ));
+        assert!(!is_entrypoint_path(
+            "/nix/storex/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-a/bin/x"
+        ));
+    }
+
+    #[test]
+    fn packages_stay_top_level_store_paths() {
+        let mut v = json();
+        v["packages"] = serde_json::json!([format!("{SH}/bin/agent")]);
+        assert!(parse(v).is_err());
     }
 
     #[test]
