@@ -16,11 +16,11 @@ A document node gains an optional `vm` field, and so does the document itself fo
 |---|---|---|
 | `version` | integer | Schema version, currently `1`. Part of the spec hash. |
 | `kind` | `"worker"` or `"service"` | Transient or persistent VM. Only `worker` is implemented first. |
-| `entrypoint` | `{ path, args }` | `path` is the store path of the executable; `args` is a list of strings passed as argv, never through a shell. Fixed in the spec. |
+| `entrypoint` | `{ path, args }` | `path` is the executable: a store path, or a path inside one (`/nix/store/<hash>-agent/bin/agent`); `args` is a list of strings passed as argv, never through a shell. Fixed in the spec. |
 | `packages` | list of store paths | Extra closures that must be present, beyond the entrypoint's own. |
 | `vcpu` | integer | Virtual CPUs. |
 | `memMiB` | integer | Guest memory, MiB. |
-| `diskMiB` | integer | Writable scratch space, MiB (the overlay of the VM's store, and the workspace). |
+| `diskMiB` | integer | Size of the guest's writable store layer, MiB. By default that layer is a disk volume of this size, not tmpfs. `0` means no writable store layer: the guest gets the read-only store only. |
 | `deadlineS` | integer | Hard wall-clock limit, seconds. |
 | `network` | string | Name of a network profile. The host defines what it allows. |
 | `roles` | list of strings | Roles (OpenBao AppRoles) the VM may be given an identity for. |
@@ -28,10 +28,10 @@ A document node gains an optional `vm` field, and so does the document itself fo
 
 Rules:
 
-- **Data only, strictly validated.** Unknown fields are rejected. Store paths match `^/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+$`; names (`network`, `roles`) match `^[a-z0-9][a-z0-9-]{0,30}$`; integers have fixed upper bounds in the schema, and policy sets lower ones. No field is ever interpolated into shell or Nix code.
+- **Data only, strictly validated.** Unknown fields are rejected. Store paths (`packages`) match `^/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+$`. `entrypoint.path` is a store path or a path inside one: it matches `^/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+(/[A-Za-z0-9+._?=-]+)*$`, so an empty segment or a trailing `/` is refused, and no segment may be `.` or `..`. Names (`network`, `roles`) match `^[a-z0-9][a-z0-9-]{0,30}$`. Integers have fixed bounds in the schema (`diskMiB` from 0, the others from 1). The schema's bounds only reject nonsense values; the policy file (ADR 0011) is the real envelope rhysis-server enforces, and a host can tighten it. No field is ever interpolated into shell or Nix code.
 - **Not in the spec:** the hypervisor, kernel, host shares, devices, tap, vsock CID, credential paths, environment variables, and the run's inputs. These belong to the host (stocznia) or arrive at run time.
 - **Inputs are not part of the spec.** Per-run data (prompt, repository, branch) reaches the VM as a size-limited input file at run time. The graph chooses inputs; it cannot change the spec.
-- **Spec hash:** SHA-256 of the canonical JSON of the spec (sorted keys, no whitespace, UTF-8, integers only, as in RFC 8785). The spec names nothing host-specific (no tap, vsock CID or credential path; stocznia starts every run in its own namespaces from one runner per spec), so the hash is the same on every host.
+- **Spec hash:** SHA-256 of the canonical JSON of the spec (sorted keys, no whitespace, UTF-8, integers only, as in RFC 8785), written `sha256:<hex>` (lowercase hex) everywhere: graph documents, capabilities, logs and the CLI. The prefix names the algorithm. The spec names nothing host-specific (no tap, vsock CID or credential path; stocznia starts every run in its own namespaces from one runner per spec), so the hash is the same on every host.
 
 ## Who checks what
 
