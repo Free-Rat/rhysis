@@ -48,7 +48,7 @@ A **trigger** is a named way a run starts (a Matrix room, a webhook, the API). T
 | `deadlineS` | integer | 1 to 86400 | Largest `deadlineS` in any one spec. |
 | `maxVms` | integer | 0 to 64 | VMs a run may have alive at once, counting the graph VM and every VM it spawns (ADR 0007). |
 
-The ranges are the schema's hard cap; they are looser than a sensible policy and exist so a typo cannot hand out an absurd limit. stocznia applies its own caps on top (ADR 0010).
+The ranges are the schema's hard cap; they are looser than a sensible policy and exist so a typo cannot hand out an absurd limit. stocznia applies its own caps on top (ADR 0010). The VM spec schema has bounds of its own (ADR 0010); the two sets do different jobs. The spec schema's bounds only reject nonsense values in a spec; this file is the real envelope rhysis-server enforces, and each host can tighten it.
 
 The network profile `none` (no network) always exists and is allowed to every spec, with or without roles. Any other profile must be listed in the `networks` of each role the spec carries.
 
