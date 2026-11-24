@@ -8,6 +8,7 @@ import { layoutGraph, parseLayoutSidecar, type Positions } from '../layout'
 import { nextStep, nextTick, replay, upsertEvent, type RunState } from '../reducer'
 import { openRunEvents } from '../sse'
 import { type Bundle, type Event } from '../types'
+import { isPrivileged, vmBadge } from '../vm'
 
 export type ViewerProps = {
   bundle: Bundle
@@ -240,6 +241,25 @@ export function Viewer({
         <div className="top-title">
           <strong>{title}</strong>
           {subtitle ? <span className="muted mono">{subtitle}</span> : null}
+          {bundle.graph.vm ? (
+            <button
+              type="button"
+              className={`graph-vm-chip ${isPrivileged(bundle.graph.vm) ? 'privileged' : 'plain'}`}
+              title="The graph's own VM; shown in the inspector with nothing selected"
+              onClick={() => setSelection(null)}
+            >
+              <span className="vm-badge">graph VM</span>
+              <span className="vm-size">{vmBadge(bundle.graph.vm)}</span>
+              {isPrivileged(bundle.graph.vm) ? (
+                <span className="privileged-chip">
+                  <span className="privileged-glyph" aria-hidden="true">
+                    ⚠
+                  </span>
+                  privileged
+                </span>
+              ) : null}
+            </button>
+          ) : null}
           {statusHint ? (
             <span className={`status-chip run-${run.status === 'idle' ? statusHint : run.status}`}>run {run.status === 'idle' ? statusHint : run.status}</span>
           ) : null}

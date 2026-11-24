@@ -15,6 +15,7 @@
   --running: #4aa3ff;
   --skipped: #d7a44a;
   --pending: #77819a;
+  --privileged: #f07ad8;
   --mono: 'JetBrains Mono', 'Fira Code', 'SF Mono', Menlo, Consolas, monospace;
   --sans: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
 }
@@ -1016,4 +1017,158 @@ textarea:focus {
   .viewer-body {
     grid-template-columns: 220px 1fr 300px;
   }
+}
+
+/* --------------------------------------------------------------- VM specs */
+
+/*
+ * A privileged VM (a role, or a network other than `none`) is marked by a
+ * hatched edge and the word "privileged", never by colour alone.
+ */
+
+.node-card.is-privileged::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    135deg,
+    var(--privileged) 0 4px,
+    transparent 4px 8px
+  );
+}
+
+.node-vm {
+  height: 28px;
+  padding: 2px 10px 2px 12px;
+  border-top: 1px dashed var(--border-strong);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.node-vm.privileged {
+  height: 52px;
+}
+
+.node-vm-row {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vm-badge {
+  font-family: var(--sans);
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  border-radius: 4px;
+  padding: 0 5px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+}
+
+.vm-size {
+  color: var(--text);
+}
+
+.vm-grants {
+  display: block;
+  line-height: 24px;
+  color: var(--privileged);
+}
+
+.privileged-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--sans);
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  border-radius: 4px;
+  padding: 0 5px;
+  border: 1.5px solid var(--privileged);
+  color: var(--privileged);
+}
+
+.privileged-glyph {
+  font-size: 10px;
+}
+
+.topo-chip.vm {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.topo-chip.vm.privileged {
+  color: var(--privileged);
+  border: 1.5px solid var(--privileged);
+  font-weight: 700;
+}
+
+.graph-vm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.graph-vm-chip.privileged {
+  border: 3px double var(--privileged);
+}
+
+.vm-section {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.vm-section.privileged {
+  border-color: var(--privileged);
+  border-left: 6px double var(--privileged);
+}
+
+.vm-section h4 {
+  margin-top: 0;
+}
+
+.privileged-note {
+  color: var(--privileged);
+  font-size: 12px;
+  margin: 0 0 8px;
+}
+
+.vm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.vm-list li + li {
+  margin-top: 2px;
+}
+
+/* Spec fields keep their wire names (memMiB, deadlineS). */
+.vm-facts dt {
+  text-transform: none;
+  letter-spacing: 0;
+  font-family: var(--mono);
 }

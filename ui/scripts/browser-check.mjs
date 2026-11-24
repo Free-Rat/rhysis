@@ -151,6 +151,11 @@ try {
     (els) => els.length,
   )
   check('generator ports are labelled optional', optionalTags === 2, `got ${optionalTags}`)
+  const vmMarks = await page.$$eval(
+    '.node-vm, .graph-vm-chip, .is-privileged, .has-vm, .topo-chip.vm',
+    (els) => els.length,
+  )
+  check('a document without vm shows no VM marks', vmMarks === 0, `got ${vmMarks}`)
 
   // auto-play through the recorded log
   await page.waitForFunction(
@@ -331,6 +336,89 @@ try {
     timeout: 10000,
   })
   check('run button works with every run input optional', true)
+
+  // ---------------------------------------------------------------- VM specs
+  await page.goto(`${base}/graphs/vm-demo/view`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('.node-card[data-node-id="agent"]')
+  const cards = await page.$$eval('.node-card', (els) =>
+    Object.fromEntries(
+      els.map((el) => [
+        el.getAttribute('data-node-id'),
+        {
+          vm: el.querySelector('.node-vm')?.textContent ?? null,
+          privileged: el.classList.contains('is-privileged'),
+          labelled: Boolean(el.querySelector('.privileged-chip')),
+        },
+      ]),
+    ),
+  )
+  check(
+    'a plain worker shows a VM badge with vCPU and memory, unmarked',
+    Boolean(cards.check?.vm?.includes('2 vCPU') && cards.check.vm.includes('1536 MiB')) &&
+      !cards.check.privileged &&
+      !cards.check.labelled,
+    JSON.stringify(cards.check),
+  )
+  check(
+    'a node privileged by role is labelled and shows its role and network',
+    Boolean(cards.agent?.privileged && cards.agent.labelled) &&
+      cards.agent.vm.includes('majtek') &&
+      cards.agent.vm.includes('net none'),
+    JSON.stringify(cards.agent),
+  )
+  check(
+    'a node privileged by network only is labelled and shows its network',
+    Boolean(cards.checkout?.privileged && cards.checkout.labelled) &&
+      cards.checkout.vm.includes('roles none') &&
+      cards.checkout.vm.includes('net forgejo'),
+    JSON.stringify(cards.checkout),
+  )
+  check(
+    'a node without vm in the same graph has no VM badge',
+    cards.report?.vm === null && !cards.report.privileged,
+    JSON.stringify(cards.report),
+  )
+  const graphChip = await page.$eval('.graph-vm-chip', (el) => ({
+    text: el.textContent ?? '',
+    privileged: el.classList.contains('privileged'),
+  }))
+  check(
+    'the graph VM shows in the header, marked privileged',
+    graphChip.text.includes('graph VM') && graphChip.text.includes('privileged') && graphChip.privileged,
+    JSON.stringify(graphChip),
+  )
+  const graphInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
+  check(
+    'the inspector with nothing selected shows the graph VM spec',
+    graphInspector.includes('graph VM') &&
+      graphInspector.includes('orchestrator') &&
+      graphInspector.includes('rhysis-shell/bin/rhysis-shell'),
+  )
+  await shot(page, '09-vm-graph.png')
+  await page.click('.node-card[data-node-id="check"] .node-head')
+  await page.waitForFunction(() =>
+    document.querySelector('.inspector')?.textContent?.includes('VM spec'),
+  )
+  const checkInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
+  check(
+    'the inspector shows diskMiB 0 as the read-only store',
+    checkInspector.includes('diskMiB') && checkInspector.includes('read-only store'),
+  )
+  await page.click('.node-card[data-node-id="agent"] .node-head')
+  await page.waitForFunction(() =>
+    document.querySelector('.inspector')?.textContent?.includes('majtek'),
+  )
+  const agentInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
+  check(
+    'the inspector shows the full privileged spec with store paths',
+    ['entrypoint', 'packages', 'memMiB', 'deadlineS', 'network', 'roles', 'workspace'].every(
+      (field) => agentInspector.includes(field),
+    ) &&
+      agentInspector.includes('/nix/store/') &&
+      agentInspector.includes('--max-turns') &&
+      agentInspector.includes('privileged'),
+  )
+  await shot(page, '10-vm-inspector.png')
 
   check('no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '))
 } finally {

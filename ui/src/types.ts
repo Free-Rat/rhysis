@@ -58,10 +58,41 @@ export type Edge = {
   to: Endpoint
 }
 
+/**
+ * The VM spec of ADR 0010: the microVM a node (or the graph itself) asks for.
+ * Field order follows the ADR table; names match the wire format.
+ */
+export type VmSpec = {
+  version: number
+  /** `worker` (transient) or `service` (persistent). */
+  kind: string
+  entrypoint: { path: string; args: string[] }
+  /** Extra store paths beyond the entrypoint's own closure. */
+  packages: string[]
+  vcpu: number
+  memMiB: number
+  /** Writable store layer, MiB; `0` means the read-only store only. */
+  diskMiB: number
+  deadlineS: number
+  /** Network profile name; `none` means no network. */
+  network: string
+  /** Roles (OpenBao AppRoles) the VM may get an identity for. */
+  roles: string[]
+  workspace: boolean
+}
+
+/** A node of a graph document: its catalog package and, optionally, its VM spec. */
+export type DocumentNode = {
+  package: string
+  vm?: VmSpec
+}
+
 /** The declarative graph as authored: nodes named by catalog package, and edges. */
 export type Document = {
   version: number
-  nodes: Record<string, { package: string }>
+  /** The graph's own execution host (the graph VM, ADR 0007 and 0010). */
+  vm?: VmSpec
+  nodes: Record<string, DocumentNode>
   edges: Edge[]
 }
 
@@ -70,6 +101,8 @@ export type BundleNode = {
   package: string
   hash: string
   interface: Interface
+  /** The node's VM spec: the bundle node's own copy, else its document node's. */
+  vm?: VmSpec
 }
 
 export type Bundle = {
@@ -222,17 +255,50 @@ function normalizeEndpoint(raw: unknown): Endpoint {
   return [asString(endpoint.node), asString(endpoint.port)] as const
 }
 
+function asStrings(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : []
+}
+
+/**
+ * Read a VM spec for display. The viewer does not validate it (rhysis-server
+ * and stocznia do); it keeps the shape, and an absent or non-object value
+ * means no VM.
+ */
+export function normalizeVmSpec(raw: unknown): VmSpec | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const spec = raw as Record<string, unknown>
+  const entrypoint = asRecord(spec.entrypoint)
+  return {
+    version: asNumber(spec.version, 1),
+    kind: asString(spec.kind, 'worker'),
+    entrypoint: { path: asString(entrypoint.path), args: asStrings(entrypoint.args) },
+    packages: asStrings(spec.packages),
+    vcpu: asNumber(spec.vcpu),
+    memMiB: asNumber(spec.memMiB),
+    diskMiB: asNumber(spec.diskMiB),
+    deadlineS: asNumber(spec.deadlineS),
+    network: asString(spec.network),
+    roles: asStrings(spec.roles),
+    workspace: spec.workspace === true,
+  }
+}
+
 export function normalizeDocument(raw: unknown): Document {
   const doc = asRecord(raw)
-  const nodes: Record<string, { package: string }> = {}
+  const nodes: Record<string, DocumentNode> = {}
   for (const [id, value] of Object.entries(asRecord(doc.nodes))) {
-    nodes[id] = { package: asString(asRecord(value).package) }
+    const node = asRecord(value)
+    const vm = normalizeVmSpec(node.vm)
+    nodes[id] = { package: asString(node.package), ...(vm ? { vm } : {}) }
   }
   const edges: Edge[] = (Array.isArray(doc.edges) ? doc.edges : []).map((rawEdge) => {
     const edge = asRecord(rawEdge)
     return { from: normalizeEndpoint(edge.from), to: normalizeEndpoint(edge.to) }
   })
-  return { version: asNumber(doc.version, 1), nodes, edges }
+  const vm = normalizeVmSpec(doc.vm)
+  return { version: asNumber(doc.version, 1), ...(vm ? { vm } : {}), nodes, edges }
 }
 
 /**
@@ -244,13 +310,18 @@ export function parseBundle(raw: unknown): Bundle {
   if (root.graph === undefined || root.nodes === undefined) {
     throw new Error('not a bundle: expected { version, graph, hash, nodes, schemas }')
   }
+  const graph = normalizeDocument(root.graph)
   const nodes: Record<string, BundleNode> = {}
   for (const [id, value] of Object.entries(asRecord(root.nodes))) {
     const node = asRecord(value)
+    // The engine writes the spec into the graph document only; a bundle node
+    // that carries its own copy wins.
+    const vm = normalizeVmSpec(node.vm) ?? graph.nodes[id]?.vm
     nodes[id] = {
       package: asString(node.package),
       hash: asString(node.hash),
       interface: normalizeInterface(node.interface),
+      ...(vm ? { vm } : {}),
     }
   }
   const schemas: Record<string, JsonSchema> = {}
@@ -267,7 +338,7 @@ export function parseBundle(raw: unknown): Bundle {
   }
   return {
     version: 1,
-    graph: normalizeDocument(root.graph),
+    graph,
     hash: asString(root.hash),
     nodes,
     schemas,

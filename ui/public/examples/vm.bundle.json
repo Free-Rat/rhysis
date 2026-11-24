@@ -1,0 +1,237 @@
+{
+  "version": 1,
+  "graph": {
+    "version": 1,
+    "vm": {
+      "version": 1,
+      "kind": "worker",
+      "packages": [],
+      "vcpu": 2,
+      "memMiB": 1024,
+      "diskMiB": 1024,
+      "deadlineS": 3600,
+      "network": "none",
+      "roles": [
+        "orchestrator"
+      ],
+      "workspace": true,
+      "entrypoint": {
+        "path": "/nix/store/0f1gx2hm3iw4jn5kp6lq7mr8ns9pa0qb-rhysis-shell/bin/rhysis-shell",
+        "args": [
+          "--graph",
+          "graph.json"
+        ]
+      }
+    },
+    "nodes": {
+      "checkout": {
+        "package": "git-checkout",
+        "vm": {
+          "version": 1,
+          "kind": "worker",
+          "packages": [
+            "/nix/store/2b3c4d5f6g7h8i9j0k1l2m3n4p5q6r7s-git-2.51.0"
+          ],
+          "vcpu": 1,
+          "memMiB": 512,
+          "diskMiB": 2048,
+          "deadlineS": 600,
+          "network": "forgejo",
+          "roles": [],
+          "workspace": true,
+          "entrypoint": {
+            "path": "/nix/store/1a2b3c4d5f6g7h8i9j0k1l2m3n4p5q6r-git-checkout/bin/git-checkout",
+            "args": []
+          }
+        }
+      },
+      "agent": {
+        "package": "agent",
+        "vm": {
+          "version": 1,
+          "kind": "worker",
+          "packages": [
+            "/nix/store/4d5f6g7h8i9j0k1l2m3n4p5q6r7s8v9w-git-2.51.0",
+            "/nix/store/5f6g7h8i9j0k1l2m3n4p5q6r7s8v9w0x-nix-2.31.0"
+          ],
+          "vcpu": 2,
+          "memMiB": 2048,
+          "diskMiB": 4096,
+          "deadlineS": 1800,
+          "network": "none",
+          "roles": [
+            "majtek"
+          ],
+          "workspace": true,
+          "entrypoint": {
+            "path": "/nix/store/3c4d5f6g7h8i9j0k1l2m3n4p5q6r7s8v-agent/bin/agent",
+            "args": [
+              "--max-turns",
+              "40"
+            ]
+          }
+        }
+      },
+      "check": {
+        "package": "check",
+        "vm": {
+          "version": 1,
+          "kind": "worker",
+          "packages": [],
+          "vcpu": 2,
+          "memMiB": 1536,
+          "diskMiB": 0,
+          "deadlineS": 600,
+          "network": "none",
+          "roles": [],
+          "workspace": true,
+          "entrypoint": {
+            "path": "/nix/store/6g7h8i9j0k1l2m3n4p5q6r7s8v9w0x1y-check/bin/check",
+            "args": []
+          }
+        }
+      },
+      "report": {
+        "package": "report"
+      }
+    },
+    "edges": [
+      {
+        "from": [
+          "checkout",
+          "revision"
+        ],
+        "to": [
+          "agent",
+          "revision"
+        ]
+      },
+      {
+        "from": [
+          "agent",
+          "patch"
+        ],
+        "to": [
+          "check",
+          "patch"
+        ]
+      },
+      {
+        "from": [
+          "check",
+          "verdict"
+        ],
+        "to": [
+          "report",
+          "verdict"
+        ]
+      }
+    ]
+  },
+  "hash": "2d7c41f09b8e63a5d1c0f4e7b29a68c3d5e1f7a90",
+  "nodes": {
+    "checkout": {
+      "package": "git-checkout",
+      "hash": "718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4",
+      "interface": {
+        "protocol": 1,
+        "execution": "one-shot",
+        "label": "Checkout",
+        "description": "Clones the repository at the given branch into the run workspace.",
+        "category": "source",
+        "inputs": {
+          "branch": {
+            "schema": "schemas/text.schema.json",
+            "description": "The branch to check out."
+          }
+        },
+        "outputs": {
+          "revision": {
+            "schema": "schemas/text.schema.json",
+            "description": "The checked-out commit."
+          }
+        }
+      }
+    },
+    "agent": {
+      "package": "agent",
+      "hash": "8293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5",
+      "interface": {
+        "protocol": 1,
+        "execution": "one-shot",
+        "label": "Agent",
+        "description": "Works on the checked-out revision from a prompt and proposes a patch.",
+        "category": "agent",
+        "inputs": {
+          "revision": {
+            "schema": "schemas/text.schema.json",
+            "description": "The commit to work on."
+          },
+          "prompt": {
+            "schema": "schemas/text.schema.json",
+            "description": "What to do."
+          }
+        },
+        "outputs": {
+          "patch": {
+            "schema": "schemas/text.schema.json",
+            "description": "The proposed patch."
+          }
+        }
+      }
+    },
+    "check": {
+      "package": "check",
+      "hash": "93a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6",
+      "interface": {
+        "protocol": 1,
+        "execution": "one-shot",
+        "label": "Check",
+        "description": "Applies the patch offline and runs the checks.",
+        "category": "check",
+        "inputs": {
+          "patch": {
+            "schema": "schemas/text.schema.json",
+            "description": "The patch to check."
+          }
+        },
+        "outputs": {
+          "verdict": {
+            "schema": "schemas/text.schema.json",
+            "description": "pass or fail, with the log."
+          }
+        }
+      }
+    },
+    "report": {
+      "package": "report",
+      "hash": "a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7",
+      "interface": {
+        "protocol": 1,
+        "execution": "one-shot",
+        "label": "Report",
+        "description": "Formats the verdict as text. Runs in the graph VM, not a VM of its own.",
+        "category": "render",
+        "inputs": {
+          "verdict": {
+            "schema": "schemas/text.schema.json",
+            "description": "The verdict to report."
+          }
+        },
+        "outputs": {
+          "text": {
+            "schema": "schemas/text.schema.json",
+            "description": "The report."
+          }
+        }
+      }
+    }
+  },
+  "schemas": {
+    "schemas/text.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:rhysis:text:v1",
+      "type": "string"
+    }
+  }
+}

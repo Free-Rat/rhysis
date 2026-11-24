@@ -343,4 +343,151 @@ writeFileSync(
 )
 writeFileSync(join(outDir, 'parallel.layout.json'), `${JSON.stringify(layout, null, 2)}\n`)
 
+// ------------------------------------------------------------------ VM demo
+// A graph whose nodes declare VM specs (ADR 0010): one per case the viewer
+// marks. Store paths are well-formed placeholders, not real builds.
+
+const store = (hash, name) => `/nix/store/${hash}-${name}`
+const vmSpec = (spec) => ({
+  version: 1,
+  kind: 'worker',
+  packages: [],
+  vcpu: 1,
+  memMiB: 512,
+  diskMiB: 0,
+  deadlineS: 600,
+  network: 'none',
+  roles: [],
+  workspace: false,
+  ...spec,
+})
+
+const vmNodes = {
+  checkout: {
+    package: 'git-checkout',
+    hash: '718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4',
+    interface: iface({
+      label: 'Checkout',
+      description: 'Clones the repository at the given branch into the run workspace.',
+      category: 'source',
+      inputs: { branch: { schema: text, description: 'The branch to check out.' } },
+      outputs: { revision: { schema: text, description: 'The checked-out commit.' } },
+    }),
+  },
+  agent: {
+    package: 'agent',
+    hash: '8293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5',
+    interface: iface({
+      label: 'Agent',
+      description: 'Works on the checked-out revision from a prompt and proposes a patch.',
+      category: 'agent',
+      inputs: {
+        revision: { schema: text, description: 'The commit to work on.' },
+        prompt: { schema: text, description: 'What to do.' },
+      },
+      outputs: { patch: { schema: text, description: 'The proposed patch.' } },
+    }),
+  },
+  check: {
+    package: 'check',
+    hash: '93a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6',
+    interface: iface({
+      label: 'Check',
+      description: 'Applies the patch offline and runs the checks.',
+      category: 'check',
+      inputs: { patch: { schema: text, description: 'The patch to check.' } },
+      outputs: { verdict: { schema: text, description: 'pass or fail, with the log.' } },
+    }),
+  },
+  report: {
+    package: 'report',
+    hash: 'a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7',
+    interface: iface({
+      label: 'Report',
+      description: 'Formats the verdict as text. Runs in the graph VM, not a VM of its own.',
+      category: 'render',
+      inputs: { verdict: { schema: text, description: 'The verdict to report.' } },
+      outputs: { text: { schema: text, description: 'The report.' } },
+    }),
+  },
+}
+
+const vmGraph = {
+  version: 1,
+  vm: vmSpec({
+    entrypoint: {
+      path: store('0f1gx2hm3iw4jn5kp6lq7mr8ns9pa0qb', 'rhysis-shell/bin/rhysis-shell'),
+      args: ['--graph', 'graph.json'],
+    },
+    vcpu: 2,
+    memMiB: 1024,
+    diskMiB: 1024,
+    deadlineS: 3600,
+    roles: ['orchestrator'],
+    workspace: true,
+  }),
+  nodes: {
+    checkout: {
+      package: 'git-checkout',
+      vm: vmSpec({
+        entrypoint: {
+          path: store('1a2b3c4d5f6g7h8i9j0k1l2m3n4p5q6r', 'git-checkout/bin/git-checkout'),
+          args: [],
+        },
+        packages: [store('2b3c4d5f6g7h8i9j0k1l2m3n4p5q6r7s', 'git-2.51.0')],
+        diskMiB: 2048,
+        network: 'forgejo',
+        workspace: true,
+      }),
+    },
+    agent: {
+      package: 'agent',
+      vm: vmSpec({
+        entrypoint: {
+          path: store('3c4d5f6g7h8i9j0k1l2m3n4p5q6r7s8v', 'agent/bin/agent'),
+          args: ['--max-turns', '40'],
+        },
+        packages: [
+          store('4d5f6g7h8i9j0k1l2m3n4p5q6r7s8v9w', 'git-2.51.0'),
+          store('5f6g7h8i9j0k1l2m3n4p5q6r7s8v9w0x', 'nix-2.31.0'),
+        ],
+        vcpu: 2,
+        memMiB: 2048,
+        diskMiB: 4096,
+        deadlineS: 1800,
+        roles: ['majtek'],
+        workspace: true,
+      }),
+    },
+    check: {
+      package: 'check',
+      vm: vmSpec({
+        entrypoint: {
+          path: store('6g7h8i9j0k1l2m3n4p5q6r7s8v9w0x1y', 'check/bin/check'),
+          args: [],
+        },
+        vcpu: 2,
+        memMiB: 1536,
+        workspace: true,
+      }),
+    },
+    report: { package: 'report' },
+  },
+  edges: [
+    { from: ['checkout', 'revision'], to: ['agent', 'revision'] },
+    { from: ['agent', 'patch'], to: ['check', 'patch'] },
+    { from: ['check', 'verdict'], to: ['report', 'verdict'] },
+  ],
+}
+
+const vmBundle = {
+  version: 1,
+  graph: vmGraph,
+  hash: '2d7c41f09b8e63a5d1c0f4e7b29a68c3d5e1f7a90',
+  nodes: vmNodes,
+  schemas: { [text]: textSchema },
+}
+
+writeFileSync(join(outDir, 'vm.bundle.json'), `${JSON.stringify(vmBundle, null, 2)}\n`)
+
 console.log(`wrote examples to ${outDir}`)

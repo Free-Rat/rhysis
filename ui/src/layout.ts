@@ -5,7 +5,8 @@
  */
 
 import ELK from 'elkjs/lib/elk.bundled.js'
-import type { Bundle, Interface } from './types'
+import type { Bundle, Interface, VmSpec } from './types'
+import { vmFooterHeight } from './vm'
 
 export type Position = { x: number; y: number }
 export type Size = { width: number; height: number }
@@ -16,10 +17,13 @@ const PORT_ROW = 22
 const HEADER_HEIGHT = 78
 const FOOTER_HEIGHT = 10
 
-/** Node height follows its port count so ELK and the canvas agree. */
-export function nodeSize(iface: Interface): Size {
+/** Node height follows its port count and VM rows so ELK and the canvas agree. */
+export function nodeSize(iface: Interface, vm?: VmSpec): Size {
   const rows = Math.max(Object.keys(iface.inputs).length, Object.keys(iface.outputs).length)
-  return { width: NODE_WIDTH, height: HEADER_HEIGHT + Math.max(rows, 1) * PORT_ROW + FOOTER_HEIGHT }
+  return {
+    width: NODE_WIDTH,
+    height: HEADER_HEIGHT + Math.max(rows, 1) * PORT_ROW + FOOTER_HEIGHT + vmFooterHeight(vm),
+  }
 }
 
 /**
@@ -34,12 +38,15 @@ export async function layoutGraph(
   const ids = Object.keys(bundle.graph.nodes)
   const sizes: Record<string, Size> = {}
   for (const id of ids) {
-    sizes[id] = nodeSize(bundle.nodes[id]?.interface ?? {
-      protocol: 1,
-      execution: 'one-shot',
-      inputs: {},
-      outputs: {},
-    })
+    sizes[id] = nodeSize(
+      bundle.nodes[id]?.interface ?? {
+        protocol: 1,
+        execution: 'one-shot',
+        inputs: {},
+        outputs: {},
+      },
+      bundle.nodes[id]?.vm,
+    )
   }
 
   const explicit: Positions = {}

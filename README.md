@@ -316,6 +316,13 @@ SSE IDs are zero-based event line offsets; `Last-Event-ID` resumes after the las
 received event. Each concurrent run gets its own engine subprocess. The server
 is intended for local use and has no authentication. There is no storage GC yet.
 
+The viewer shows VM specs (ADR 0010) read-only. A node with a `vm` gets a badge
+with its vCPU and memory; a privileged one (any role, or a network other than
+`none`) is labelled "privileged" with a hatched edge and lists its roles and
+network. The inspector shows the selected node's full spec, and the graph's own
+`vm` in the header and in the inspector with nothing selected. With the mock
+API, `/graphs/vm-demo/view` shows a demo graph with VM specs.
+
 The checked-in agent workflow is `.claude/skills/rhysis/SKILL.md`. It discovers
 nodes from `GET /catalog`, pushes graphs, corrects structured errors and gives
 the human a graph or run link.

@@ -4,6 +4,9 @@
  * bundles. Used by scripts/browser-check.mjs; also runnable for manual poking:
  *
  *   nix run path:.#ui-mock          # then open http://127.0.0.1:8787/
+ *
+ * /graphs/vm-demo/view shows a graph whose nodes declare VM specs (ADR 0010);
+ * every other graph id serves the parallel demo.
  */
 import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
@@ -31,7 +34,8 @@ async function loadExamples() {
     await readFile(join(examplesDir, 'parallel-run.bundle.json'), 'utf8'),
   )
   const graphOnly = JSON.parse(await readFile(join(examplesDir, 'parallel.bundle.json'), 'utf8'))
-  return { withRun, graphOnly }
+  const vmDemo = JSON.parse(await readFile(join(examplesDir, 'vm.bundle.json'), 'utf8'))
+  return { withRun, graphOnly, vmDemo }
 }
 
 function json(res, status, body) {
@@ -52,7 +56,7 @@ function readBody(req) {
 }
 
 export async function startMockServer({ root, port = 0, eventDelayMs = 40 } = {}) {
-  const { withRun, graphOnly } = await loadExamples()
+  const { withRun, graphOnly, vmDemo } = await loadExamples()
   const runs = new Map()
   const calls = []
   let nextRun = 1
@@ -82,7 +86,9 @@ export async function startMockServer({ root, port = 0, eventDelayMs = 40 } = {}
 
     const graphMatch = path.match(/^\/graphs\/([^/]+)$/)
     if (graphMatch && req.method === 'GET') {
-      return json(res, 200, graphOnly)
+      // /graphs/vm-demo (or its hash) is the demo whose nodes declare VM specs.
+      const id = graphMatch[1]
+      return json(res, 200, id === 'vm-demo' || id === vmDemo.hash ? vmDemo : graphOnly)
     }
 
     const runsMatch = path.match(/^\/graphs\/([^/]+)\/runs$/)
@@ -178,4 +184,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const root = join(here, '..', 'dist')
   const { port } = await startMockServer({ root, port: Number(process.env.PORT ?? 8787) })
   console.log(`mock rhysis-server on http://127.0.0.1:${port}/ (serving ${root})`)
+  console.log(`VM spec demo: http://127.0.0.1:${port}/graphs/vm-demo/view`)
 }

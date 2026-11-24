@@ -1,6 +1,8 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { createContext, useContext, type ReactNode } from 'react'
 import { type RhysisNode, type Selection, portTop } from '../flow'
+import type { VmSpec } from '../types'
+import { privilegeReasons, vmBadge, vmGrants } from '../vm'
 
 export type SelectionSink = {
   select: (selection: Selection) => void
@@ -55,6 +57,34 @@ function PortRow({
   )
 }
 
+/**
+ * The VM rows under the ports: a badge with vCPU and memory, and for a
+ * privileged spec a labelled marker plus its roles and network profile.
+ */
+function VmFooter({ spec, privileged }: { spec: VmSpec; privileged: boolean }) {
+  const reasons = privilegeReasons(spec)
+  return (
+    <div
+      className={`node-vm ${privileged ? 'privileged' : 'plain'}`}
+      title={privileged ? `privileged VM: ${reasons.join('; ')}` : 'VM without roles or network'}
+    >
+      <div className="node-vm-row">
+        <span className="vm-badge">VM</span>
+        <span className="vm-size">{vmBadge(spec)}</span>
+        {privileged ? (
+          <span className="privileged-chip">
+            <span className="privileged-glyph" aria-hidden="true">
+              ⚠
+            </span>
+            privileged
+          </span>
+        ) : null}
+      </div>
+      {privileged ? <div className="node-vm-row vm-grants">{vmGrants(spec)}</div> : null}
+    </div>
+  )
+}
+
 function NodeCard({ data, selected }: NodeProps<RhysisNode>) {
   const status = data.status
   return (
@@ -65,6 +95,8 @@ function NodeCard({ data, selected }: NodeProps<RhysisNode>) {
         selected ? 'selected' : '',
         data.join ? 'is-join' : '',
         data.branch ? 'is-branch' : '',
+        data.vm ? 'has-vm' : '',
+        data.privileged ? 'is-privileged' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -113,6 +145,7 @@ function NodeCard({ data, selected }: NodeProps<RhysisNode>) {
           ))}
         </div>
       </div>
+      {data.vm ? <VmFooter spec={data.vm} privileged={data.privileged} /> : null}
       {data.inputs.map((port, index) => (
         <Handle
           key={`in-${port.name}`}

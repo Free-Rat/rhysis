@@ -1,12 +1,15 @@
+import { Fragment } from 'react'
 import { type Selection } from '../flow'
 import type { RunState, Transfer } from '../reducer'
 import {
   type Bundle,
   type JsonSchema,
   type Port,
+  type VmSpec,
   edgeId,
   endpointId,
 } from '../types'
+import { isPrivileged, privilegeReasons, vmFacts } from '../vm'
 import { JsonBlock, formatTimestamp } from './JsonBlock'
 
 type Props = {
@@ -91,6 +94,61 @@ function TransferList({ transfers }: { transfers: Transfer[] }) {
   )
 }
 
+/**
+ * A VM spec (ADR 0010) with every field in the ADR's order. A privileged spec
+ * (a role, or a network other than `none`) is labelled in words, not only
+ * marked by colour.
+ */
+function VmSection({ spec, title }: { spec: VmSpec; title: string }) {
+  const privileged = isPrivileged(spec)
+  return (
+    <div className={`vm-section ${privileged ? 'privileged' : 'plain'}`}>
+      <h4>
+        {title}{' '}
+        {privileged ? (
+          <span className="privileged-chip">
+            <span className="privileged-glyph" aria-hidden="true">
+              ⚠
+            </span>
+            privileged
+          </span>
+        ) : (
+          <span className="topo-chip">no roles, no network</span>
+        )}
+      </h4>
+      {privileged ? (
+        <p className="privileged-note">May be given {privilegeReasons(spec).join(' and ')}.</p>
+      ) : null}
+      <dl className="facts vm-facts">
+        {vmFacts(spec).map((fact) => (
+          <Fragment key={fact.field}>
+            <dt>{fact.field}</dt>
+            <dd>
+              {fact.list !== undefined ? (
+                fact.list.length === 0 ? (
+                  <span className="muted">none</span>
+                ) : (
+                  <ul className="vm-list">
+                    {fact.list.map((item, index) => (
+                      <li key={`${index}-${item}`}>
+                        {fact.code ? <code className="wrap">{item}</code> : item}
+                      </li>
+                    ))}
+                  </ul>
+                )
+              ) : fact.code ? (
+                <code className="wrap">{fact.value}</code>
+              ) : (
+                fact.value
+              )}
+            </dd>
+          </Fragment>
+        ))}
+      </dl>
+    </div>
+  )
+}
+
 function NodeDetail({
   bundle,
   run,
@@ -147,6 +205,7 @@ function NodeDetail({
           </>
         ) : null}
       </dl>
+      {node.vm ? <VmSection spec={node.vm} title="VM spec" /> : null}
       <h4>inputs</h4>
       <ul className="port-list">
         {Object.entries(iface.inputs).map(([name, spec]) => {
@@ -322,6 +381,7 @@ export function Inspector({ bundle, run, selection, onSelect }: Props) {
             <dt>schemas</dt>
             <dd>{Object.keys(bundle.schemas).length}</dd>
           </dl>
+          {bundle.graph.vm ? <VmSection spec={bundle.graph.vm} title="graph VM" /> : null}
           <p className="muted empty-note">
             Select a node, port or edge on the canvas to inspect its interface, schema and
             payloads.

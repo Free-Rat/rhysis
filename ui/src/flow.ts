@@ -7,7 +7,8 @@
 import type { Edge as FlowEdge, Node as FlowNode } from '@xyflow/react'
 import { type Positions, nodeSize } from './layout'
 import type { RunState } from './reducer'
-import { type Bundle, type Interface, type JsonSchema, edgeId, endpointId } from './types'
+import { type Bundle, type Interface, type JsonSchema, type VmSpec, edgeId, endpointId } from './types'
+import { isPrivileged } from './vm'
 
 export const HEADER_HEIGHT = 78
 export const PORT_ROW = 22
@@ -41,6 +42,10 @@ export type NodeData = {
   logCount: number
   join: boolean
   branch: boolean
+  /** The node's VM spec (ADR 0010), when it declares one. */
+  vm?: VmSpec
+  /** The VM may get a role or network access. */
+  privileged: boolean
   inputs: PortView[]
   outputs: PortView[]
   width: number
@@ -128,7 +133,7 @@ export function buildFlowElements(
   const nodes: FlowNode<NodeData>[] = Object.entries(bundle.graph.nodes).map(([nodeId]) => {
     const bundleNode = bundle.nodes[nodeId]
     const iface = bundleNode.interface
-    const size = nodeSize(iface)
+    const size = nodeSize(iface, bundleNode.vm)
     const runNode = run.nodes[nodeId]
     const inputs = portViews(iface, 'inputs', bundle, nodeId, incoming, outgoing, run)
     const outputs = portViews(iface, 'outputs', bundle, nodeId, incoming, outgoing, run)
@@ -151,6 +156,8 @@ export function buildFlowElements(
         logCount: runNode?.logs.length ?? 0,
         join: inputs.filter((port) => port.required).length > 1,
         branch: outputs.length > 1,
+        ...(bundleNode.vm ? { vm: bundleNode.vm } : {}),
+        privileged: isPrivileged(bundleNode.vm),
         inputs,
         outputs,
         width: size.width,
@@ -207,9 +214,12 @@ export function nodeListRows(bundle: Bundle, run: RunState): {
   logCount: number
   join: boolean
   branch: boolean
+  vm: boolean
+  privileged: boolean
 }[] {
   return Object.entries(bundle.graph.nodes).map(([nodeId]) => {
     const iface = bundle.nodes[nodeId]?.interface
+    const vm = bundle.nodes[nodeId]?.vm
     const inputs = Object.values(iface?.inputs ?? {})
     const outputs = Object.values(iface?.outputs ?? {})
     return {
@@ -219,6 +229,8 @@ export function nodeListRows(bundle: Bundle, run: RunState): {
       logCount: run.nodes[nodeId]?.logs.length ?? 0,
       join: inputs.filter((port) => port.required).length > 1,
       branch: outputs.length > 1,
+      vm: vm !== undefined,
+      privileged: isPrivileged(vm),
     }
   })
 }

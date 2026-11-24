@@ -10,6 +10,8 @@ type Row = {
   logCount: number
   join: boolean
   branch: boolean
+  vm: boolean
+  privileged: boolean
 }
 
 type Props = {
@@ -60,6 +62,11 @@ export function NodeList({ bundle, run, rows, selection, onSelect, extra }: Prop
                   <span className="node-row-badges">
                     {row.join ? <span className="topo-chip join">join</span> : null}
                     {row.branch ? <span className="topo-chip branch">branch</span> : null}
+                    {row.vm ? (
+                      <span className={`topo-chip vm ${row.privileged ? 'privileged' : ''}`}>
+                        {row.privileged ? 'privileged VM' : 'VM'}
+                      </span>
+                    ) : null}
                     {row.logCount > 0 ? <span className="count-badge">{row.logCount} log</span> : null}
                   </span>
                 </button>
@@ -94,6 +101,17 @@ export function NodeList({ bundle, run, rows, selection, onSelect, extra }: Prop
           <li>
             <span className="topo-chip branch">branch</span> one of several outputs is selected
           </li>
+          {bundle.graph.vm || rows.some((row) => row.vm) ? (
+            <>
+              <li>
+                <span className="topo-chip vm">VM</span> runs in a microVM with this spec
+              </li>
+              <li>
+                <span className="topo-chip vm privileged">privileged VM</span> may get a role
+                or network access
+              </li>
+            </>
+          ) : null}
         </ul>
       </section>
       <section className="side-section">

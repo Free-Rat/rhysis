@@ -20,6 +20,11 @@ const DEMOS = [
     detail: 'the same graph with a recorded event log to replay',
     url: 'examples/parallel-run.bundle.json',
   },
+  {
+    title: 'VM spec demo',
+    detail: 'checkout → agent → check → report, with node and graph VM specs',
+    url: 'examples/vm.bundle.json',
+  },
 ]
 
 export function Home({ bundleUrl }: Props) {
