@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # The server policy is a Nix-built JSON file, default deny
@@ -49,6 +49,8 @@ A **trigger** is a named way a run starts (a Matrix room, a webhook, the API). T
 | `maxVms` | integer | 0 to 64 | VMs a run may have alive at once, counting the graph VM and every VM it spawns (ADR 0007). |
 
 The ranges are the schema's hard cap; they are looser than a sensible policy and exist so a typo cannot hand out an absurd limit. stocznia applies its own caps on top (ADR 0010). The VM spec schema has bounds of its own (ADR 0010); the two sets do different jobs. The spec schema's bounds only reject nonsense values in a spec; this file is the real envelope rhysis-server enforces, and each host can tighten it.
+
+The first factory host (4 CPU threads, 8 GiB RAM) tightens them in its policy: no trigger allows more than `vcpu` 4, `memMiB` 4096 or `maxVms` 4. That matches stocznia's own limit of 4 VMs on that host (stocznia ADR 4). A larger host raises these numbers in its own policy, not in this schema.
 
 The network profile `none` (no network) always exists and is allowed to every spec, with or without roles. Any other profile must be listed in the `networks` of each role the spec carries.
 
@@ -152,6 +154,8 @@ Reading it: `@tomasz` on Matrix may start `agent-task` and `deploy-site`, with V
 - **Policy in the state directory, edited through the API.** Rejected: changes would skip review, and an agent that can call the API could widen itself. This is the point of ADR 0010.
 - **Hot reload (file watcher or signal).** Rejected for now: a restart is cheap on one host, and a half-applied policy is worse than a short outage. Revisit if restarts disturb running graphs.
 - **Allow and deny rules with patterns.** Rejected: ordering and overlap make it hard to say what is allowed. Allowlists and ceilings only.
+- **Graphs allowed by exact version hash as well as by ref.** Rejected: a hash allowlist needs a policy PR for every graph change, which defeats refs.
+- **A schedule trigger kind.** Not now: rhysis has no scheduler yet. The kind is added together with one.
 - **Limits per role instead of per trigger.** Rejected: limits follow who asked (a webhook is not the captain); roles follow what a VM may reach. Each is on its own axis.
 
 ## Consequences
