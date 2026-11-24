@@ -31,7 +31,7 @@ For `--runtime local|container` the same `run` is used without `--vm-spec`, `--r
 | `--host URL` | The stocznia API; falls back to the `RHYSIS_STOCZNIA` environment variable. Needs your decision, see the PR. |
 | `--json` | Write a one-line summary to stderr at the end (see "What comes back"). |
 
-`check` is local: it checks that the file is JSON and prints the SHA-256 of its canonical JSON (ADR 0010), so an author can compare it with the hash they expect. It starts nothing and does not decide whether the spec is valid; stocznia does.
+`check` is local: it checks that the file is JSON and prints its spec hash, `sha256:<hex>` of its canonical JSON (ADR 0010), so an author can compare it with the hash they expect. It starts nothing and does not decide whether the spec is valid; stocznia does.
 
 **The shell enforces nothing** (ADR 0007). It does not check the role against `roles`, the hash against the capability, or the limits against policy. It reads the files, opens the connection and relays. The only things it refuses itself are what it cannot send: an unreadable file, a spec file that is not JSON, an input over the size limit (a courtesy so the caller fails fast; stocznia checks again).
 
