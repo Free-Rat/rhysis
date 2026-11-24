@@ -5,20 +5,32 @@
  */
 
 import ELK from 'elkjs/lib/elk.bundled.js'
-import type { Bundle, Interface, VmSpec } from './types'
+import type { Bundle, Interface, VmDeclaration } from './types'
 import { vmFooterHeight } from './vm'
 
 export type Position = { x: number; y: number }
 export type Size = { width: number; height: number }
 export type Positions = Record<string, Position>
 
+/*
+ * Card geometry. NodeCard renders exactly this, top to bottom: the card's
+ * border, a fixed-height header, the port rows with their padding, the VM rows
+ * (vm.ts), and the bottom border. HEADER_HEIGHT runs from the card's outer top
+ * edge to the end of the header; port handles are placed from the inner edge.
+ */
 export const NODE_WIDTH = 248
-const PORT_ROW = 22
-const HEADER_HEIGHT = 78
-const FOOTER_HEIGHT = 10
+export const CARD_BORDER = 1.5
+export const PORT_ROW = 22
+export const HEADER_HEIGHT = 78
+/** The header box inside the top border. */
+export const HEAD_BOX = HEADER_HEIGHT - 2 * CARD_BORDER
+export const PORTS_PADDING_TOP = 2 * CARD_BORDER
+/** Space under the port rows; with PORTS_PADDING_TOP, the old 10 px footer. */
+export const PORTS_PADDING_BOTTOM = 10 - PORTS_PADDING_TOP
+const FOOTER_HEIGHT = PORTS_PADDING_TOP + PORTS_PADDING_BOTTOM
 
 /** Node height follows its port count and VM rows so ELK and the canvas agree. */
-export function nodeSize(iface: Interface, vm?: VmSpec): Size {
+export function nodeSize(iface: Interface, vm?: VmDeclaration): Size {
   const rows = Math.max(Object.keys(iface.inputs).length, Object.keys(iface.outputs).length)
   return {
     width: NODE_WIDTH,
@@ -64,8 +76,8 @@ export async function layoutGraph(
   // Partial sidecar: keep explicit nodes exactly where they are and move the
   // auto-laid-out ones clear of them.
   let explicitBottom = 0
-  for (const position of Object.values(explicit)) {
-    explicitBottom = Math.max(explicitBottom, position.y + 64)
+  for (const [id, position] of Object.entries(explicit)) {
+    explicitBottom = Math.max(explicitBottom, position.y + sizes[id].height)
   }
   let automaticTop = Infinity
   let automaticLeft = Infinity

@@ -1,8 +1,25 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { createContext, useContext, type ReactNode } from 'react'
 import { type RhysisNode, type Selection, portTop } from '../flow'
-import type { VmSpec } from '../types'
-import { privilegeReasons, vmBadge, vmGrants } from '../vm'
+import {
+  CARD_BORDER,
+  HEAD_BOX,
+  PORT_ROW,
+  PORTS_PADDING_BOTTOM,
+  PORTS_PADDING_TOP,
+} from '../layout'
+import { type VmDeclaration, isInvalidVm } from '../types'
+import {
+  VM_BORDER,
+  VM_PADDING,
+  VM_ROW,
+  isPrivileged,
+  privilegeReasons,
+  vmFooterHeight,
+  vmGrants,
+  vmSize,
+} from '../vm'
+import { InvalidVmBadge, PrivilegedBadge } from './VmBadges'
 
 export type SelectionSink = {
   select: (selection: Selection) => void
@@ -58,29 +75,53 @@ function PortRow({
 }
 
 /**
- * The VM rows under the ports: a badge with vCPU and memory, and for a
- * privileged spec a labelled marker plus its roles and network profile.
+ * The VM rows under the ports. The privileged label comes first and never
+ * shrinks; the size text and the grants truncate instead. Full values are in
+ * the inspector. Heights come from vm.ts, the same numbers nodeSize uses.
  */
-function VmFooter({ spec, privileged }: { spec: VmSpec; privileged: boolean }) {
-  const reasons = privilegeReasons(spec)
+function VmFooter({ vm }: { vm: VmDeclaration }) {
+  const privileged = isPrivileged(vm)
+  const rowStyle = { height: VM_ROW }
   return (
     <div
       className={`node-vm ${privileged ? 'privileged' : 'plain'}`}
-      title={privileged ? `privileged VM: ${reasons.join('; ')}` : 'VM without roles or network'}
+      style={{
+        height: vmFooterHeight(vm),
+        borderTopWidth: VM_BORDER,
+        paddingTop: VM_PADDING,
+        paddingBottom: VM_PADDING,
+      }}
+      title={
+        privileged
+          ? `privileged VM: ${privilegeReasons(vm).join('; ')}`
+          : 'VM without roles or network'
+      }
     >
-      <div className="node-vm-row">
-        <span className="vm-badge">VM</span>
-        <span className="vm-size">{vmBadge(spec)}</span>
-        {privileged ? (
-          <span className="privileged-chip">
-            <span className="privileged-glyph" aria-hidden="true">
-              ⚠
-            </span>
-            privileged
-          </span>
-        ) : null}
+      <div className="node-vm-row" style={rowStyle}>
+        {privileged ? <PrivilegedBadge /> : null}
+        <span className="topo-chip vm-badge">VM</span>
+        {isInvalidVm(vm) ? (
+          <InvalidVmBadge />
+        ) : (
+          <span className="vm-size">{vmSize(vm)}</span>
+        )}
       </div>
-      {privileged ? <div className="node-vm-row vm-grants">{vmGrants(spec)}</div> : null}
+      {privileged ? (
+        <div className="node-vm-row vm-grants" style={rowStyle}>
+          {isInvalidVm(vm) ? (
+            <span className="vm-grant">see the inspector</span>
+          ) : (
+            <>
+              <span className="vm-grant">
+                <span className="muted">roles</span> {vmGrants(vm).roles}
+              </span>
+              <span className="vm-grant">
+                <span className="muted">net</span> {vmGrants(vm).network}
+              </span>
+            </>
+          )}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -96,15 +137,19 @@ function NodeCard({ data, selected }: NodeProps<RhysisNode>) {
         data.join ? 'is-join' : '',
         data.branch ? 'is-branch' : '',
         data.vm ? 'has-vm' : '',
-        data.privileged ? 'is-privileged' : '',
+        data.privileged ? 'is-privileged privileged-edge' : '',
       ]
         .filter(Boolean)
         .join(' ')}
+      style={{ borderWidth: CARD_BORDER }}
       data-node-id={data.nodeId}
+      data-height={data.height}
     >
-      <div className="node-head">
+      <div className="node-head" style={{ height: HEAD_BOX }}>
         <div className="node-title-row">
-          <span className="node-title">{data.label}</span>
+          <span className="node-title" title={data.label}>
+            {data.label}
+          </span>
           <span className={`status-chip status-${status}`}>{status}</span>
         </div>
         <div className="node-sub">
@@ -115,7 +160,15 @@ function NodeCard({ data, selected }: NodeProps<RhysisNode>) {
           {data.branch ? <span className="topo-chip branch">branch</span> : null}
         </div>
       </div>
-      <div className="node-body">
+      <div
+        className="node-body"
+        style={{
+          paddingTop: PORTS_PADDING_TOP,
+          paddingBottom: PORTS_PADDING_BOTTOM,
+          // nodeSize counts at least one port row, even for a node without ports.
+          minHeight: PORTS_PADDING_TOP + PORT_ROW + PORTS_PADDING_BOTTOM,
+        }}
+      >
         <div className="ports inputs">
           {data.inputs.map((port) => (
             <PortRow
@@ -145,7 +198,7 @@ function NodeCard({ data, selected }: NodeProps<RhysisNode>) {
           ))}
         </div>
       </div>
-      {data.vm ? <VmFooter spec={data.vm} privileged={data.privileged} /> : null}
+      {data.vm ? <VmFooter vm={data.vm} /> : null}
       {data.inputs.map((port, index) => (
         <Handle
           key={`in-${port.name}`}

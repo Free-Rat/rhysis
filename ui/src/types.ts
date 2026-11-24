@@ -65,7 +65,7 @@ export type Edge = {
 export type VmSpec = {
   version: number
   /** `worker` (transient) or `service` (persistent). */
-  kind: string
+  kind: VmKind
   entrypoint: { path: string; args: string[] }
   /** Extra store paths beyond the entrypoint's own closure. */
   packages: string[]
@@ -81,17 +81,36 @@ export type VmSpec = {
   workspace: boolean
 }
 
+export type VmKind = 'worker' | 'service'
+
+/**
+ * A `vm` value that is not a valid spec: kept as written with what is wrong,
+ * so the viewer never shows made-up values for it.
+ */
+export type InvalidVmSpec = {
+  invalid: true
+  problems: string[]
+  raw: unknown
+}
+
+/** What a document says about a VM: a valid spec, or an invalid one. */
+export type VmDeclaration = VmSpec | InvalidVmSpec
+
+export function isInvalidVm(vm: VmDeclaration | undefined): vm is InvalidVmSpec {
+  return vm !== undefined && 'invalid' in vm && vm.invalid === true
+}
+
 /** A node of a graph document: its catalog package and, optionally, its VM spec. */
 export type DocumentNode = {
   package: string
-  vm?: VmSpec
+  vm?: VmDeclaration
 }
 
 /** The declarative graph as authored: nodes named by catalog package, and edges. */
 export type Document = {
   version: number
   /** The graph's own execution host (the graph VM, ADR 0007 and 0010). */
-  vm?: VmSpec
+  vm?: VmDeclaration
   nodes: Record<string, DocumentNode>
   edges: Edge[]
 }
@@ -101,8 +120,8 @@ export type BundleNode = {
   package: string
   hash: string
   interface: Interface
-  /** The node's VM spec: the bundle node's own copy, else its document node's. */
-  vm?: VmSpec
+  /** The node's VM spec, always the one in the graph document (ADR 0010). */
+  vm?: VmDeclaration
 }
 
 export type Bundle = {
@@ -255,33 +274,100 @@ function normalizeEndpoint(raw: unknown): Endpoint {
   return [asString(endpoint.node), asString(endpoint.port)] as const
 }
 
-function asStrings(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === 'string')
-    : []
+/** The only VM spec schema version understood today (ADR 0010). */
+export const VM_SPEC_VERSION = 1
+
+const VM_FIELDS = [
+  'version',
+  'kind',
+  'entrypoint',
+  'packages',
+  'vcpu',
+  'memMiB',
+  'diskMiB',
+  'deadlineS',
+  'network',
+  'roles',
+  'workspace',
+] as const
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
 }
 
 /**
- * Read a VM spec for display. The viewer does not validate it (rhysis-server
- * and stocznia do); it keeps the shape, and an absent or non-object value
- * means no VM.
+ * Read a VM spec. Every field is required and nothing is defaulted (ADR
+ * 0010), so a spec with a missing, unknown or mistyped field, or an
+ * unsupported version, comes back as an `InvalidVmSpec` listing what is
+ * wrong. The viewer checks the shape only; bounds, store paths and names are
+ * for rhysis-server and stocznia. An absent (or null) value means no VM.
  */
-export function normalizeVmSpec(raw: unknown): VmSpec | undefined {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
-  const spec = raw as Record<string, unknown>
-  const entrypoint = asRecord(spec.entrypoint)
+export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (!isPlainObject(raw)) return { invalid: true, problems: ['vm is not an object'], raw }
+  const problems: string[] = []
+  const known: ReadonlySet<string> = new Set(VM_FIELDS)
+  for (const key of Object.keys(raw)) {
+    if (!known.has(key)) problems.push(`unknown field ${key}`)
+  }
+  for (const key of VM_FIELDS) {
+    if (!(key in raw)) problems.push(`${key} is missing`)
+  }
+  const field = (key: string, ok: boolean, expected: string) => {
+    if (key in raw && !ok) problems.push(`${key} must be ${expected}`)
+  }
+  if ('version' in raw) {
+    if (!Number.isInteger(raw.version)) problems.push('version must be an integer')
+    else if (raw.version !== VM_SPEC_VERSION) {
+      problems.push(`version ${String(raw.version)} is not supported (expected ${VM_SPEC_VERSION})`)
+    }
+  }
+  field('kind', raw.kind === 'worker' || raw.kind === 'service', '"worker" or "service"')
+  if ('entrypoint' in raw) {
+    const entrypoint = raw.entrypoint
+    if (!isPlainObject(entrypoint)) {
+      problems.push('entrypoint must be an object { path, args }')
+    } else {
+      for (const key of Object.keys(entrypoint)) {
+        if (key !== 'path' && key !== 'args') problems.push(`unknown field entrypoint.${key}`)
+      }
+      if (!('path' in entrypoint)) problems.push('entrypoint.path is missing')
+      else if (typeof entrypoint.path !== 'string') problems.push('entrypoint.path must be a string')
+      if (!('args' in entrypoint)) problems.push('entrypoint.args is missing')
+      else if (!isStringList(entrypoint.args)) {
+        problems.push('entrypoint.args must be a list of strings')
+      }
+    }
+  }
+  field('packages', isStringList(raw.packages), 'a list of strings')
+  for (const key of ['vcpu', 'memMiB', 'diskMiB', 'deadlineS']) {
+    field(key, isCount(raw[key]), 'a non-negative integer')
+  }
+  field('network', typeof raw.network === 'string', 'a string')
+  field('roles', isStringList(raw.roles), 'a list of strings')
+  field('workspace', typeof raw.workspace === 'boolean', 'true or false')
+  if (problems.length > 0) return { invalid: true, problems, raw }
+  const entrypoint = raw.entrypoint as { path: string; args: string[] }
   return {
-    version: asNumber(spec.version, 1),
-    kind: asString(spec.kind, 'worker'),
-    entrypoint: { path: asString(entrypoint.path), args: asStrings(entrypoint.args) },
-    packages: asStrings(spec.packages),
-    vcpu: asNumber(spec.vcpu),
-    memMiB: asNumber(spec.memMiB),
-    diskMiB: asNumber(spec.diskMiB),
-    deadlineS: asNumber(spec.deadlineS),
-    network: asString(spec.network),
-    roles: asStrings(spec.roles),
-    workspace: spec.workspace === true,
+    version: raw.version as number,
+    kind: raw.kind as VmKind,
+    entrypoint: { path: entrypoint.path, args: [...entrypoint.args] },
+    packages: [...(raw.packages as string[])],
+    vcpu: raw.vcpu as number,
+    memMiB: raw.memMiB as number,
+    diskMiB: raw.diskMiB as number,
+    deadlineS: raw.deadlineS as number,
+    network: raw.network as string,
+    roles: [...(raw.roles as string[])],
+    workspace: raw.workspace as boolean,
   }
 }
 
@@ -290,14 +376,14 @@ export function normalizeDocument(raw: unknown): Document {
   const nodes: Record<string, DocumentNode> = {}
   for (const [id, value] of Object.entries(asRecord(doc.nodes))) {
     const node = asRecord(value)
-    const vm = normalizeVmSpec(node.vm)
+    const vm = parseVmSpec(node.vm)
     nodes[id] = { package: asString(node.package), ...(vm ? { vm } : {}) }
   }
   const edges: Edge[] = (Array.isArray(doc.edges) ? doc.edges : []).map((rawEdge) => {
     const edge = asRecord(rawEdge)
     return { from: normalizeEndpoint(edge.from), to: normalizeEndpoint(edge.to) }
   })
-  const vm = normalizeVmSpec(doc.vm)
+  const vm = parseVmSpec(doc.vm)
   return { version: asNumber(doc.version, 1), ...(vm ? { vm } : {}), nodes, edges }
 }
 
@@ -314,9 +400,9 @@ export function parseBundle(raw: unknown): Bundle {
   const nodes: Record<string, BundleNode> = {}
   for (const [id, value] of Object.entries(asRecord(root.nodes))) {
     const node = asRecord(value)
-    // The engine writes the spec into the graph document only; a bundle node
-    // that carries its own copy wins.
-    const vm = normalizeVmSpec(node.vm) ?? graph.nodes[id]?.vm
+    // The spec lives in the graph document (ADR 0010), which the graph hash
+    // covers; any `vm` on the bundle node itself is ignored.
+    const vm = graph.nodes[id]?.vm
     nodes[id] = {
       package: asString(node.package),
       hash: asString(node.hash),

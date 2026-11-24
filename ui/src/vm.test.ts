@@ -3,34 +3,51 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { buildFlowElements, nodeListRows } from './flow'
-import { nodeSize } from './layout'
+import { layoutGraph, nodeSize } from './layout'
 import { replay } from './reducer'
-import { type VmSpec, normalizeVmSpec, parseBundle } from './types'
+import {
+  type Bundle,
+  type VmDeclaration,
+  type VmSpec,
+  isInvalidVm,
+  parseBundle,
+  parseVmSpec,
+} from './types'
 import {
   formatDisk,
+  formatMiB,
+  formatSeconds,
   isPrivileged,
   privilegeReasons,
-  vmBadge,
+  rolesShort,
   vmFacts,
   vmFooterHeight,
   vmGrants,
+  vmSize,
 } from './vm'
 
 const examplesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'examples')
-const load = (name: string) =>
-  parseBundle(JSON.parse(readFileSync(join(examplesDir, name), 'utf8')))
-const vmBundle = load('vm.bundle.json')
-const plainBundle = load('parallel.bundle.json')
+const readExample = (name: string) => JSON.parse(readFileSync(join(examplesDir, name), 'utf8'))
+const vmBundle = parseBundle(readExample('vm.bundle.json'))
+const plainBundle = parseBundle(readExample('parallel.bundle.json'))
 
-const flowNodes = (bundle: ReturnType<typeof load>) =>
+const flowNodes = (bundle: Bundle) =>
   new Map(
     buildFlowElements(bundle, replay(bundle.graph, []), {}, null).nodes.map((node) => [
       node.id,
-      node,
+      node.data,
     ]),
   )
 
-const spec = (overrides: Partial<VmSpec> = {}): VmSpec => ({
+/** The valid spec, or a failed test. */
+function valid(vm: VmDeclaration | undefined): VmSpec {
+  if (vm === undefined || isInvalidVm(vm)) {
+    throw new Error(`expected a valid spec, got ${JSON.stringify(vm)}`)
+  }
+  return vm
+}
+
+const rawSpec = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
   version: 1,
   kind: 'worker',
   entrypoint: { path: '/nix/store/00000000000000000000000000000000-x/bin/x', args: [] },
@@ -44,60 +61,69 @@ const spec = (overrides: Partial<VmSpec> = {}): VmSpec => ({
   workspace: false,
   ...overrides,
 })
+const spec = (overrides: Record<string, unknown> = {}) => valid(parseVmSpec(rawSpec(overrides)))
 
 describe('a node with no vm', () => {
-  it('parses without a vm field anywhere, as before', () => {
+  it('parses without a vm field anywhere', () => {
     expect(plainBundle.graph.vm).toBeUndefined()
     for (const node of Object.values(plainBundle.graph.nodes)) expect('vm' in node).toBe(false)
     for (const node of Object.values(plainBundle.nodes)) expect('vm' in node).toBe(false)
     expect(vmBundle.nodes.report.vm).toBeUndefined()
+    expect(parseVmSpec(null)).toBeUndefined()
   })
 
-  it('keeps its card size and is neither a VM nor privileged', () => {
-    for (const bundle of [plainBundle, vmBundle]) {
-      const nodes = flowNodes(bundle)
-      for (const [id, bundleNode] of Object.entries(bundle.nodes)) {
-        if (bundleNode.vm) continue
-        const data = nodes.get(id)?.data
-        expect(data?.vm).toBeUndefined()
-        expect(data?.privileged).toBe(false)
-        expect(data?.height).toBe(nodeSize(bundleNode.interface).height)
-      }
+  it('keeps the card heights it had before VM specs existed', () => {
+    const heights = Object.fromEntries(
+      [...flowNodes(plainBundle)].map(([id, data]) => [id, data.height]),
+    )
+    expect(heights).toEqual({
+      generator: 132,
+      square: 110,
+      double: 110,
+      gather: 132,
+      condition: 132,
+      figlet: 110,
+      cowsay: 110,
+    })
+    expect(flowNodes(vmBundle).get('report')?.height).toBe(110)
+  })
+
+  it('is neither a VM nor privileged', () => {
+    for (const data of flowNodes(plainBundle).values()) {
+      expect(data.vm).toBeUndefined()
+      expect(data.privileged).toBe(false)
     }
     expect(vmFooterHeight(undefined)).toBe(0)
-    expect(nodeListRows(plainBundle, replay(plainBundle.graph, [])).some((row) => row.vm)).toBe(false)
+    const rows = nodeListRows(plainBundle, replay(plainBundle.graph, []))
+    expect(rows.some((row) => row.vm || row.privileged)).toBe(false)
   })
 })
 
 describe('a plain worker', () => {
-  const check = vmBundle.nodes.check.vm
+  const check = valid(vmBundle.nodes.check.vm)
 
-  it('takes its spec from the document node when the bundle node has none', () => {
+  it('takes its spec from the graph document', () => {
     expect(check).toEqual(vmBundle.graph.nodes.check.vm)
-    expect(check?.vcpu).toBe(2)
-    expect(check?.memMiB).toBe(1536)
+    expect(vmSize(check)).toBe('2 vCPU · 1536 MiB')
   })
 
-  it('is a VM but not privileged, with one VM row on its card', () => {
-    const data = flowNodes(vmBundle).get('check')?.data
+  it('is a VM with one row, not privileged', () => {
+    const data = flowNodes(vmBundle).get('check')
     expect(data?.vm).toEqual(check)
     expect(data?.privileged).toBe(false)
     expect(privilegeReasons(check)).toEqual([])
-    expect(vmBadge(check!)).toBe('2 vCPU · 1536 MiB')
-    expect(data?.height).toBe(
-      nodeSize(vmBundle.nodes.check.interface).height + vmFooterHeight(check),
-    )
-    expect(vmFooterHeight(check)).toBeLessThan(vmFooterHeight(spec({ roles: ['a'] })))
+    // 110 for one port row, plus the VM row: 1 border + 2 + 2 padding + 22.
+    expect(data?.height).toBe(137)
   })
 
   it('shows diskMiB 0 as the read-only store, and every field in ADR order', () => {
     expect(formatDisk(0)).toBe('read-only store')
-    const facts = vmFacts(check!)
+    const facts = vmFacts(check)
     expect(facts.map((fact) => fact.field)).toEqual([
       'version',
       'kind',
-      'entrypoint',
-      'args',
+      'entrypoint.path',
+      'entrypoint.args',
       'packages',
       'vcpu',
       'memMiB',
@@ -108,95 +134,209 @@ describe('a plain worker', () => {
       'workspace',
     ])
     const byField = Object.fromEntries(facts.map((fact) => [fact.field, fact]))
-    expect(byField.diskMiB.value).toBe('read-only store')
-    expect(byField.entrypoint.value).toMatch(/^\/nix\/store\/[0-9a-z]{32}-check\/bin\/check$/)
+    expect(byField.diskMiB).toMatchObject({ label: 'Disk', value: 'read-only store' })
+    expect(byField.memMiB).toMatchObject({ label: 'Memory', value: '1536 MiB' })
+    expect(byField.deadlineS).toMatchObject({ label: 'Deadline', value: '10 min' })
+    expect(byField['entrypoint.path'].value).toMatch(
+      /^\/nix\/store\/[0-9a-z]{32}-check\/bin\/check$/,
+    )
     expect(byField.packages.list).toEqual([])
-    expect(byField.network.value).toBe('none')
     expect(byField.workspace.value).toBe('yes')
+  })
+
+  it('accepts a service as well as a worker', () => {
+    expect(spec({ kind: 'service' }).kind).toBe('service')
   })
 })
 
 describe('a privileged node (role)', () => {
-  const agent = vmBundle.nodes.agent.vm!
+  const agent = valid(vmBundle.nodes.agent.vm)
 
   it('is privileged by its role with no network', () => {
     expect(agent.network).toBe('none')
-    expect(agent.roles).toEqual(['majtek'])
     expect(isPrivileged(agent)).toBe(true)
     expect(privilegeReasons(agent)).toEqual(['role majtek'])
-    expect(vmGrants(agent)).toBe('roles majtek · net none')
-    expect(vmBadge(agent)).toBe('2 vCPU · 2 GiB')
+    expect(vmGrants(agent)).toEqual({ roles: 'majtek', network: 'none' })
+    expect(vmSize(agent)).toBe('2 vCPU · 2 GiB')
   })
 
-  it('marks the card and the node list row', () => {
-    const data = flowNodes(vmBundle).get('agent')?.data
+  it('marks the card and the node list row, with two VM rows', () => {
+    const data = flowNodes(vmBundle).get('agent')
     expect(data?.privileged).toBe(true)
-    expect(data?.height).toBe(
-      nodeSize(vmBundle.nodes.agent.interface).height + vmFooterHeight(agent),
-    )
+    // 132 for two port rows, plus two VM rows: 1 + 2 + 2 + 2 × 22.
+    expect(data?.height).toBe(181)
     const row = nodeListRows(vmBundle, replay(vmBundle.graph, [])).find(
       (candidate) => candidate.nodeId === 'agent',
     )
-    expect(row?.vm).toBe(true)
-    expect(row?.privileged).toBe(true)
+    expect(row).toMatchObject({ vm: true, privileged: true })
   })
 
-  it('lists packages and args as given, and a writable disk in MiB', () => {
+  it('lists packages as given and args JSON-quoted', () => {
     const byField = Object.fromEntries(vmFacts(agent).map((fact) => [fact.field, fact]))
     expect(byField.packages.list).toHaveLength(2)
-    expect(byField.packages.list?.every((path) => path.startsWith('/nix/store/'))).toBe(true)
-    expect(byField.args.list).toEqual(['--max-turns', '40'])
+    expect(byField['entrypoint.args'].list).toEqual(['"--max-turns"', '"40"'])
     expect(byField.diskMiB.value).toBe('4 GiB writable store layer')
     expect(byField.roles.list).toEqual(['majtek'])
-    expect(byField.deadlineS.value).toBe('30 min')
+  })
+
+  it('keeps empty args and whitespace visible', () => {
+    const args = vmFacts(
+      spec({ entrypoint: { path: '/nix/store/x', args: ['', 'a  b', '\t'] } }),
+    ).find((fact) => fact.field === 'entrypoint.args')?.list
+    expect(args).toEqual(['""', '"a  b"', '"\\t"'])
+  })
+
+  it('names several roles and abbreviates them on the card', () => {
+    const many = spec({ roles: ['majtek', 'deploy', 'audit'], network: 'forgejo' })
+    expect(privilegeReasons(many)).toEqual(['roles majtek, deploy, audit', 'network forgejo'])
+    expect(vmGrants(many)).toEqual({ roles: 'majtek +2', network: 'forgejo' })
+    expect(rolesShort([])).toBe('none')
   })
 })
 
 describe('a privileged node (network only)', () => {
-  const checkout = vmBundle.nodes.checkout.vm!
+  const checkout = valid(vmBundle.nodes.checkout.vm)
 
   it('is privileged by its network profile with no role', () => {
     expect(checkout.roles).toEqual([])
-    expect(checkout.network).toBe('forgejo')
-    expect(isPrivileged(checkout)).toBe(true)
     expect(privilegeReasons(checkout)).toEqual(['network forgejo'])
-    expect(vmGrants(checkout)).toBe('roles none · net forgejo')
-    expect(flowNodes(vmBundle).get('checkout')?.data.privileged).toBe(true)
+    expect(vmGrants(checkout)).toEqual({ roles: 'none', network: 'forgejo' })
+    expect(flowNodes(vmBundle).get('checkout')?.privileged).toBe(true)
+    expect(flowNodes(vmBundle).get('checkout')?.height).toBe(159)
   })
 
-  it('treats any profile but none as network access', () => {
+  it('treats any profile but none, even an empty name, as network access', () => {
     expect(isPrivileged(spec({ network: 'egress' }))).toBe(true)
+    expect(isPrivileged(spec({ network: '' }))).toBe(true)
+    expect(privilegeReasons(spec({ network: '' }))).toEqual(['network (empty name)'])
     expect(isPrivileged(spec())).toBe(false)
     expect(isPrivileged(undefined)).toBe(false)
   })
 })
 
 describe('a graph-level vm', () => {
+  const graphVm = valid(vmBundle.graph.vm)
+
   it('is read from the document and marked like a node spec', () => {
-    const graphVm = vmBundle.graph.vm
-    expect(graphVm).toBeDefined()
-    expect(graphVm?.roles).toEqual(['orchestrator'])
+    expect(graphVm.roles).toEqual(['orchestrator'])
     expect(isPrivileged(graphVm)).toBe(true)
-    expect(vmBadge(graphVm!)).toBe('2 vCPU · 1 GiB')
-    expect(vmFacts(graphVm!).find((fact) => fact.field === 'deadlineS')?.value).toBe('1 h')
+    expect(vmSize(graphVm)).toBe('2 vCPU · 1 GiB')
+    expect(vmFacts(graphVm).find((fact) => fact.field === 'deadlineS')?.value).toBe('1 h')
   })
 
   it('does not become a node of its own', () => {
-    expect(Object.keys(vmBundle.graph.nodes).sort()).toEqual(['agent', 'check', 'checkout', 'report'])
+    expect(Object.keys(vmBundle.graph.nodes).sort()).toEqual([
+      'agent',
+      'check',
+      'checkout',
+      'report',
+    ])
     expect(flowNodes(vmBundle).size).toBe(4)
   })
 })
 
-describe('normalizeVmSpec', () => {
-  it('means no VM for an absent or non-object value', () => {
-    expect(normalizeVmSpec(undefined)).toBeUndefined()
-    expect(normalizeVmSpec(null)).toBeUndefined()
-    expect(normalizeVmSpec([1])).toBeUndefined()
+describe('the spec source', () => {
+  it('ignores a vm on the bundle node: only the graph document counts', () => {
+    const raw = readExample('vm.bundle.json')
+    raw.nodes.check.vm = { ...raw.graph.nodes.check.vm, vcpu: 8, roles: ['root'] }
+    raw.nodes.report.vm = rawSpec({ network: 'open' })
+    const bundle = parseBundle(raw)
+    expect(bundle.nodes.check.vm).toEqual(vmBundle.nodes.check.vm)
+    expect(bundle.nodes.report.vm).toBeUndefined()
+    const nodes = flowNodes(bundle)
+    expect(nodes.get('check')?.privileged).toBe(false)
+    expect(nodes.get('report')?.privileged).toBe(false)
+    expect(nodes.get('report')?.vm).toBeUndefined()
+  })
+})
+
+describe('invalid specs', () => {
+  const problemsOf = (raw: unknown) => {
+    const vm = parseVmSpec(raw)
+    if (!isInvalidVm(vm)) throw new Error('expected an invalid spec')
+    return vm.problems
+  }
+
+  it('lists missing fields instead of inventing values', () => {
+    const { vcpu: _vcpu, workspace: _workspace, ...rest } = rawSpec()
+    expect(problemsOf(rest)).toEqual(['vcpu is missing', 'workspace is missing'])
+    expect(problemsOf({ ...rawSpec(), entrypoint: { path: '/nix/store/x' } })).toEqual([
+      'entrypoint.args is missing',
+    ])
   })
 
-  it('lets a bundle node copy of the spec win over the document node', () => {
-    const raw = JSON.parse(readFileSync(join(examplesDir, 'vm.bundle.json'), 'utf8'))
-    raw.nodes.check.vm = { ...raw.graph.nodes.check.vm, vcpu: 8 }
-    expect(parseBundle(raw).nodes.check.vm?.vcpu).toBe(8)
+  it('lists wrong types and unknown fields', () => {
+    expect(
+      problemsOf(
+        rawSpec({
+          kind: 'daemon',
+          vcpu: '2',
+          memMiB: 1.5,
+          roles: 'majtek',
+          workspace: 1,
+          extra: 1,
+        }),
+      ),
+    ).toEqual([
+      'unknown field extra',
+      'kind must be "worker" or "service"',
+      'vcpu must be a non-negative integer',
+      'memMiB must be a non-negative integer',
+      'roles must be a list of strings',
+      'workspace must be true or false',
+    ])
+    expect(problemsOf('worker')).toEqual(['vm is not an object'])
+  })
+
+  it('refuses an unknown version', () => {
+    expect(problemsOf(rawSpec({ version: 2 }))).toEqual([
+      'version 2 is not supported (expected 1)',
+    ])
+  })
+
+  it('is shown as invalid and counted as privileged, on nodes and the graph', () => {
+    const raw = readExample('vm.bundle.json')
+    raw.graph.vm = { ...raw.graph.vm, version: 2 }
+    delete raw.graph.nodes.check.vm.vcpu
+    const bundle = parseBundle(raw)
+    expect(isInvalidVm(bundle.graph.vm)).toBe(true)
+    expect(isPrivileged(bundle.graph.vm)).toBe(true)
+    const check = flowNodes(bundle).get('check')
+    expect(isInvalidVm(check?.vm)).toBe(true)
+    expect(check?.privileged).toBe(true)
+    expect(check?.height).toBe(159)
+    expect(privilegeReasons(check?.vm)).toEqual([
+      'an invalid spec, which the viewer cannot check',
+    ])
+  })
+})
+
+describe('formatting', () => {
+  it('formats sizes and durations without hiding odd values', () => {
+    expect(formatMiB(512)).toBe('512 MiB')
+    expect(formatMiB(1536)).toBe('1536 MiB')
+    expect(formatMiB(2048)).toBe('2 GiB')
+    expect(formatSeconds(90)).toBe('90 s')
+    expect(formatSeconds(120)).toBe('2 min')
+    expect(formatSeconds(7200)).toBe('2 h')
+  })
+})
+
+describe('partial layout sidecar', () => {
+  it('keeps auto-laid-out cards clear of a pinned VM card', async () => {
+    const positions = await layoutGraph(vmBundle, { checkout: { x: 0, y: 0 } })
+    expect(positions.checkout).toEqual({ x: 0, y: 0 })
+    const rects = Object.entries(positions).map(([id, at]) => {
+      const size = nodeSize(vmBundle.nodes[id].interface, vmBundle.nodes[id].vm)
+      return { id, x: at.x, y: at.y, w: size.width, h: size.height }
+    })
+    for (const a of rects) {
+      for (const b of rects) {
+        if (a.id >= b.id) continue
+        const overlap =
+          a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+        expect(overlap, `${a.id} overlaps ${b.id}`).toBe(false)
+      }
+    }
   })
 })

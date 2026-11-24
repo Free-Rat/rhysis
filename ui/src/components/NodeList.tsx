@@ -2,6 +2,7 @@ import { type Selection } from '../flow'
 import type { RunState } from '../reducer'
 import { type Bundle, type JsonValue } from '../types'
 import { JsonBlock } from './JsonBlock'
+import { PrivilegedBadge } from './VmBadges'
 
 type Row = {
   nodeId: string
@@ -62,11 +63,8 @@ export function NodeList({ bundle, run, rows, selection, onSelect, extra }: Prop
                   <span className="node-row-badges">
                     {row.join ? <span className="topo-chip join">join</span> : null}
                     {row.branch ? <span className="topo-chip branch">branch</span> : null}
-                    {row.vm ? (
-                      <span className={`topo-chip vm ${row.privileged ? 'privileged' : ''}`}>
-                        {row.privileged ? 'privileged VM' : 'VM'}
-                      </span>
-                    ) : null}
+                    {row.privileged ? <PrivilegedBadge /> : null}
+                    {row.vm ? <span className="topo-chip vm-badge">VM</span> : null}
                     {row.logCount > 0 ? <span className="count-badge">{row.logCount} log</span> : null}
                   </span>
                 </button>
@@ -104,11 +102,11 @@ export function NodeList({ bundle, run, rows, selection, onSelect, extra }: Prop
           {bundle.graph.vm || rows.some((row) => row.vm) ? (
             <>
               <li>
-                <span className="topo-chip vm">VM</span> runs in a microVM with this spec
+                <span className="topo-chip vm-badge">VM</span> declares a VM spec
               </li>
               <li>
-                <span className="topo-chip vm privileged">privileged VM</span> may get a role
-                or network access
+                <PrivilegedBadge /> may get a role or network access (or the spec is
+                invalid)
               </li>
             </>
           ) : null}

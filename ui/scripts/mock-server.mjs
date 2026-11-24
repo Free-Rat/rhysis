@@ -6,7 +6,8 @@
  *   nix run path:.#ui-mock          # then open http://127.0.0.1:8787/
  *
  * /graphs/vm-demo/view shows a graph whose nodes declare VM specs (ADR 0010);
- * every other graph id serves the parallel demo.
+ * it is view-only: running it returns 409, since the mock only replays the
+ * parallel demo's recorded run. Every other graph id serves the parallel demo.
  */
 import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
@@ -93,6 +94,13 @@ export async function startMockServer({ root, port = 0, eventDelayMs = 40 } = {}
 
     const runsMatch = path.match(/^\/graphs\/([^/]+)\/runs$/)
     if (runsMatch && req.method === 'POST') {
+      if (runsMatch[1] === 'vm-demo' || runsMatch[1] === vmDemo.hash) {
+        await readBody(req)
+        return json(res, 409, {
+          error:
+            'the VM spec demo is view-only: the mock API has no run for it (it only replays the parallel demo)',
+        })
+      }
       const raw = await readBody(req)
       let inputs = {}
       try {

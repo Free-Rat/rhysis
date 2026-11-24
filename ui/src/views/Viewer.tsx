@@ -7,8 +7,9 @@ import { type Selection, buildFlowElements, nodeListRows } from '../flow'
 import { layoutGraph, parseLayoutSidecar, type Positions } from '../layout'
 import { nextStep, nextTick, replay, upsertEvent, type RunState } from '../reducer'
 import { openRunEvents } from '../sse'
-import { type Bundle, type Event } from '../types'
-import { isPrivileged, vmBadge } from '../vm'
+import { type Bundle, type Event, isInvalidVm } from '../types'
+import { GRAPH_VM_HEADING_ID, isPrivileged, vmSize } from '../vm'
+import { InvalidVmBadge, PrivilegedBadge } from '../components/VmBadges'
 
 export type ViewerProps = {
   bundle: Bundle
@@ -53,6 +54,24 @@ export function Viewer({
   const [liveError, setLiveError] = useState<string | null>(null)
   const layoutInput = useRef<HTMLInputElement>(null)
   const startedRef = useRef(false)
+
+  const graphVm = bundle.graph.vm
+  const graphVmPrivileged = isPrivileged(graphVm)
+  const graphVmSummary = graphVm
+    ? [
+        isInvalidVm(graphVm) ? 'invalid VM spec' : vmSize(graphVm),
+        ...(graphVmPrivileged ? ['privileged'] : []),
+      ].join(', ')
+    : ''
+  // Clearing the selection shows the graph VM in the inspector; focus follows.
+  const [graphVmFocus, setGraphVmFocus] = useState(0)
+  const showGraphVm = useCallback(() => {
+    setSelection(null)
+    setGraphVmFocus((count) => count + 1)
+  }, [])
+  useEffect(() => {
+    if (graphVmFocus > 0) document.getElementById(GRAPH_VM_HEADING_ID)?.focus()
+  }, [graphVmFocus])
 
   const run: RunState = useMemo(() => replay(bundle.graph, events, cursor), [bundle, events, cursor])
   const elements = useMemo(
@@ -191,6 +210,9 @@ export function Viewer({
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
+      // A focused control handles Space itself (buttons activate on it).
+      const control = target?.closest('button, a[href], summary, [role="button"], [contenteditable="true"]')
+      if (event.key === ' ' && control) return
       if (event.key === ' ') {
         event.preventDefault()
         playToggle()
@@ -241,23 +263,21 @@ export function Viewer({
         <div className="top-title">
           <strong>{title}</strong>
           {subtitle ? <span className="muted mono">{subtitle}</span> : null}
-          {bundle.graph.vm ? (
+          {graphVm ? (
             <button
               type="button"
-              className={`graph-vm-chip ${isPrivileged(bundle.graph.vm) ? 'privileged' : 'plain'}`}
-              title="The graph's own VM; shown in the inspector with nothing selected"
-              onClick={() => setSelection(null)}
+              className={`graph-vm-chip ${graphVmPrivileged ? 'privileged privileged-edge' : 'plain'}`}
+              aria-label={`Show the graph VM spec (${graphVmSummary})`}
+              title="Show the graph VM spec in the inspector"
+              onClick={showGraphVm}
             >
-              <span className="vm-badge">graph VM</span>
-              <span className="vm-size">{vmBadge(bundle.graph.vm)}</span>
-              {isPrivileged(bundle.graph.vm) ? (
-                <span className="privileged-chip">
-                  <span className="privileged-glyph" aria-hidden="true">
-                    ⚠
-                  </span>
-                  privileged
-                </span>
-              ) : null}
+              {graphVmPrivileged ? <PrivilegedBadge /> : null}
+              <span className="topo-chip vm-badge">graph VM</span>
+              {isInvalidVm(graphVm) ? (
+                <InvalidVmBadge />
+              ) : (
+                <span className="vm-size">{vmSize(graphVm)}</span>
+              )}
             </button>
           ) : null}
           {statusHint ? (

@@ -5,13 +5,10 @@
  */
 
 import type { Edge as FlowEdge, Node as FlowNode } from '@xyflow/react'
-import { type Positions, nodeSize } from './layout'
+import { HEADER_HEIGHT, PORT_ROW, type Positions, nodeSize } from './layout'
 import type { RunState } from './reducer'
-import { type Bundle, type Interface, type JsonSchema, type VmSpec, edgeId, endpointId } from './types'
+import { type Bundle, type Interface, type JsonSchema, type VmDeclaration, edgeId, endpointId } from './types'
 import { isPrivileged } from './vm'
-
-export const HEADER_HEIGHT = 78
-export const PORT_ROW = 22
 
 export function portTop(index: number): number {
   return HEADER_HEIGHT + index * PORT_ROW + PORT_ROW / 2
@@ -43,7 +40,7 @@ export type NodeData = {
   join: boolean
   branch: boolean
   /** The node's VM spec (ADR 0010), when it declares one. */
-  vm?: VmSpec
+  vm?: VmDeclaration
   /** The VM may get a role or network access. */
   privileged: boolean
   inputs: PortView[]
