@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "nodes": {
+    "issue": {"package": "forgejo-issue"},
+    "log": {"package": "git-log"},
+    "ask": {"package": "harness"}
+  },
+  "edges": [
+    {"from": ["issue", "issue"], "to": ["ask", "issue"]},
+    {"from": ["log", "log"], "to": ["ask", "log"]}
+  ]
+}

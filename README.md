@@ -316,6 +316,30 @@ SSE IDs are zero-based event line offsets; `Last-Event-ID` resumes after the las
 received event. Each concurrent run gets its own engine subprocess. The server
 is intended for local use and has no authentication. There is no storage GC yet.
 
+### Local nodes (no catalog rebuild)
+
+For local, supervised use, a node can be a directory with an executable `node`
+and an `interface.json` whose port schemas are names (`text`). `nix run
+path:.#local` merges every `local-nodes/*/` into the built catalog and runs the
+engine or the server against the result, so editing a node needs no Nix build.
+The overlay hash is the SHA-256 of the executable and interface. This is a dev
+path: ADR 0002 still holds for anything that is not local.
+
+```sh
+nix run path:.#local -- check graphs/local-toy.json
+nix run path:.#local -- run graphs/local-toy.json \
+  --input issue.number '"30"' --input log.repo "\"$PWD\"" \
+  --input ask.instruction '"One sentence: what does this issue ask for?"'
+nix run path:.#local -- serve        # viewer at http://127.0.0.1:3000
+```
+
+`graphs/local-toy.json` reads a Forgejo issue through `scripts/forgejo-api.sh`
+(the local tea login; read only), runs `git log`, and asks a harness to answer
+from both. The harness is `RHYSIS_HARNESS`: `claude` (default), `codex`, or any
+command that reads the prompt on stdin. The harness node gives the model text
+and no tools. The server reads the catalog at start, so restart it after adding
+a node.
+
 The checked-in agent workflow is `.claude/skills/rhysis/SKILL.md`. It discovers
 nodes from `GET /catalog`, pushes graphs, corrects structured errors and gives
 the human a graph or run link.

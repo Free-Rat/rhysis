@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+import json
+import subprocess
+import sys
+
+inputs = {m["port"]: m["data"] for m in map(json.loads, sys.stdin)}
+repo = inputs["repo"]
+command = ["git", "-C", repo, "log", "--oneline", "-n", "5"]
+print("running: " + " ".join(command), file=sys.stderr, flush=True)
+result = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+if result.returncode:
+    sys.exit(f"git failed with {result.returncode}")
+print(json.dumps({"port": "log", "data": result.stdout}), flush=True)

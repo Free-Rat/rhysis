@@ -1,0 +1,15 @@
+{
+  "protocol": 1,
+  "execution": "one-shot",
+  "label": "Harness",
+  "description": "Asks an agent harness one question and returns its answer. The harness is chosen by RHYSIS_HARNESS: claude (default), codex, or any command that reads the prompt on stdin. No tools: it only answers.",
+  "category": "agent",
+  "inputs": {
+    "instruction": {"schema": "text", "description": "What to do with the context."},
+    "issue": {"schema": "text", "description": "Context: a Forgejo issue."},
+    "log": {"schema": "text", "description": "Context: recent commits."}
+  },
+  "outputs": {
+    "answer": {"schema": "text", "description": "The harness' answer as plain text."}
+  }
+}

@@ -100,6 +100,9 @@
           figlet-node = nodes.figlet;
           cowsay-node = nodes.cowsay;
           number-record-schema = schemas.number-record;
+          # Schema files by name, for the local node overlay (scripts/local-catalog.py).
+          schemas = pkgs.linkFarm "rhysis-schemas"
+            (pkgs.lib.mapAttrsToList (name: path: { name = "${name}.schema.json"; inherit path; }) schemas);
           catalog = catalog nodes;
           # Implement nodes are parameterized per issue, so they get their own catalog.
           implement-catalog = catalog (pkgs.lib.mapAttrs'
@@ -166,6 +169,31 @@
                 --catalog ${packages.implement-catalog} --json "$@"
             '';
           };
+          # Local, supervised use: directory nodes (local-nodes/) merged into the
+          # catalog without a Nix build per edit. Needs the checkout as the cwd.
+          local = pkgs.writeShellApplication {
+            name = "rhysis-local";
+            runtimeInputs = [ pkgs.python3 pkgs.git pkgs.curl pkgs.gawk pkgs.coreutils ];
+            text = ''
+              root=$(pwd)
+              [ -d "$root/local-nodes" ] || { echo "run from the repository root" >&2; exit 1; }
+              export RHYSIS_ROOT=$root
+              state="''${XDG_STATE_HOME:-$HOME/.local/state}/rhysis"
+              mkdir -p "$state/local-catalog"
+              catalog="$state/local-catalog/catalog.json"
+              python3 "$root/scripts/local-catalog.py" ${packages.catalog} "$state/local-catalog" \
+                ${packages.schemas} "$root"/local-nodes/*/ > "$catalog.tmp"
+              mv "$catalog.tmp" "$catalog"
+              cmd=''${1:?usage: rhysis-local run|check|serve|catalog [args]}; shift
+              case "$cmd" in
+                run) exec ${packages.engine}/bin/rhysis run "$@" --catalog "$catalog" ;;
+                check) exec ${packages.engine}/bin/rhysis check "$@" --catalog "$catalog" ;;
+                serve) exec ${packages.server}/bin/rhysis-server --catalog "$catalog" --ui ${packages.ui} "$@" ;;
+                catalog) cat "$catalog" ;;
+                *) echo "unknown command $cmd" >&2; exit 1 ;;
+              esac
+            '';
+          };
           issues = pkgs.writeShellApplication {
             name = "issues";
             runtimeInputs = [ pkgs.tea ];
@@ -202,6 +230,11 @@
           implement = {
             type = "app";
             program = "${implement}/bin/implement-issues";
+          };
+          # nix run path:.#local -- serve|run GRAPH ...|check GRAPH|catalog
+          local = {
+            type = "app";
+            program = "${local}/bin/rhysis-local";
           };
           engine = {
             type = "app";
