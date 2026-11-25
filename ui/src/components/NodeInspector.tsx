@@ -31,12 +31,12 @@ const basename = (path: string): string => path.slice(path.lastIndexOf('/') + 1)
 
 /** A store path with its `/nix/store/<hash>-` prefix dimmed, so the name stands out. */
 function PathText({ path }: { path: string }) {
-  const match = /^(\/nix\/store\/[0-9a-z]{32}-)(.*)$/.exec(path)
+  const match = /^\/nix\/store\/([0-9a-z]{32})-(.*)$/.exec(path)
   if (!match) return <>{path}</>
+  // The hash is shortened for reading; the title and the Copy button carry the full path.
   return (
     <>
-      <span className="path-dim">{match[1]}</span>
-      <wbr />
+      <span className="path-dim">/nix/store/{match[1].slice(0, 8)}…-</span>
       {match[2]}
     </>
   )
@@ -130,7 +130,12 @@ function Overview({
   const signed = info?.pathInfo ? info.pathInfo.signatures.map(signerOf) : []
   return (
     <>
-      {iface.description ? <p className="description">{iface.description}</p> : null}
+      {iface.description ? (
+        <>
+          <p className="description">{iface.description}</p>
+          <p className="muted small">As declared by the node; the viewer does not verify it.</p>
+        </>
+      ) : null}
 
       <section className="ni-section">
         <h4>Command</h4>
@@ -160,7 +165,7 @@ function Overview({
           <p className="muted">
             {loading
               ? 'Loading the package…'
-              : 'The command, source and definition are shown when the bundle is opened from the rhysis server. This bundle carries only the interface.'}
+              : 'Command, source and definition need the rhysis server.'}
           </p>
         )}
       </section>
@@ -292,16 +297,11 @@ function DefinitionTab({ info }: { info: PackageInfo }) {
     <>
       {definition ? (
         <>
-          {definition.kind === "interface-json" ? (
-            <p className="muted small">
-              A local node has no Nix definition. This is its interface.json.
-            </p>
-          ) : null}
           <CodeBlock
             text={definition.text}
             language={definition.kind === 'nix' ? 'nix' : 'json'}
             fileName={basename(definition.path)}
-            caption={definition.path}
+            caption={definition.kind === "interface-json" ? `${definition.path} · local node, no Nix definition` : definition.path}
           />
           {definition.related.map((file) => (
             <details key={file.path} className="more recipe">

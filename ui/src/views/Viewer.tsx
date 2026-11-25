@@ -59,6 +59,7 @@ export function Viewer({
   const [flash, setFlash] = useState<ReadonlySet<string>>(new Set())
   const [liveError, setLiveError] = useState<string | null>(null)
   const [panelOpen, setPanelOpen] = useState(false)
+  const [panelWide, setPanelWide] = useState(false)
   const layoutInput = useRef<HTMLInputElement>(null)
   const startedRef = useRef(false)
 
@@ -361,6 +362,8 @@ export function Viewer({
               onSelect={setSelection}
               layoutEpoch={layoutEpoch * 2 + (panelOpen ? 1 : 0)}
               panelOpen={panelOpen}
+              wide={panelWide}
+              selectedNodeId={selection?.kind === "node" ? selection.nodeId : null}
             />
           )}
           <div className="canvas-tools">
@@ -373,9 +376,12 @@ export function Viewer({
             run={run}
             selection={selection}
             onSelect={setSelection}
+            wide={panelWide}
+            onWide={setPanelWide}
             onClose={() => {
               setSelection(null)
               setPanelOpen(false)
+              setPanelWide(false)
             }}
             summary={<RunSummary bundle={bundle} run={run} runForm={runForm} />}
           />

@@ -1538,7 +1538,7 @@ try {
   check(
     'a node whose package the server does not know has no Source or Definition tab, and Overview says why',
     JSON.stringify(vmTabs) === JSON.stringify(['Overview', 'Interface', 'Run']) &&
-      vmOverview.includes('command, source and definition are shown when the bundle is opened from the rhysis server') &&
+      vmOverview.includes('Command, source and definition need the rhysis server') &&
       !(await page.$eval('.inspector', (el) => el.classList.contains('wide'))),
     `${JSON.stringify(vmTabs)} ${vmOverview.slice(0, 200)}`,
   )
@@ -1668,7 +1668,7 @@ try {
       good.keys.slice(0, 3).join() === 'value,metadata,history' && !good.rawShown && good.desc === 'the number' && !good.text.includes('"value"'),
       JSON.stringify(good),
     )
-    check('a valid payload says it matches the schema', good.valid === 'matches the schema', good.valid)
+    check('a valid payload says it matches the schema', good.valid === '✓ matches the schema', good.valid)
     await goodRow.evaluate((el) => el.querySelector('.vv-raw-toggle').click())
     const goodRaw = await goodRow.evaluate((el) => el.querySelector('.vv-raw')?.textContent ?? '')
     check('the Raw toggle reveals the JSON of the object', goodRaw.includes('"value": 7') && goodRaw.includes('"tags"'), goodRaw)
@@ -1701,8 +1701,8 @@ try {
       valid: el.querySelector('.vv-valid')?.textContent ?? '',
     }))
     check(
-      'a text output is a preformatted block without surrounding quotes, and a plain-type match adds no validation line',
-      artInfo.pre === art && artInfo.valid === '',
+      'a text output is a preformatted block without surrounding quotes, with the same verdict line as every value',
+      artInfo.pre === art && artInfo.valid === '✓ matches the schema',
       JSON.stringify(artInfo),
     )
 

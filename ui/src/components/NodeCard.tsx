@@ -134,8 +134,8 @@ function NodeCard({ data, selected }: NodeProps<RhysisNode>) {
                 {data.packageName}
               </span>
             )}
-            {data.join ? <span className="topo-chip join">join</span> : null}
-            {data.branch ? <span className="topo-chip branch">branch</span> : null}
+            {data.join ? <span className="topo-chip join" title="join: waits until all required inputs have arrived">join</span> : null}
+            {data.branch ? <span className="topo-chip branch" title="branch: sends on one of several outputs">branch</span> : null}
           </div>
         </div>
         {status === "pending" ? null : (

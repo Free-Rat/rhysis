@@ -250,13 +250,7 @@ function Parsed({ node, depth, path, sn }: { node: ValueNode; depth: number; pat
 
 function Validation({ schema, value }: { schema: unknown; value: JsonValue }) {
   const result = useMemo(() => validateAgainst(schema, value), [schema, value])
-  if (result.ok) {
-    // A plain type (text, integer) matching is not news; only a real contract is worth a line.
-    const plain =
-      typeof schema === "object" && schema !== null &&
-      Object.keys(schema).every((key) => ["$schema", "$id", "type", "title", "description"].includes(key))
-    return plain ? null : <p className="vv-valid vv-ok">matches the schema</p>
-  }
+  if (result.ok) return <p className="vv-valid vv-ok">✓ matches the schema</p>
   const n = result.problems.length
   const count = n >= 20 ? '20 or more problems' : `${n} ${n === 1 ? 'problem' : 'problems'}`
   return (

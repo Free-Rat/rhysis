@@ -209,3 +209,16 @@
 .tab-body .json-block {
   max-height: 220px;
 }
+
+.node-inspector .facts {
+  grid-template-columns: 104px 1fr;
+  align-items: baseline;
+}
+
+.node-inspector .privileged-note {
+  display: none;
+}
+
+.facts dd.warn {
+  border-left-width: 1px;
+}

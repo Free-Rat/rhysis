@@ -111,7 +111,7 @@
   width: 12px;
   flex: none;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .vv-nest[open] > summary::before {
   content: '▾';
@@ -267,4 +267,20 @@
 .vv-raw.vv-prose {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* One quiet verdict per value; a labelled disclosure for the contract. */
+.vv-schema > summary {
+  font-family: var(--sans);
+  font-size: 12px;
+  padding: 2px 0;
+}
+.vv-schema > summary::before {
+  content: '▸ ';
+}
+.vv-schema[open] > summary::before {
+  content: '▾ ';
+}
+.vv-valid {
+  font-size: 11px;
 }

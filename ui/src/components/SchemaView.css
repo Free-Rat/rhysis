@@ -74,7 +74,7 @@ summary.schema-head::-webkit-details-marker {
 summary.schema-head::before {
   content: '\25B8';
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: 11px;
   width: 8px;
   margin-right: -2px;
 }
@@ -109,6 +109,6 @@ details[open] > summary.schema-head::before {
 }
 .schema-value {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-muted);
 }

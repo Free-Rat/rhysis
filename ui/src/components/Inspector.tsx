@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { Fragment } from 'react'
 import { NodeInspector } from './NodeInspector'
 import { type Selection } from '../flow'
 import type { RunState, Transfer } from '../reducer'
@@ -25,6 +25,8 @@ type Props = {
   onSelect: (selection: Selection) => void
   onClose: () => void
   summary: React.ReactNode
+  wide: boolean
+  onWide: (wide: boolean) => void
 }
 
 function PortDetail({
@@ -249,8 +251,7 @@ function EdgeDetail({
   )
 }
 
-export function Inspector({ bundle, run, selection, onSelect, onClose, summary }: Props) {
-  const [wide, setWide] = useState(false)
+export function Inspector({ bundle, run, selection, onSelect, onClose, summary, wide, onWide }: Props) {
   let body: React.ReactNode
   switch (selection?.kind) {
     case 'node':
@@ -259,7 +260,7 @@ export function Inspector({ bundle, run, selection, onSelect, onClose, summary }
           bundle={bundle}
           run={run}
           nodeId={selection.nodeId}
-          onWide={setWide}
+          onWide={onWide}
           vm={
             bundle.nodes[selection.nodeId]?.vm ? (
               <VmSection vm={bundle.nodes[selection.nodeId].vm!} title="VM spec" />
@@ -335,9 +336,9 @@ export function Inspector({ bundle, run, selection, onSelect, onClose, summary }
               aria-label={wide ? "Narrow the panel" : "Widen the panel"}
               aria-pressed={wide}
               title={wide ? "Narrow" : "Widen"}
-              onClick={() => setWide((value) => !value)}
+              onClick={() => onWide(!wide)}
             >
-              {wide ? "Narrow" : "Wide"}
+              {wide ? "Narrow" : "Widen"}
             </button>
           ) : null}
         <button type="button" className="icon-button" aria-label="Close details" title="Close" onClick={onClose}>
