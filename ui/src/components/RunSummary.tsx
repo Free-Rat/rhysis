@@ -1,8 +1,20 @@
 import type { RunState } from '../reducer'
 import { type Bundle, type JsonValue } from '../types'
 import { JsonBlock } from './JsonBlock'
+import { schemaForEndpoint } from '../portSchema'
+import { ValueView } from './ValueView'
 
-function Values({ values, title }: { values: Record<string, JsonValue>; title: string }) {
+function Values({
+  values,
+  title,
+  bundle,
+  side,
+}: {
+  values: Record<string, JsonValue>
+  title: string
+  bundle: Bundle
+  side: 'input' | 'output'
+}) {
   const entries = Object.entries(values)
   if (entries.length === 0) return null
   return (
@@ -11,7 +23,7 @@ function Values({ values, title }: { values: Record<string, JsonValue>; title: s
       {entries.map(([key, value]) => (
         <div key={key} className="io-row">
           <code>{key}</code>
-          <JsonBlock value={value} />
+          <ValueView value={value} label={key} schema={schemaForEndpoint(bundle, key, side)} />
         </div>
       ))}
     </section>
@@ -33,14 +45,14 @@ export function RunSummary({
   return (
     <>
       {runForm ? <section className="panel-section">{runForm}</section> : null}
-      <Values title="Outputs" values={outputs} />
+      <Values title="Outputs" values={outputs} bundle={bundle} side="output" />
       {run.error ? (
         <section className="panel-section">
           <h3>Error</h3>
           <JsonBlock value={run.error} className="error-block" />
         </section>
       ) : null}
-      <Values title="Inputs" values={run.inputs} />
+      <Values title="Inputs" values={run.inputs} bundle={bundle} side="input" />
       <details className="more panel-section">
         <summary>Graph</summary>
         <p className="muted mono wrap">{bundle.hash}</p>

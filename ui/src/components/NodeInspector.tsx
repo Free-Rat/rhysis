@@ -12,6 +12,8 @@ import { vmSize } from '../vm'
 import { usePackageState } from '../usePackageInfo'
 import { CodeBlock } from './CodeBlock'
 import { JsonBlock, formatTimestamp } from './JsonBlock'
+import { schemaForEndpoint } from '../portSchema'
+import { ValueView } from './ValueView'
 import { SchemaView } from './SchemaView'
 import './NodeInspector.css'
 
@@ -407,12 +409,12 @@ function RunTab({ bundle, run, nodeId }: { bundle: Bundle; run: RunState; nodeId
   const node = bundle.nodes[nodeId]
   const state = run.nodes[nodeId]
   if (!node) return null
-  const rows: { key: string; label: string; value: JsonValue }[] = []
+  const rows: { key: string; label: string; value: JsonValue; schema?: unknown }[] = []
   const silent: string[] = []
   for (const name of Object.keys(node.interface.inputs)) {
     // An input nothing is wired to is a run input: its value is in the run record.
     const value = lastPayload(run.transfers[`${nodeId}.${name}`]) ?? run.inputs[`${nodeId}.${name}`]
-    if (value !== undefined) rows.push({ key: `in-${name}`, label: `in · ${name}`, value })
+    if (value !== undefined) rows.push({ key: `in-${name}`, label: `in · ${name}`, value, schema: schemaForEndpoint(bundle, `${nodeId}.${name}`, 'input') })
   }
   for (const name of Object.keys(node.interface.outputs)) {
     let sent = false
@@ -420,7 +422,7 @@ function RunTab({ bundle, run, nodeId }: { bundle: Bundle; run: RunState; nodeId
       if (endpointId(edge.from) !== `${nodeId}.${name}`) continue
       const value = lastPayload(run.transfers[edgeId(edge)])
       if (value !== undefined) {
-        rows.push({ key: `out-${name}`, label: `out · ${name}`, value })
+        rows.push({ key: `out-${name}`, label: `out · ${name}`, value, schema: schemaForEndpoint(bundle, `${nodeId}.${name}`, 'output') })
         sent = true
         break
       }
@@ -428,7 +430,7 @@ function RunTab({ bundle, run, nodeId }: { bundle: Bundle; run: RunState; nodeId
     if (!sent) {
       // A port nothing is wired to is a graph output: its value is in the run outputs.
       const terminal = run.outputs.find((output) => output.port === `${nodeId}.${name}`)
-      if (terminal) rows.push({ key: `out-${name}`, label: `out · ${name}`, value: terminal.data })
+      if (terminal) rows.push({ key: `out-${name}`, label: `out · ${name}`, value: terminal.data, schema: schemaForEndpoint(bundle, `${nodeId}.${name}`, 'output') })
       else silent.push(name)
     }
   }
@@ -482,7 +484,7 @@ function RunTab({ bundle, run, nodeId }: { bundle: Bundle; run: RunState; nodeId
         {rows.map((row) => (
           <div key={row.key} className="io-row">
             <code>{row.label}</code>
-            <JsonBlock value={row.value} />
+            <ValueView value={row.value} label={row.label} schema={row.schema} />
           </div>
         ))}
         {silent.length > 0 && state.status !== 'skipped' ? (

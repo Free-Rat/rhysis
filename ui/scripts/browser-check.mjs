@@ -593,7 +593,7 @@ try {
     'run page names the finished run "Succeeded"',
     (await page.$eval('.top-title .status-chip', (el) => el.textContent?.trim())) === 'Succeeded',
   )
-  const outputBlocks = await page.$$eval('.inspector .io-row .json-block', (els) =>
+  const outputBlocks = await page.$$eval('.inspector .io-row .vv-raw', (els) =>
     els.map((el) => el.textContent ?? ''),
   )
   check(
@@ -1567,6 +1567,176 @@ try {
     JSON.stringify(narrow),
   )
   await page.setViewport({ width: 1680, height: 1000 })
+
+  // ---------------------------------------------------------------- value viewer
+  {
+    const schemaPath = (name) => `schemas/${name}.schema.json`
+    const numberRecord = {
+      type: 'object',
+      required: ['value', 'metadata', 'history'],
+      additionalProperties: false,
+      properties: {
+        value: { type: 'integer', minimum: -1000000, maximum: 1000000, description: 'the number' },
+        metadata: { $ref: '#/$defs/metadata' },
+        history: { type: 'array', minItems: 1, items: { type: 'object' } },
+      },
+      $defs: {
+        metadata: {
+          type: 'object',
+          required: ['label', 'tags'],
+          properties: { label: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } },
+        },
+      },
+    }
+    const port = (name) => ({ schema: schemaPath(name) })
+    const art = ' _   _ \n| | | |\n|_| |_|\n'
+    const valuesBundle = {
+      version: 1,
+      hash: 'values',
+      graph: { version: 1, nodes: { gen: { package: 'gen' } }, edges: [] },
+      nodes: {
+        gen: {
+          package: 'gen',
+          hash: 'v1',
+          interface: {
+            protocol: 1,
+            execution: 'one-shot',
+            label: 'Gen',
+            inputs: {},
+            outputs: {
+              good: port('record'),
+              bad: port('record'),
+              art: port('text'),
+              inner: port('any'),
+              broken: port('object'),
+            },
+          },
+        },
+      },
+      schemas: {
+        [schemaPath('record')]: numberRecord,
+        [schemaPath('text')]: { type: 'string' },
+        [schemaPath('any')]: {},
+        [schemaPath('object')]: { type: 'object' },
+      },
+      events: [
+        { type: 'run.started', run: 'v', timestamp: 1, protocol: 1, graph: 'values', inputs: {} },
+        { type: 'node.started', run: 'v', timestamp: 2, node: 'gen' },
+        { type: 'node.finished', run: 'v', timestamp: 3, node: 'gen', status: 'ok', exit_code: 0 },
+        {
+          type: 'run.finished',
+          run: 'v',
+          timestamp: 4,
+          status: 'ok',
+          outputs: [
+            { port: 'gen.good', data: { value: 7, metadata: { label: 'seven', tags: ['a', 'b'] }, history: [{ op: 'seed' }] } },
+            { port: 'gen.bad', data: { value: 2000000, metadata: { label: 'x' }, extra: true } },
+            { port: 'gen.art', data: art },
+            { port: 'gen.inner', data: '{"a": 1, "b": [1, 2]}' },
+            { port: 'gen.broken', data: '{"a": 1,' },
+          ],
+        },
+      ],
+    }
+    const valuesFile = join(shotsDir, 'values.bundle.json')
+    writeFileSync(valuesFile, JSON.stringify(valuesBundle))
+    await page.goto(`${base}/`, { waitUntil: 'networkidle0' })
+    const [valuesInput] = await page.$$('.drop-zone input[type=file]')
+    await valuesInput.uploadFile(valuesFile)
+    await page.waitForSelector('.node-card[data-node-id="gen"]')
+    await page.waitForFunction(
+      () => {
+        const el = document.getElementById('rhysis-state')
+        return el && Number(el.getAttribute('data-total')) > 0 && el.getAttribute('data-cursor') === el.getAttribute('data-total')
+      },
+      { timeout: 15000 },
+    )
+    await openPanel(page)
+    await page.waitForSelector('.inspector .io-row .value-view')
+    const rowOf = (key) =>
+      page.evaluateHandle((k) => [...document.querySelectorAll('.inspector .io-row')].find((r) => r.querySelector('code')?.textContent === k), key)
+    const goodRow = await rowOf('gen.good')
+    const good = await goodRow.evaluate((el) => ({
+      valid: el.querySelector('.vv-valid')?.textContent ?? '',
+      keys: [...el.querySelectorAll('.vv-body > .vv-rows > *')].map((r) => r.querySelector('.vv-key')?.textContent),
+      rawShown: Boolean(el.querySelector('.vv-raw')),
+      desc: el.querySelector('.vv-desc')?.textContent ?? '',
+      text: el.innerText,
+    }))
+    check(
+      'an object payload is shown parsed as key rows, ordered by the schema, with the field description',
+      good.keys.slice(0, 3).join() === 'value,metadata,history' && !good.rawShown && good.desc === 'the number' && !good.text.includes('"value"'),
+      JSON.stringify(good),
+    )
+    check('a valid payload says it matches the schema', good.valid === 'matches the schema', good.valid)
+    await goodRow.evaluate((el) => el.querySelector('.vv-raw-toggle').click())
+    const goodRaw = await goodRow.evaluate((el) => el.querySelector('.vv-raw')?.textContent ?? '')
+    check('the Raw toggle reveals the JSON of the object', goodRaw.includes('"value": 7') && goodRaw.includes('"tags"'), goodRaw)
+    await goodRow.evaluate((el) => el.querySelector('.vv-raw-toggle').click())
+    await goodRow.evaluate((el) => el.querySelector('.vv-schema > summary').click())
+    const outline = await goodRow.evaluate((el) => el.querySelector('.vv-schema')?.innerText ?? '')
+    check('the Schema disclosure opens the schema outline next to the value', outline.includes('history') && outline.includes('metadata'), outline)
+
+    const badRow = await rowOf('gen.bad')
+    await badRow.evaluate((el) => el.querySelector('.vv-bad > summary')?.click())
+    const bad = await badRow.evaluate((el) => ({
+      line: el.querySelector('.vv-valid')?.innerText ?? '',
+      flags: [...el.querySelectorAll('.vv-flag')].map((f) => f.textContent),
+      dots: el.querySelectorAll('.vv-dot').length,
+    }))
+    check(
+      'an invalid value says it does not match, lists the problems and marks the fields',
+      bad.line.includes('does not match the schema') &&
+        bad.line.includes('value.value must be at most 1,000,000') &&
+        bad.line.includes('value.history is required') &&
+        bad.flags.includes('missing') &&
+        bad.flags.includes('not in schema') &&
+        bad.dots >= 1,
+      JSON.stringify(bad),
+    )
+
+    const artRow = await rowOf('gen.art')
+    const artInfo = await artRow.evaluate((el) => ({
+      pre: el.querySelector('pre.vv-raw')?.textContent ?? null,
+      valid: el.querySelector('.vv-valid')?.textContent ?? '',
+    }))
+    check(
+      'a text output is a preformatted block without surrounding quotes, and a plain-type match adds no validation line',
+      artInfo.pre === art && artInfo.valid === '',
+      JSON.stringify(artInfo),
+    )
+
+    const innerRow = await rowOf('gen.inner')
+    const inner = await innerRow.evaluate((el) => ({
+      caption: el.querySelector('.vv-caption')?.textContent ?? '',
+      keys: [...el.querySelectorAll('.vv-body .vv-key')].map((k) => k.textContent),
+    }))
+    check(
+      'a string containing valid JSON is parsed and labelled',
+      inner.caption === 'JSON inside a string' && inner.keys.join() === 'a,b',
+      JSON.stringify(inner),
+    )
+
+    const brokenRow = await rowOf('gen.broken')
+    await brokenRow.evaluate((el) => el.querySelector('.vv-bad > summary')?.click())
+    const broken = await brokenRow.evaluate((el) => ({
+      pre: el.querySelector('pre.vv-raw')?.textContent ?? null,
+      caption: el.querySelector('.vv-caption')?.textContent ?? '',
+      line: el.querySelector('.vv-valid')?.innerText ?? '',
+    }))
+    check(
+      'a string with broken JSON falls back to raw, says "not valid JSON" and why the schema fails',
+      broken.pre === '{"a": 1,' && broken.caption === 'not valid JSON' && broken.line.includes('expected object, got text'),
+      JSON.stringify(broken),
+    )
+    await shot(page, '30-value-viewer.png')
+    await page.setViewport({ width: 400, height: 900 })
+    const narrowValues = await page.evaluate(() => ({
+      scroll: document.documentElement.scrollWidth > window.innerWidth,
+    }))
+    check('the value viewer causes no page scroll at 400 px', !narrowValues.scroll, JSON.stringify(narrowValues))
+    await page.setViewport({ width: 1680, height: 1000 })
+  }
 
   check('no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '))
 } finally {

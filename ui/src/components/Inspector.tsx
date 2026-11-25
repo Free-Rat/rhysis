@@ -16,6 +16,7 @@ import {
 import { GRAPH_VM_HEADING_ID, isPrivileged, previewJson, privilegeReasons, vmFacts, vmSummaryLine } from '../vm'
 import { InvalidVmBadge, PrivilegedBadge } from './VmBadges'
 import { JsonBlock, formatTimestamp } from './JsonBlock'
+import { ValueView } from './ValueView'
 
 type Props = {
   bundle: Bundle
@@ -75,12 +76,12 @@ function PortDetail({
         {side === 'input' ? 'received' : 'sent'} payloads{' '}
         <span className="muted">({transfers.length})</span>
       </h4>
-      <TransferList transfers={transfers} />
+      <TransferList transfers={transfers} schema={schema} />
     </section>
   )
 }
 
-function TransferList({ transfers }: { transfers: Transfer[] }) {
+function TransferList({ transfers, schema }: { transfers: Transfer[]; schema?: unknown }) {
   if (transfers.length === 0) {
     return <p className="muted empty-note">No payload crossed this port yet.</p>
   }
@@ -94,7 +95,7 @@ function TransferList({ transfers }: { transfers: Transfer[] }) {
               {transfer.from} → {transfer.to}
             </span>
           </div>
-          <JsonBlock value={transfer.data} />
+          <ValueView value={transfer.data} label={`${transfer.from} → ${transfer.to}`} schema={schema} />
         </li>
       ))}
     </ul>
@@ -241,7 +242,7 @@ function EdgeDetail({
         <dd>{transfers.length}×</dd>
       </dl>
       <h4>payloads</h4>
-      <TransferList transfers={transfers} />
+      <TransferList transfers={transfers} schema={schema} />
       <h4>schema</h4>
       <JsonBlock value={schema ?? { missing: spec?.schema }} className="schema-block" />
     </section>
