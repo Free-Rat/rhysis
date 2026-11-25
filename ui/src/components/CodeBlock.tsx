@@ -8,12 +8,15 @@ export function CodeBlock({
   fileName,
   caption,
   maxHeight = 'min(60vh, 520px)',
+  defaultWrap,
 }: {
   text: string
   language?: Language
   fileName?: string
   caption?: string
   maxHeight?: number | string
+  /** Start with long lines wrapped (data files, where a cut line hides content). */
+  defaultWrap?: boolean
 }) {
   const lang = language ?? detectLanguage(fileName ?? '', text.split('\n', 1)[0])
   const lines = useMemo(() => {
@@ -21,7 +24,7 @@ export function CodeBlock({
     if (all.length > 1 && all[all.length - 1].length === 0) all.pop()
     return all
   }, [text, lang])
-  const [wrap, setWrap] = useState(false)
+  const [wrap, setWrap] = useState(defaultWrap ?? false)
   const [copied, setCopied] = useState(false)
   const timer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(timer.current), [])

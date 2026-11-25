@@ -133,7 +133,7 @@ function Overview({
       {iface.description ? (
         <>
           <p className="description">{iface.description}</p>
-          <p className="muted small">As declared by the node; the viewer does not verify it.</p>
+          <p className="muted small">Declared by the node, not verified.</p>
         </>
       ) : null}
 
@@ -154,9 +154,15 @@ function Overview({
               {info.interpreter ? (
                 <>
                   <dt>interpreter</dt>
-                  <dd>
-                    <StorePath path={info.interpreter} />
-                  </dd>
+                  {info.interpreter.startsWith("/nix/store/") ? (
+                    <dd>
+                      <StorePath path={info.interpreter} />
+                    </dd>
+                  ) : (
+                    <dd className="warn">
+                      <code>{info.interpreter}</code>: not pinned, resolved from PATH when it runs
+                    </dd>
+                  )}
                 </>
               ) : null}
             </dl>
@@ -300,7 +306,8 @@ function DefinitionTab({ info }: { info: PackageInfo }) {
           <CodeBlock
             text={definition.text}
             language={definition.kind === 'nix' ? 'nix' : 'json'}
-            fileName={basename(definition.path)}
+            fileName={`${basename(definition.path)} · ${definition.text.replace(/\n$/, "").split("\n").length} lines`}
+            defaultWrap={definition.kind === "interface-json"}
             caption={definition.kind === "interface-json" ? `${definition.path} · local node, no Nix definition` : definition.path}
           />
           {definition.related.map((file) => (

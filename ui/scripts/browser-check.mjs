@@ -1407,9 +1407,9 @@ try {
   await page.waitForSelector('.inspector .port-card .json-block')
   const rawText = await page.$eval('.inspector .port-card .json-block', (el) => el.textContent ?? '')
   check(
-    'the Raw JSON button shows the schema JSON, and the button turns into Hide JSON',
+    'the Raw JSON button shows the schema JSON, and the button turns into Hide raw',
     rawText.includes('"type"') &&
-      (await page.$eval('.inspector .port-card .schema-raw-toggle', (el) => el.textContent)) === 'Hide JSON',
+      (await page.$eval('.inspector .port-card .schema-raw-toggle', (el) => el.textContent)) === 'Hide raw',
     rawText.slice(0, 200),
   )
   await page.click('.inspector .port-card .schema-raw-toggle')
@@ -1483,7 +1483,7 @@ try {
   check(
     'Definition shows the node Nix file (name = "condition") in a code block',
     definitionText.includes('name = "condition"') &&
-      (await page.$eval('.inspector .code-block .code-title', (el) => el.textContent)) === 'default.nix',
+      (await page.$eval('.inspector .code-block .code-title', (el) => el.textContent)) .startsWith('default.nix · '),
   )
   const builder = await page.$eval('.inspector details.recipe', (el) => ({
     open: el.open,

@@ -2006,3 +2006,49 @@ summary::-webkit-details-marker {
     max-height: 50vh;
   }
 }
+
+@media (max-width: 900px) {
+  /* The bottom sheet takes the controls' corner; zoom by pinch or wheel meanwhile. */
+  .viewer-body.panel-open .react-flow__controls,
+  .viewer-body.panel-open .canvas-tools {
+    display: none;
+  }
+}
+
+/* ============================================================ loop 2 fixes */
+
+/* One size for metadata in mono: the verdict, keys, captions, code headers. */
+.vv-valid,
+.vv-key,
+.vv-count,
+.vv-caption,
+.schema-caption,
+.code-header,
+.code-title {
+  font-size: 12px;
+}
+
+/* Values stay compact in the wide panel, so Raw/Copy sit next to them. */
+.value-view {
+  max-width: 720px;
+}
+
+.panel-widen {
+  font-size: 12.5px;
+}
+
+.inspector p,
+.inspector dd {
+  text-wrap: pretty;
+}
+
+.inspector .panel-body {
+  padding-bottom: 20px;
+  mask-image: linear-gradient(#000 calc(100% - 18px), transparent);
+}
+
+@media (max-width: 900px) {
+  .panel-widen {
+    display: none;
+  }
+}

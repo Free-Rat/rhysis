@@ -155,7 +155,7 @@ export function SchemaView({ schema }: { schema: unknown; name?: string }) {
           aria-expanded={raw}
           onClick={() => setRaw((v) => !v)}
         >
-          {raw ? 'Hide JSON' : 'Raw JSON'}
+          {raw ? 'Hide raw' : 'Raw'}
         </button>
       </div>
       {flat ? (

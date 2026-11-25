@@ -332,7 +332,7 @@ export function Inspector({ bundle, run, selection, onSelect, onClose, summary, 
           {selection?.kind === "node" ? (
             <button
               type="button"
-              className="icon-button"
+              className="icon-button text panel-widen"
               aria-label={wide ? "Narrow the panel" : "Widen the panel"}
               aria-pressed={wide}
               title={wide ? "Narrow" : "Widen"}
