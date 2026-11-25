@@ -37,7 +37,7 @@ function FocusSelected({ nodeId, wide }: { nodeId: string | null; wide: boolean 
     if (!wide || !nodeId || isNarrow()) return
     void fitView({
       nodes: [{ id: nodeId }],
-      padding: { right: px(WIDE_ROOM), left: px(60), top: px(90), bottom: px(120) },
+      padding: { right: px(WIDE_ROOM + 44), left: px(60), top: px(90), bottom: px(120) },
       maxZoom: 1,
       duration: 250,
     })
