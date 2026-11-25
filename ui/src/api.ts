@@ -3,6 +3,7 @@
  * serves the UI and the API together.
  */
 
+import { parsePackageInfo, type PackageInfo } from './packageInfo'
 import { parseBundle, type Bundle, type JsonValue } from './types'
 
 export type RunSummary = {
@@ -107,4 +108,14 @@ export async function startRun(
 
 export function runEventsUrl(runId: string): string {
   return `/runs/${encodeURIComponent(runId)}/events`
+}
+
+/** The package behind a node, for review; null when the server does not have it. */
+export async function getPackageInfo(name: string): Promise<PackageInfo | null> {
+  try {
+    return parsePackageInfo(await request(`/catalog/${encodeURIComponent(name)}`))
+  } catch (error) {
+    if (error instanceof ApiError) return null
+    throw error
+  }
 }

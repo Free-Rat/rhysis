@@ -126,6 +126,208 @@ async fn get_catalog(State(app): State<Arc<App>>) -> ApiResult<Json<Value>> {
     }
     Ok(Json(json!(entries)))
 }
+/// Source files up to this size are returned for review.
+const SOURCE_LIMIT: usize = 256 * 1024;
+
+/// `/nix/store/<hash>-<name>` for any path inside that store entry.
+fn store_root(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/nix/store/")?;
+    let entry = rest.split('/').next().filter(|e| !e.is_empty())?;
+    Some(format!("/nix/store/{entry}"))
+}
+
+/// The direct references of a store entry (what it needs at run time), by
+/// `nix-store --query --references`. Without nix on the PATH the scan falls
+/// back to the store paths that appear in the executable's own text.
+async fn store_references(root: &str, fallback_text: Option<&str>) -> (Vec<String>, Option<String>) {
+    let query = tokio::process::Command::new("nix-store")
+        .args(["--query", "--references", root])
+        .output();
+    match tokio::time::timeout(std::time::Duration::from_secs(5), query).await {
+        Ok(Ok(out)) if out.status.success() => {
+            let mut refs: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|line| *line != root)
+                .map(str::to_string)
+                .collect();
+            refs.sort();
+            (refs, None)
+        }
+        other => {
+            let reason = match other {
+                Ok(Ok(out)) => format!("nix-store exited with {}", out.status),
+                Ok(Err(e)) => format!("nix-store unavailable: {e}"),
+                Err(_) => "nix-store timed out".to_string(),
+            };
+            let mut refs: Vec<String> = Vec::new();
+            for word in fallback_text.unwrap_or("").split(|c: char| {
+                !(c.is_ascii_alphanumeric() || "/-_.+=?".contains(c))
+            }) {
+                if let Some(entry) = store_root(word) {
+                    if entry != root && !refs.contains(&entry) {
+                        refs.push(entry);
+                    }
+                }
+            }
+            refs.sort();
+            (refs, Some(format!("{reason}; listed from the executable's text")))
+        }
+    }
+}
+
+/// The node's definition for review, when it can be found: the Nix file that
+/// builds it (`nodes/<name>/default.nix` under the repository root), or for a
+/// local directory node its `interface.json`. The root is `RHYSIS_ROOT`, else
+/// the working directory.
+async fn definition_source(name: &str) -> Option<Value> {
+    let root = std::env::var_os("RHYSIS_ROOT")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())?;
+    let candidates = [
+        ("nix", format!("nodes/{name}/default.nix")),
+        ("interface-json", format!("local-nodes/{name}/interface.json")),
+    ];
+    for (kind, relative) in candidates {
+        // Package names are catalog keys; refuse anything that could leave the directory.
+        if name.contains('/') || name.contains("..") {
+            return None;
+        }
+        let path = root.join(&relative);
+        if let Ok(text) = tokio::fs::read_to_string(&path).await {
+            if text.len() <= SOURCE_LIMIT {
+                // A Nix node usually imports a shared builder; show it too, it is the recipe.
+                let mut related = Vec::new();
+                if kind == "nix" && text.contains("../package.nix") {
+                    let shared = "nodes/package.nix";
+                    if let Ok(body) = tokio::fs::read_to_string(root.join(shared)).await {
+                        if body.len() <= SOURCE_LIMIT {
+                            related.push(json!({"path":shared,"text":body}));
+                        }
+                    }
+                }
+                return Some(json!({"kind":kind,"path":relative,"text":text,"related":related}));
+            }
+        }
+    }
+    None
+}
+
+/// `nix derivation show` of the package's deriver, trimmed to what a reviewer
+/// reads: the builder, its arguments, the inputs and the environment names.
+async fn derivation_summary(store_root: &str) -> Option<Value> {
+    let run = |args: Vec<String>| async move {
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            tokio::process::Command::new("nix").args(args).output(),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        out.status.success().then(|| out.stdout)
+    };
+    let deriver = tokio::process::Command::new("nix-store")
+        .args(["--query", "--deriver", store_root])
+        .output()
+        .await
+        .ok()?;
+    let drv = String::from_utf8_lossy(&deriver.stdout).trim().to_string();
+    if !deriver.status.success() || !drv.starts_with("/nix/store/") || !drv.ends_with(".drv") {
+        return None;
+    }
+    let raw = run(vec!["derivation".into(), "show".into(), drv.clone()]).await?;
+    let parsed: Value = serde_json::from_slice(&raw).ok()?;
+    // Newer nix nests the derivations under "derivations"; older puts them at the top.
+    let table = parsed.get("derivations").unwrap_or(&parsed);
+    let entry = table.as_object()?.values().next()?;
+    let env_names: Vec<&String> = entry.get("env").and_then(Value::as_object)?.keys().collect();
+    Some(json!({
+        "drv": drv,
+        "system": entry.get("system"),
+        "builder": entry.get("builder"),
+        "args": entry.get("args"),
+        "inputs": entry.get("inputs").or_else(|| entry.get("inputDrvs")),
+        "sources": entry.get("inputSrcs"),
+        "env": env_names,
+    }))
+}
+
+/// Size and signatures of a store path, from `nix path-info --json`: whether
+/// anyone but this machine vouches for it.
+async fn path_info(store_root: &str) -> Option<Value> {
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        tokio::process::Command::new("nix")
+            .args(["path-info", "--json", store_root])
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let parsed: Value = serde_json::from_slice(&out.stdout).ok()?;
+    // Older nix prints a list, newer an object keyed by store path.
+    let entry = match &parsed {
+        Value::Array(list) => list.first()?.clone(),
+        Value::Object(map) => map.values().next()?.clone(),
+        _ => return None,
+    };
+    Some(json!({
+        "nar_size": entry.get("narSize"),
+        "signatures": entry.get("signatures").cloned().unwrap_or(json!([])),
+        "ca": entry.get("ca"),
+        "ultimate": entry.get("ultimate"),
+    }))
+}
+
+/// One catalog package in full, for review: where it runs from, its source
+/// when it is a readable text file, and what it depends on.
+async fn get_package(
+    State(app): State<Arc<App>>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let package = app
+        .catalog
+        .get(&name)
+        .ok_or_else(|| failure(StatusCode::NOT_FOUND, "not-found", "unknown package"))?;
+    let bytes = tokio::fs::read(&package.executable).await;
+    let (source, text) = match &bytes {
+        Err(e) => (json!({"kind":"missing","message":e.to_string()}), None),
+        Ok(bytes) if bytes.len() > SOURCE_LIMIT => (json!({"kind":"too-large","bytes":bytes.len()}), None),
+        Ok(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) => (
+                json!({"kind":"text","bytes":bytes.len(),"lines":text.lines().count(),"text":text}),
+                Some(text.to_string()),
+            ),
+            Err(_) => (json!({"kind":"binary","bytes":bytes.len()}), None),
+        },
+    };
+    let interpreter = text
+        .as_deref()
+        .and_then(|t| t.lines().next())
+        .and_then(|line| line.strip_prefix("#!"))
+        .map(|line| line.trim().to_string());
+    let root = store_root(&package.executable);
+    let (references, references_note) = match &root {
+        Some(root) => store_references(root, text.as_deref()).await,
+        None => (Vec::new(), None),
+    };
+    Ok(Json(json!({
+        "name": name,
+        "hash": package.hash,
+        "executable": package.executable,
+        "interface_file": package.interface,
+        "store_path": root,
+        "interpreter": interpreter,
+        "source": source,
+        "references": references,
+        "references_note": references_note,
+        "definition": definition_source(&name).await,
+        "derivation": match &root { Some(root) => derivation_summary(root).await, None => None },
+        "path_info": match &root { Some(root) => path_info(root).await, None => None },
+    })))
+}
 async fn push_graph(
     State(app): State<Arc<App>>,
     Json(body): Json<Value>,
@@ -431,6 +633,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let index = PathBuf::from(&ui).join("index.html");
     let router = Router::new()
         .route("/catalog", get(get_catalog))
+        .route("/catalog/{name}", get(get_package))
         .route("/graphs", post(push_graph))
         .route("/graphs/{id}", get(graph_bundle))
         .route("/graphs/{id}/runs", post(start_run))

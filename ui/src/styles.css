@@ -1969,3 +1969,9 @@ summary::-webkit-details-marker {
   scrollbar-width: thin;
   scrollbar-color: #2a2a2e transparent;
 }
+
+.panel-actions {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+}

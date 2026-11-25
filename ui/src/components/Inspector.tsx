@@ -1,4 +1,5 @@
-import { Fragment } from 'react'
+import { Fragment, useState } from 'react'
+import { NodeInspector } from './NodeInspector'
 import { type Selection } from '../flow'
 import type { RunState, Transfer } from '../reducer'
 import {
@@ -195,78 +196,6 @@ function VmFacts({ spec }: { spec: VmSpec }) {
   )
 }
 
-function NodeDetail({
-  bundle,
-  run,
-  nodeId,
-}: {
-  bundle: Bundle
-  run: RunState
-  nodeId: string
-}) {
-  const node = bundle.nodes[nodeId]
-  const state = run.nodes[nodeId]
-  if (!node) {
-    return (
-      <section className="inspector-section">
-        <h3>
-          <code>{nodeId}</code>
-        </h3>
-        <p className="muted">Unknown node: no bundle entry.</p>
-      </section>
-    )
-  }
-  const iface = node.interface
-  return (
-    <section className="inspector-section">
-      {iface.description ? <p className="description">{iface.description}</p> : null}
-      {state && state.status !== "pending" && state.status !== "ok" ? (
-        <p>
-          <span className={`status-chip status-${state.status}`}>{state.status}</span>
-        </p>
-      ) : null}
-      {node.vm ? <VmSection vm={node.vm} title="VM spec" /> : null}
-      {state && state.logs.length > 0 ? (
-        <>
-          <h4>node log</h4>
-          <div className="log-lines">
-            {state.logs.map((line, index) => (
-              <div key={index} className="log-line">
-                {line}
-              </div>
-            ))}
-          </div>
-        </>
-      ) : null}
-      {state?.error ? (
-        <>
-          <h4>error</h4>
-          <JsonBlock value={state.error} className="error-block" />
-        </>
-      ) : null}
-      {state?.reason ? (
-        <p className="muted">
-          skipped: {state.reason}
-        </p>
-      ) : null}
-      <NodeValues bundle={bundle} run={run} nodeId={nodeId} />
-      <details className="more">
-        <summary>Details</summary>
-        <dl className="facts">
-          <dt>node</dt>
-          <dd><code>{nodeId}</code></dd>
-          <dt>package</dt>
-          <dd><code>{node.package}</code></dd>
-          <dt>hash</dt>
-          <dd><code className="wrap">{node.hash}</code></dd>
-          <dt>protocol</dt>
-          <dd>{iface.protocol}, {iface.execution}{iface.category ? `, ` : ""}</dd>
-        </dl>
-      </details>
-    </section>
-  )
-}
-
 function EdgeDetail({
   bundle,
   run,
@@ -320,10 +249,23 @@ function EdgeDetail({
 }
 
 export function Inspector({ bundle, run, selection, onSelect, onClose, summary }: Props) {
+  const [wide, setWide] = useState(false)
   let body: React.ReactNode
   switch (selection?.kind) {
     case 'node':
-      body = <NodeDetail bundle={bundle} run={run} nodeId={selection.nodeId} />
+      body = (
+        <NodeInspector
+          bundle={bundle}
+          run={run}
+          nodeId={selection.nodeId}
+          onWide={setWide}
+          vm={
+            bundle.nodes[selection.nodeId]?.vm ? (
+              <VmSection vm={bundle.nodes[selection.nodeId].vm!} title="VM spec" />
+            ) : null
+          }
+        />
+      )
       break
     case 'edge':
       body = <EdgeDetail bundle={bundle} run={run} edgeKey={selection.edgeId} />
@@ -381,12 +323,26 @@ export function Inspector({ bundle, run, selection, onSelect, onClose, summary }
   // `nokey`: React Flow leaves keys alone in here (its Space-to-pan would
   // otherwise stop Space from scrolling the inspector).
   return (
-    <aside className="inspector nokey" aria-label="Details">
+    <aside className={`inspector nokey${wide ? " wide" : ""}`} aria-label="Details">
       <header className="panel-head">
         <strong>{heading}</strong>
+        <span className="panel-actions">
+          {selection?.kind === "node" ? (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={wide ? "Narrow the panel" : "Widen the panel"}
+              aria-pressed={wide}
+              title={wide ? "Narrow" : "Widen"}
+              onClick={() => setWide((value) => !value)}
+            >
+              {wide ? "Narrow" : "Wide"}
+            </button>
+          ) : null}
         <button type="button" className="icon-button" aria-label="Close details" title="Close" onClick={onClose}>
           ×
         </button>
+        </span>
       </header>
       {/* Focusable, so the keyboard can scroll it. */}
       <div className="panel-body" tabIndex={0} role="region" aria-label="Details content">
@@ -405,37 +361,3 @@ function sentTransfers(bundle: Bundle, run: RunState, nodeId: string, portName: 
   return transfers
 }
 
-/** The latest payload that crossed each of the node's ports, so the node shows what it got and sent. */
-function NodeValues({ bundle, run, nodeId }: { bundle: Bundle; run: RunState; nodeId: string }) {
-  const node = bundle.nodes[nodeId]
-  if (!node) return null
-  const rows: { key: string; label: string; value: JsonValue }[] = []
-  for (const name of Object.keys(node.interface.inputs)) {
-    const list = run.transfers[`${nodeId}.${name}`] ?? []
-    const last = list[list.length - 1]
-    if (last) rows.push({ key: `in-${name}`, label: `in · ${name}`, value: last.data })
-  }
-  for (const name of Object.keys(node.interface.outputs)) {
-    for (const edge of bundle.graph.edges) {
-      if (endpointId(edge.from) !== `${nodeId}.${name}`) continue
-      const list = run.transfers[edgeId(edge)] ?? []
-      const last = list[list.length - 1]
-      if (last) {
-        rows.push({ key: `out-${name}`, label: `out · ${name}`, value: last.data })
-        break
-      }
-    }
-  }
-  if (rows.length === 0) return null
-  return (
-    <>
-      <h4>values</h4>
-      {rows.map((row) => (
-        <div key={row.key} className="io-row">
-          <code>{row.label}</code>
-          <JsonBlock value={row.value} />
-        </div>
-      ))}
-    </>
-  )
-}

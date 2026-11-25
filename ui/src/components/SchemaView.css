@@ -1,0 +1,114 @@
+.schema-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--text);
+  min-width: 0;
+}
+.schema-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.schema-caption__text {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.schema-raw-toggle {
+  font: inherit;
+  font-size: 11px;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 1px 8px;
+  cursor: pointer;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.schema-raw-toggle:hover {
+  border-color: var(--text-muted);
+}
+.schema-raw-toggle:focus-visible,
+summary.schema-head:focus-visible {
+  outline: 1px solid var(--text-muted);
+  outline-offset: 1px;
+}
+.schema-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.schema-nest {
+  margin: 6px 0 2px 3px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+.schema-row {
+  min-width: 0;
+}
+.schema-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  min-width: 0;
+}
+summary.schema-head {
+  cursor: pointer;
+  list-style: none;
+}
+summary.schema-head::-webkit-details-marker {
+  display: none;
+}
+summary.schema-head::before {
+  content: '\25B8';
+  color: var(--text-muted);
+  font-size: 10px;
+  width: 8px;
+  margin-right: -2px;
+}
+details[open] > summary.schema-head::before {
+  content: '\25BE';
+}
+.schema-name {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.schema-type {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.schema-optional {
+  font-size: 11px;
+  font-style: italic;
+  color: var(--text-muted);
+}
+.schema-line {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.schema-enum {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+.schema-value {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}

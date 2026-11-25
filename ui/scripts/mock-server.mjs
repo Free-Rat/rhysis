@@ -13,6 +13,7 @@
  */
 import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,6 +21,7 @@ import { dirname } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const examplesDir = join(here, '..', 'public', 'examples')
+const nodesDir = join(here, '..', '..', 'nodes')
 
 /** Why the VM spec demo cannot run here. */
 const VM_DEMO_VIEW_ONLY =
@@ -85,6 +87,55 @@ export async function startMockServer({ root, port = 0, eventDelayMs = 40 } = {}
         catalog[node.package] = { hash: node.hash, interface: node.interface }
       }
       return json(res, 200, catalog)
+    }
+
+    const packageMatch = path.match(/^\/catalog\/([^/]+)$/)
+    if (packageMatch && req.method === 'GET') {
+      const name = packageMatch[1]
+      const node = Object.values(graphOnly.nodes).find((entry) => entry.package === name)
+      const dir = name.replace(/-node$/, '')
+      let main
+      let definition
+      try {
+        main = await readFile(join(nodesDir, dir, 'main.py'), 'utf8')
+        definition = await readFile(join(nodesDir, dir, 'default.nix'), 'utf8')
+      } catch {
+        return json(res, 404, { errors: [{ error: 'not-found', message: 'unknown package' }] })
+      }
+      // Stand-ins for what nix would have built: a store path per package.
+      const fake = (label) => `/nix/store/${createHash('sha256').update(label).digest('hex').slice(0, 32).replace(/[eotu]/g, 'a')}-${label}`
+      const python = fake('python3-3.13.9')
+      const tools = [...main.matchAll(/@(\w+)@/g)].map((match) => fake(match[1]))
+      const root = fake(name)
+      const shebang = `#!${python}/bin/python3`
+      const text = `${shebang}\n${main.replace(/@(\w+)@/g, (_, tool) => `${fake(tool)}/bin/${tool}`)}`
+      return json(res, 200, {
+        name,
+        hash: node?.hash ?? '',
+        executable: `${root}/bin/${name}`,
+        interface_file: `${root}/share/rhysis/interface.json`,
+        store_path: root,
+        interpreter: `${python}/bin/python3`,
+        source: { kind: 'text', bytes: text.length, lines: text.split('\n').length, text },
+        references: [python, ...tools],
+        references_note: null,
+        definition: {
+          kind: 'nix',
+          path: `nodes/${dir}/default.nix`,
+          text: definition,
+          related: [{ path: 'nodes/package.nix', text: await readFile(join(nodesDir, 'package.nix'), 'utf8') }],
+        },
+        path_info: { nar_size: 4096, signatures: [], ultimate: true, ca: null },
+        derivation: {
+          drv: `${root}.drv`,
+          system: 'x86_64-linux',
+          builder: `${fake('bash-5.3')}/bin/bash`,
+          args: ['-e', `${fake('default-builder.sh')}`],
+          inputs: [python, ...tools].map((entry) => `${entry}.drv`),
+          sources: [`${fake(`${dir}-interface.json`)}`],
+          env: ['name', 'out', 'system', 'builder', 'meta', 'passAsFile'],
+        },
+      })
     }
 
     if (path === '/graphs' && req.method === 'POST') {

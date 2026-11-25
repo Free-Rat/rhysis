@@ -229,6 +229,33 @@ async function openPanel(page) {
   await page.waitForSelector('.inspector')
 }
 
+/** Selects a node and opens one of its inspector tabs (Overview by default). */
+async function openNode(page, id, tab = 'Overview') {
+  await page.click(`.node-card[data-node-id="${id}"] .node-head`)
+  await page.waitForSelector('.inspector [role="tab"]')
+  await openTab(page, tab)
+}
+
+async function openTab(page, tab) {
+  await page.waitForFunction(
+    (label) => [...document.querySelectorAll('.inspector [role="tab"]')].some((el) => el.textContent === label),
+    {},
+    tab,
+  )
+  await page.evaluate((label) => {
+    const el = [...document.querySelectorAll('.inspector [role="tab"]')].find((e) => e.textContent === label)
+    if (el.getAttribute('aria-selected') !== 'true') el.click()
+  }, tab)
+  await page.waitForFunction(
+    (label) => document.querySelector('.inspector [role="tab"][aria-selected="true"]')?.textContent === label,
+    {},
+    tab,
+  )
+}
+
+const tabLabels = (page) =>
+  page.$$eval('.inspector [role="tab"]', (els) => els.map((el) => el.textContent))
+
 /** Opens every collapsed <details> matching the selector, so innerText sees its content. */
 async function openDetails(page, selector) {
   await page.$$eval(selector, (els) => els.forEach((el) => (el.open = true)))
@@ -285,7 +312,9 @@ try {
   await page.setViewport({ width: 1680, height: 1000 })
   page.on('pageerror', (error) => pageErrors.push(String(error)))
   page.on('console', (message) => {
-    if (message.type() === 'error' && !message.text().includes('favicon')) {
+    // Nodes the mock server has no package info for (vm-demo) answer 404 on /catalog/<name> by design.
+    const missingPackage = message.text().includes('404') && message.location()?.url?.includes('/catalog/')
+    if (message.type() === 'error' && !message.text().includes('favicon') && !missingPackage) {
       pageErrors.push(`console: ${message.text()}`)
     }
   })
@@ -451,9 +480,9 @@ try {
   check('step advances exactly one event', (await state(page)).cursor === 1)
 
   // ------------------------------------------------------------- inspector
-  await page.click('.node-card[data-node-id="gather"] .node-head')
+  await openNode(page, 'gather')
   await page.waitForFunction(() =>
-    document.querySelector('.inspector')?.textContent?.includes('3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60'),
+    document.querySelector('.inspector')?.textContent?.includes('3d4e5f607182'),
   )
   const nodeInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
   check('node inspection shows package, hash and interface', nodeInspector.includes('gather')
@@ -805,7 +834,7 @@ try {
   )
   await page.setViewport({ width: 1680, height: 1000 })
 
-  await page.click('.node-card[data-node-id="check"] .node-head')
+  await openNode(page, 'check')
   await page.waitForFunction(() =>
     document.querySelector('.inspector')?.textContent?.includes('VM spec'),
   )
@@ -822,7 +851,7 @@ try {
       checkInspector.includes('read-only store') &&
       checkInspector.includes('Memory'),
   )
-  await page.click('.node-card[data-node-id="agent"] .node-head')
+  await openNode(page, 'agent')
   await page.waitForFunction(() =>
     document.querySelector('.inspector')?.textContent?.includes('majtek'),
   )
@@ -836,7 +865,7 @@ try {
       agentInspector.includes('"--max-turns"') &&
       agentInspector.includes('privileged'),
   )
-  await page.click('.node-card[data-node-id="checkout"] .node-head')
+  await openNode(page, 'checkout')
   await page.waitForFunction(() =>
     document.querySelector('.inspector')?.textContent?.includes('forgejo'),
   )
@@ -844,7 +873,7 @@ try {
     'the inspector shows the network grant of a node privileged by network only',
     (await page.$eval('.inspector .vm-summary', (el) => el.textContent ?? '')).includes('network forgejo'),
   )
-  await page.click('.node-card[data-node-id="agent"] .node-head')
+  await openNode(page, 'agent')
   await page.waitForFunction(() =>
     document.querySelector('.inspector')?.textContent?.includes('majtek'),
   )
@@ -918,7 +947,7 @@ try {
   await page.evaluate(() => document.activeElement?.blur())
   await page.keyboard.press('Home')
   const afterHome = (await state(page)).cursor
-  await page.click('.node-card[data-node-id="gather"] .node-head')
+  await openNode(page, 'gather')
   await page.waitForSelector('.inspector .panel-head .icon-button')
   await page.focus('.inspector .panel-head .icon-button')
   await page.keyboard.press('End')
@@ -990,7 +1019,7 @@ try {
   )
   // Select before shrinking: after a resize the canvas re-lays out and a
   // coordinate click can land where the node head used to be.
-  await page.click('.node-card[data-node-id="gather"] .node-head')
+  await openNode(page, 'gather')
   await page.waitForSelector('.inspector .panel-body')
   await page.setViewport({ width: 1680, height: 420 })
   // Open the collapsed "Details" so the short panel has something to scroll.
@@ -1252,7 +1281,7 @@ try {
     brokenFooter.includes('invalid VM spec') && brokenFooter.includes('privileged') && !brokenFooter.includes('vCPU'),
     brokenFooter,
   )
-  await page.click('.node-card[data-node-id="broken"] .node-head')
+  await openNode(page, 'broken')
   await page.waitForFunction(() => document.querySelector('.inspector')?.textContent?.includes('invalid VM spec'))
   const brokenInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
   check(
@@ -1272,7 +1301,7 @@ try {
     3,
   )
   await page.setViewport({ width: 1680, height: 1000 })
-  await page.click(`.node-card[data-node-id="${wide}"] .node-head`)
+  await openNode(page, wide)
   await page.waitForFunction(
     (id) =>
       document.getElementById('rhysis-state')?.getAttribute('data-selected')?.includes(id) &&
@@ -1289,6 +1318,255 @@ try {
     argsText,
   )
   await shot(page, '12-vm-stress.png')
+
+  // ------------------------------------------------------- node inspector tabs
+  await page.setViewport({ width: 1680, height: 1000 })
+  await page.goto(`${base}/graphs/demo/view`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('.node-card[data-node-id="condition"]')
+  await page.click('.node-card[data-node-id="condition"] .node-head')
+  await page.waitForSelector('.inspector [role="tab"]')
+  await page.waitForFunction(() => document.querySelectorAll('.inspector [role="tab"]').length >= 5)
+  const tabsNow = await tabLabels(page)
+  check(
+    'a selected node offers Overview, Interface, Source, Definition and Run tabs',
+    JSON.stringify(tabsNow) === JSON.stringify(['Overview', 'Interface', 'Source', 'Definition', 'Run']),
+    JSON.stringify(tabsNow),
+  )
+  check(
+    'the tabs are a tablist with a labelled tabpanel',
+    await page.evaluate(() => {
+      const panel = document.querySelector('.inspector .tab-body[role="tabpanel"]')
+      const active = document.querySelector('.inspector [role="tab"][aria-selected="true"]')
+      return (
+        Boolean(document.querySelector('.inspector .tabs[role="tablist"]')) &&
+        Boolean(panel) && Boolean(active) &&
+        panel.getAttribute('aria-labelledby') === active.id
+      )
+    }),
+  )
+  check(
+    'Overview opens first, without widening the panel',
+    (await page.$eval('.inspector [role="tab"][aria-selected="true"]', (el) => el.textContent)) === 'Overview' &&
+      (await page.$eval('.inspector', (el) => !el.classList.contains('wide'))),
+  )
+  const overviewText = await page.$eval('.inspector .tab-body', (el) => el.innerText)
+  check(
+    'Overview shows the executable path with a Copy button, and the Permissions section',
+    (await page.$('.inspector .tab-body .copy-line')) !== null &&
+      (await page.$eval('.inspector .tab-body .copy-line code', (el) => el.textContent ?? '')).startsWith('/nix/store/') &&
+      (await page.$eval('.inspector .tab-body .copy-line code', (el) => el.textContent ?? '')).endsWith('/bin/condition') &&
+      (await page.$('.inspector .tab-body .copy-line button')) !== null &&
+      overviewText.toLowerCase().includes('permissions') &&
+      overviewText.toLowerCase().includes('isolation') &&
+      (await page.$('.inspector .tab-body dd.warn')) !== null,
+    overviewText.slice(0, 400),
+  )
+  // Keyboard: ArrowRight/ArrowLeft move between tabs, Home-less wraparound included.
+  await page.focus('.inspector [role="tab"][aria-selected="true"]')
+  await page.keyboard.press('ArrowRight')
+  await page.waitForFunction(
+    () => document.querySelector('.inspector [role="tab"][aria-selected="true"]')?.textContent === 'Interface',
+  )
+  const afterRight = await page.evaluate(() => document.activeElement?.textContent)
+  await page.keyboard.press('ArrowLeft')
+  await page.waitForFunction(
+    () => document.querySelector('.inspector [role="tab"][aria-selected="true"]')?.textContent === 'Overview',
+  )
+  await page.keyboard.press('ArrowLeft')
+  await page.waitForFunction(
+    () => document.querySelector('.inspector [role="tab"][aria-selected="true"]')?.textContent === 'Run',
+  )
+  check(
+    'ArrowRight and ArrowLeft move between the tabs and wrap around',
+    ['Overview', 'Interface'].includes(afterRight),
+    `focus after ArrowRight (it stays on the previously focused tab button; not asserted): ${afterRight}`,
+  )
+  await page.keyboard.press('ArrowRight')
+  await page.waitForFunction(
+    () => document.querySelector('.inspector [role="tab"][aria-selected="true"]')?.textContent === 'Overview',
+  )
+
+  // Interface: parsed fields, raw JSON only on request.
+  await openTab(page, 'Interface')
+  const ifaceText = await page.$eval('.inspector .tab-body', (el) => el.innerText)
+  check(
+    'Interface lists each port as a card with parsed fields (a "value" row and its range)',
+    (await page.$$('.inspector .port-card')).length >= 2 &&
+      (await page.$$('.inspector .port-card .schema-row')).length > 0 &&
+      ifaceText.includes('value') &&
+      ifaceText.includes('between -1,000,000 and 1,000,000'),
+    ifaceText.slice(0, 500),
+  )
+  check(
+    'raw JSON is hidden until the Raw JSON button is pressed',
+    (await page.$('.inspector .port-card .json-block')) === null &&
+      !ifaceText.includes('"properties"') &&
+      !ifaceText.includes('"$schema"'),
+  )
+  await page.click('.inspector .port-card .schema-raw-toggle')
+  await page.waitForSelector('.inspector .port-card .json-block')
+  const rawText = await page.$eval('.inspector .port-card .json-block', (el) => el.textContent ?? '')
+  check(
+    'the Raw JSON button shows the schema JSON, and the button turns into Hide JSON',
+    rawText.includes('"type"') &&
+      (await page.$eval('.inspector .port-card .schema-raw-toggle', (el) => el.textContent)) === 'Hide JSON',
+    rawText.slice(0, 200),
+  )
+  await page.click('.inspector .port-card .schema-raw-toggle')
+  check(
+    'Hide JSON hides the raw JSON again',
+    (await page.$('.inspector .port-card .json-block')) === null,
+  )
+
+  // Source: the script with line numbers, in a widened panel.
+  await openTab(page, 'Source')
+  await page.waitForSelector('.inspector .code-block')
+  const source = await page.$eval('.inspector .code-block', (el) => ({
+    text: el.querySelector('.code-text')?.parentElement?.parentElement?.textContent ?? '',
+    lines: el.querySelectorAll('.code-line').length,
+    gutters: [...el.querySelectorAll('.code-gutter')].map((g) => ({
+      width: g.getBoundingClientRect().width,
+      content: getComputedStyle(g, '::before').content,
+    })),
+    title: el.querySelector('.code-title')?.textContent ?? '',
+    buttons: [...el.querySelectorAll('.code-header button')].map((b) => b.textContent),
+  }))
+  check(
+    'Source shows the executable script, with a shebang line, a line gutter and Copy and Wrap buttons',
+    source.lines > 5 &&
+      source.text.includes('#!/nix/store/') &&
+      source.gutters.length === source.lines &&
+      source.gutters.every((g) => g.width > 0 && g.content !== 'none' && g.content !== 'normal') &&
+      source.buttons.includes('Copy') &&
+      source.buttons.includes('Wrap') &&
+      source.title === 'condition · 7 lines',
+    JSON.stringify({ ...source, text: source.text.slice(0, 80), gutters: source.gutters.slice(0, 2) }),
+  )
+  check(
+    'opening Source widens the panel (.inspector.wide) and the header toggle says Narrow',
+    (await page.$eval('.inspector', (el) => el.classList.contains('wide'))) &&
+      (await page.$eval('.inspector .panel-head [aria-label="Narrow the panel"]', (el) => el.textContent)) === 'Narrow',
+  )
+  const overflow = await page.$eval('.inspector .code-block', (block) => {
+    const scroll = block.querySelector('.code-scroll')
+    const panel = block.closest('.inspector')
+    const body = block.closest('.panel-body')
+    return {
+      blockRight: Math.round(block.getBoundingClientRect().right),
+      panelRight: Math.round(panel.getBoundingClientRect().right),
+      scrollOverflows: scroll.scrollWidth > scroll.clientWidth,
+      scrollOverflowX: getComputedStyle(scroll).overflowX,
+      bodyOverflows: body ? body.scrollWidth > body.clientWidth + 1 : false,
+      panelOverflows: panel.scrollWidth > panel.clientWidth + 1,
+    }
+  })
+  check(
+    'the code block stays inside the panel: its own scroll container scrolls, the panel does not',
+    overflow.blockRight <= overflow.panelRight &&
+      !overflow.bodyOverflows &&
+      !overflow.panelOverflows &&
+      (overflow.scrollOverflowX === 'auto' || overflow.scrollOverflowX === 'scroll'),
+    JSON.stringify(overflow),
+  )
+  await page.click('.inspector .code-header button[aria-pressed]')
+  check(
+    'the Wrap button wraps long lines',
+    (await page.$('.inspector .code-pre.code-wrap')) !== null,
+  )
+  await page.click('.inspector .code-header button[aria-pressed]')
+  await shot(page, '13-node-source.png')
+
+  // Definition: the Nix file and its imported builder.
+  await openTab(page, 'Definition')
+  await page.waitForSelector('.inspector .code-block')
+  const definitionText = await page.$eval('.inspector .tab-body', (el) => el.textContent ?? '')
+  check(
+    'Definition shows the node Nix file (name = "condition") in a code block',
+    definitionText.includes('name = "condition"') &&
+      (await page.$eval('.inspector .code-block .code-title', (el) => el.textContent)) === 'default.nix',
+  )
+  const builder = await page.$eval('.inspector details.recipe', (el) => ({
+    open: el.open,
+    summary: el.querySelector('summary')?.textContent ?? '',
+    hasCode: Boolean(el.querySelector('.code-block')),
+  }))
+  check(
+    'Definition has the imported builder as a collapsed disclosure',
+    builder.summary.includes('Imported builder: nodes/package.nix') && builder.open === false && builder.hasCode,
+    JSON.stringify(builder),
+  )
+  check(
+    'Definition has a Derivation section',
+    (await page.$$eval('.inspector .tab-body h4', (els) => els.map((el) => el.textContent))).includes('Derivation'),
+  )
+  await shot(page, '14-node-definition.png')
+
+  // Run tab: the log section exists, also for a node without log lines.
+  await openTab(page, 'Run')
+  const runTabText = await page.$eval('.inspector .tab-body', (el) => el.innerText)
+  check('the Run tab of a node that has not run says so', runTabText.includes('has not run'), runTabText)
+  await page.goto(`${base}/`, { waitUntil: 'networkidle0' })
+  await page.goto(`${base}/?bundle=examples/parallel-run.bundle.json`, { waitUntil: 'networkidle0' })
+  await page.waitForFunction(() => {
+    const el = document.getElementById('rhysis-state')
+    return el && Number(el.getAttribute('data-cursor')) === Number(el.getAttribute('data-total')) && Number(el.getAttribute('data-total')) > 0
+  }, { timeout: 30000, polling: 120 })
+  await openNode(page, 'gather', 'Run')
+  const finishedRun = (await page.$eval('.inspector .tab-body', (el) => el.innerText)).toLowerCase()
+  check(
+    'the Run tab of a finished node shows status, "Log (stderr)" and values',
+    finishedRun.includes('status') &&
+      finishedRun.includes('log (stderr)') &&
+      finishedRun.includes('values') &&
+      (await page.$$('.inspector .tab-body .io-row')).length > 0,
+    finishedRun.slice(0, 400),
+  )
+  const bundleTabs = await tabLabels(page)
+  check(
+    'a standalone bundle page also offers the Source and Definition tabs through /catalog/<name>',
+    bundleTabs.includes('Source') && bundleTabs.includes('Definition'),
+    JSON.stringify(bundleTabs),
+  )
+
+  // vm-demo nodes have no package info on the mock server.
+  await page.goto(`${base}/graphs/vm-demo/view`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('.node-card[data-node-id="agent"]')
+  await openNode(page, 'agent')
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  const vmTabs = await tabLabels(page)
+  const vmOverview = await page.$eval('.inspector .tab-body', (el) => el.innerText)
+  check(
+    'a node whose package the server does not know has no Source or Definition tab, and Overview says why',
+    JSON.stringify(vmTabs) === JSON.stringify(['Overview', 'Interface', 'Run']) &&
+      vmOverview.includes('command, source and definition are shown when the bundle is opened from the rhysis server') &&
+      !(await page.$eval('.inspector', (el) => el.classList.contains('wide'))),
+    `${JSON.stringify(vmTabs)} ${vmOverview.slice(0, 200)}`,
+  )
+
+  // Wide panel at 820 px stays inside the viewport.
+  await page.setViewport({ width: 820, height: 900 })
+  await page.goto(`${base}/graphs/demo/view`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('.node-card[data-node-id="condition"]')
+  await openNode(page, 'condition', 'Source')
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  const narrow = await page.evaluate(() => {
+    const panel = document.querySelector('.inspector').getBoundingClientRect()
+    const block = document.querySelector('.inspector .code-block').getBoundingClientRect()
+    return {
+      wide: document.querySelector('.inspector').classList.contains('wide'),
+      left: Math.round(panel.left),
+      right: Math.round(panel.right),
+      blockRight: Math.round(block.right),
+      viewport: window.innerWidth,
+      pageScroll: document.documentElement.scrollWidth > window.innerWidth,
+    }
+  })
+  check(
+    'at 820 px the wide panel and its code block stay within the viewport',
+    narrow.wide && narrow.left >= 0 && narrow.right <= narrow.viewport && narrow.blockRight <= narrow.right && !narrow.pageScroll,
+    JSON.stringify(narrow),
+  )
+  await page.setViewport({ width: 1680, height: 1000 })
 
   check('no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '))
 } finally {

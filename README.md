@@ -297,6 +297,7 @@ The state directory defaults to `$XDG_STATE_HOME/rhysis` (or
 | Request | Result |
 | --- | --- |
 | `GET /catalog` | Live package interfaces, hashes and schemas |
+| `GET /catalog/{name}` | One package for review: its command, source text, Nix definition, direct references, derivation and signatures |
 | `POST /graphs` | Validate and store a graph; return `{id, link}` |
 | `GET /graphs/{id}` | Self-contained bundle |
 | `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess |
