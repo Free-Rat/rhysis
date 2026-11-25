@@ -78,15 +78,15 @@ describe('a node with no vm', () => {
       [...flowNodes(plainBundle)].map(([id, data]) => [id, data.height]),
     )
     expect(heights).toEqual({
-      generator: 132,
-      square: 110,
-      double: 110,
-      gather: 132,
-      condition: 132,
-      figlet: 110,
-      cowsay: 110,
+      generator: 122,
+      square: 96,
+      double: 96,
+      gather: 122,
+      condition: 122,
+      figlet: 96,
+      cowsay: 96,
     })
-    expect(flowNodes(vmBundle).get('report')?.height).toBe(110)
+    expect(flowNodes(vmBundle).get('report')?.height).toBe(96)
   })
 
   it('is neither a VM nor privileged', () => {
@@ -113,8 +113,8 @@ describe('a plain worker', () => {
     expect(data?.vm).toEqual(check)
     expect(data?.privileged).toBe(false)
     expect(privilegeReasons(check)).toEqual([])
-    // 110 for one port row, plus the VM row: 1 border + 2 + 2 padding + 22.
-    expect(data?.height).toBe(137)
+    // 96 for one port row, plus the VM row: 1 border + 2 + 2 padding + 22.
+    expect(data?.height).toBe(123)
   })
 
   it('shows diskMiB 0 as the read-only store, and every field in ADR order', () => {
@@ -161,11 +161,11 @@ describe('a privileged node (role)', () => {
     expect(vmSize(agent)).toBe('2 vCPU · 2 GiB')
   })
 
-  it('marks the card and the node list row, with two VM rows', () => {
+  it('marks the card and the node list row, with one VM row', () => {
     const data = flowNodes(vmBundle).get('agent')
     expect(data?.privileged).toBe(true)
-    // 132 for two port rows, plus two VM rows: 1 + 2 + 2 + 2 × 22.
-    expect(data?.height).toBe(181)
+    // 122 for two port rows, plus the one VM row: 1 + 2 + 2 + 22.
+    expect(data?.height).toBe(149)
     const row = nodeListRows(vmBundle, replay(vmBundle.graph, [])).find(
       (candidate) => candidate.nodeId === 'agent',
     )
@@ -208,7 +208,7 @@ describe('a privileged node (network only)', () => {
     expect(privilegeReasons(checkout)).toEqual(['network forgejo'])
     expect(vmGrants(checkout)).toEqual({ role: null, moreRoles: 0, network: 'forgejo' })
     expect(flowNodes(vmBundle).get('checkout')?.privileged).toBe(true)
-    expect(flowNodes(vmBundle).get('checkout')?.height).toBe(159)
+    expect(flowNodes(vmBundle).get('checkout')?.height).toBe(123)
   })
 
   it('treats any profile but none, even an empty name, as network access', () => {
@@ -312,7 +312,7 @@ describe('invalid specs', () => {
     const check = flowNodes(bundle).get('check')
     expect(isInvalidVm(check?.vm)).toBe(true)
     expect(check?.privileged).toBe(true)
-    expect(check?.height).toBe(159)
+    expect(check?.height).toBe(123)
     expect(privilegeReasons(check?.vm)).toEqual([
       'the VM spec is invalid',
     ])

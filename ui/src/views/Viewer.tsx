@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { GraphCanvas } from '../components/GraphCanvas'
 import { Inspector } from '../components/Inspector'
-import { NodeList } from '../components/NodeList'
+import { Legend } from '../components/Legend'
+import { RunSummary } from '../components/RunSummary'
 import { ReplayBar } from '../components/ReplayBar'
-import { type Selection, buildFlowElements, nodeListRows } from '../flow'
+import { type Selection, buildFlowElements } from '../flow'
 import { layoutGraph, parseLayoutSidecar, type Positions } from '../layout'
 import { nextStep, nextTick, replay, upsertEvent, type RunState } from '../reducer'
 import { openRunEvents } from '../sse'
@@ -21,6 +22,11 @@ export type ViewerProps = {
   runForm?: ReactNode
   banner?: { kind: 'info' | 'error'; text: string } | null
   onOpenOther?: () => void
+}
+
+function verdict(status: string): string {
+  const words: Record<string, string> = { ok: "Succeeded", failed: "Failed", running: "Running", idle: "Not run" }
+  return words[status] ?? status
 }
 
 function prefersReducedMotion(): boolean {
@@ -52,6 +58,7 @@ export function Viewer({
   const [sidecarName, setSidecarName] = useState<string | null>(null)
   const [flash, setFlash] = useState<ReadonlySet<string>>(new Set())
   const [liveError, setLiveError] = useState<string | null>(null)
+  const [panelOpen, setPanelOpen] = useState(false)
   const layoutInput = useRef<HTMLInputElement>(null)
   const startedRef = useRef(false)
 
@@ -69,18 +76,22 @@ export function Viewer({
   const [graphVmFocus, setGraphVmFocus] = useState(0)
   const showGraphVm = useCallback(() => {
     setSelection(null)
+    setPanelOpen(true)
     setGraphVmFocus((count) => count + 1)
   }, [])
   useEffect(() => {
     if (graphVmFocus > 0) document.getElementById(GRAPH_VM_HEADING_ID)?.focus()
   }, [graphVmFocus])
 
+  useEffect(() => {
+    if (selection) setPanelOpen(true)
+  }, [selection])
+
   const run: RunState = useMemo(() => replay(bundle.graph, events, cursor), [bundle, events, cursor])
   const elements = useMemo(
     () => buildFlowElements(bundle, run, positions, selection, flash),
     [bundle, run, positions, selection, flash],
   )
-  const rows = useMemo(() => nodeListRows(bundle, run), [bundle, run])
   const total = events.length
 
   // Layout: bundle positions or a sidecar override auto-layout (read-only).
@@ -272,7 +283,6 @@ export function Viewer({
         </div>
         <div className="top-title">
           <strong>{title}</strong>
-          {subtitle ? <span className="muted mono">{subtitle}</span> : null}
           {graphVm ? (
             <button
               type="button"
@@ -282,22 +292,26 @@ export function Viewer({
               onClick={showGraphVm}
             >
               {graphVmPrivileged ? <PrivilegedBadge /> : null}
-              <span className="topo-chip vm-badge">graph VM</span>
               {isInvalidVm(graphVm) ? (
                 <InvalidVmBadge />
               ) : (
-                <span className="vm-size">{vmSize(graphVm)}</span>
+                <span className="vm-size">graph VM · {vmSize(graphVm)}</span>
               )}
             </button>
           ) : null}
-          {statusHint ? (
-            <span className={`status-chip run-${run.status === 'idle' ? statusHint : run.status}`}>run {run.status === 'idle' ? statusHint : run.status}</span>
+          {statusHint || run.status !== "idle" ? (
+            <span className={`status-chip run-${run.status === "idle" ? (statusHint ?? "idle") : run.status}`} title={subtitle}>
+              {verdict(run.status === "idle" ? (statusHint ?? "idle") : run.status)}
+            </span>
           ) : null}
         </div>
         <div className="top-actions">
+          <button type="button" className="tool-button" onClick={() => setPanelOpen((open) => !open)} aria-pressed={panelOpen}>
+            {run.outputs.length > 0 ? "Result" : "Details"}
+          </button>
           {onOpenOther ? (
             <button type="button" className="tool-button" onClick={onOpenOther}>
-              Open bundle…
+              Open file
             </button>
           ) : null}
           <button
@@ -306,7 +320,7 @@ export function Viewer({
             onClick={() => layoutInput.current?.click()}
             title="Load <graph>.layout.json positions"
           >
-            Layout…
+            Load layout
           </button>
           <input
             ref={layoutInput}
@@ -334,22 +348,10 @@ export function Viewer({
         </div>
       </header>
 
-      {banner ? <div className={`banner ${banner.kind}`}>{banner.text}</div> : null}
+      {banner && banner.kind === "error" ? <div className="banner error">{banner.text}</div> : null}
       {liveError ? <div className="banner error">{liveError}</div> : null}
 
-      <div className="viewer-body">
-        <NodeList
-          bundle={bundle}
-          run={run}
-          rows={rows}
-          selection={selection}
-          onSelect={setSelection}
-          extra={
-            runForm ? (
-              <div className="side-section">{runForm}</div>
-            ) : null
-          }
-        />
+      <div className={`viewer-body ${panelOpen ? "panel-open" : ""}`}>
         <main className="canvas-wrap">
           {Object.keys(positions).length === 0 ? (
             <div className="loading">laying out graph…</div>
@@ -357,29 +359,44 @@ export function Viewer({
             <GraphCanvas
               elements={elements}
               onSelect={setSelection}
-              layoutEpoch={layoutEpoch}
+              layoutEpoch={layoutEpoch * 2 + (panelOpen ? 1 : 0)}
+              panelOpen={panelOpen}
             />
           )}
+          <div className="canvas-tools">
+            <Legend vm={Boolean(graphVm) || Object.values(bundle.nodes).some((node) => node.vm)} />
+          </div>
         </main>
-        <Inspector bundle={bundle} run={run} selection={selection} onSelect={setSelection} />
+        {panelOpen ? (
+          <Inspector
+            bundle={bundle}
+            run={run}
+            selection={selection}
+            onSelect={setSelection}
+            onClose={() => {
+              setSelection(null)
+              setPanelOpen(false)
+            }}
+            summary={<RunSummary bundle={bundle} run={run} runForm={runForm} />}
+          />
+        ) : null}
+
+        {total > 0 || liveRunId ? (
+          <ReplayBar
+            run={run}
+            total={total}
+            playing={playing}
+            following={following}
+            live={Boolean(liveRunId)}
+            lastEventType={lastEvent?.type}
+            onScrub={scrub}
+            onStep={step}
+            onPlayToggle={playToggle}
+            onRestart={restart}
+            onFollow={follow}
+          />
+        ) : null}
       </div>
-
-      {total > 0 || liveRunId ? (
-        <ReplayBar
-          run={run}
-          total={total}
-          playing={playing}
-          following={following}
-          live={Boolean(liveRunId)}
-          lastEventType={lastEvent?.type}
-          onScrub={scrub}
-          onStep={step}
-          onPlayToggle={playToggle}
-          onRestart={restart}
-          onFollow={follow}
-        />
-      ) : null}
-
       <div
         id="rhysis-state"
         hidden

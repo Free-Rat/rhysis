@@ -16,7 +16,6 @@ import {
   isPrivileged,
   privilegeReasons,
   vmFooterHeight,
-  vmGrants,
   vmSize,
 } from '../vm'
 import { InvalidVmBadge, PrivilegedBadge } from './VmBadges'
@@ -75,14 +74,12 @@ function PortRow({
 }
 
 /**
- * The VM rows under the ports. The privileged label comes first and never
- * shrinks; the size text and the grants truncate instead. Full values are in
- * the inspector. Heights come from vm.ts, the same numbers nodeSize uses.
+ * One quiet row under the ports: the size, and an amber "privileged" mark when
+ * the VM may get a role or network (the grants are in the inspector). Heights
+ * come from vm.ts, the same numbers nodeSize uses.
  */
 function VmFooter({ vm }: { vm: VmDeclaration }) {
   const privileged = isPrivileged(vm)
-  const grants = isInvalidVm(vm) ? null : vmGrants(vm)
-  const rowStyle = { height: VM_ROW }
   return (
     <div
       className={`node-vm ${privileged ? 'privileged' : 'plain'}`}
@@ -98,42 +95,10 @@ function VmFooter({ vm }: { vm: VmDeclaration }) {
           : 'VM without roles or network'
       }
     >
-      <div className="node-vm-row" style={rowStyle}>
-        {privileged ? <PrivilegedBadge /> : null}
-        <span className="topo-chip vm-badge">VM</span>
-        {isInvalidVm(vm) ? (
-          <InvalidVmBadge />
-        ) : (
-          <span className="vm-size">{vmSize(vm)}</span>
-        )}
+      <div className="node-vm-row" style={{ height: VM_ROW }}>
+        {privileged ? <PrivilegedBadge /> : <span className="vm-label">VM</span>}
+        {isInvalidVm(vm) ? <InvalidVmBadge /> : <span className="vm-size">{vmSize(vm)}</span>}
       </div>
-      {privileged ? (
-        <div className="node-vm-row vm-grants" style={rowStyle}>
-          {grants === null ? (
-            <span className="vm-grant">see the inspector</span>
-          ) : (
-            <>
-              {grants.role === null ? (
-                <span className="vm-grant">
-                  <span className="muted">no roles</span>
-                </span>
-              ) : (
-                <span className="vm-grant">
-                  <span className="muted">roles</span>
-                  <span className="vm-grant-name">{grants.role}</span>
-                  {grants.moreRoles > 0 ? (
-                    <span className="vm-grant-more">+{grants.moreRoles}</span>
-                  ) : null}
-                </span>
-              )}
-              <span className="vm-grant">
-                <span className="muted">net</span>
-                <span className="vm-grant-name">{grants.network}</span>
-              </span>
-            </>
-          )}
-        </div>
-      ) : null}
     </div>
   )
 }
@@ -159,20 +124,23 @@ function NodeCard({ data, selected }: NodeProps<RhysisNode>) {
       data-height={data.height}
     >
       <div className="node-head" style={{ height: HEAD_BOX }}>
-        <div className="node-title-row">
-          {/* Up to two lines inside the fixed header; the full label is the title. */}
+        <div className="node-heading">
           <span className="node-title" title={data.label}>
             {data.label}
           </span>
-          <span className={`status-chip status-${status}`}>{status}</span>
+          <div className="node-sub">
+            {data.packageName.toLowerCase() === data.label.trim().toLowerCase() ? null : (
+              <span className="node-package" title={`${data.packageName} · ${data.hash}`}>
+                {data.packageName}
+              </span>
+            )}
+            {data.join ? <span className="topo-chip join">join</span> : null}
+            {data.branch ? <span className="topo-chip branch">branch</span> : null}
+          </div>
         </div>
-        <div className="node-sub">
-          <span className="node-package" title={`${data.packageName} · ${data.hash}`}>
-            {data.packageName}
-          </span>
-          {data.join ? <span className="topo-chip join">join</span> : null}
-          {data.branch ? <span className="topo-chip branch">branch</span> : null}
-        </div>
+        {status === "pending" ? null : (
+          <span className={`status-mark status-${status}`} role="img" aria-label={status} title={status} />
+        )}
       </div>
       <div
         className="node-body"

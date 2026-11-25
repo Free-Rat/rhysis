@@ -2,7 +2,6 @@ import {
   Background,
   BackgroundVariant,
   Controls,
-  MiniMap,
   ReactFlow,
   type Edge,
   type Node,
@@ -12,14 +11,18 @@ import { useCallback } from 'react'
 import { type FlowElements, type Selection } from '../flow'
 import { FlowCallbacksProvider, nodeTypes } from './NodeCard'
 
+const PANEL_ROOM = 392
+
 type Props = {
   elements: FlowElements
   onSelect: (selection: Selection) => void
   /** Bumps when a fresh layout arrives; remounting refits the view. */
   layoutEpoch: number
+  /** The details panel floats over the right edge; the fit view leaves room. */
+  panelOpen: boolean
 }
 
-export function GraphCanvas({ elements, onSelect, layoutEpoch }: Props) {
+export function GraphCanvas({ elements, onSelect, layoutEpoch, panelOpen }: Props) {
   const select = useCallback((next: Selection) => onSelect(next), [onSelect])
 
   return (
@@ -30,7 +33,10 @@ export function GraphCanvas({ elements, onSelect, layoutEpoch }: Props) {
         edges={elements.edges as Edge[]}
         nodeTypes={nodeTypes}
         fitView
-        fitViewOptions={{ padding: 0.18, maxZoom: 1.1 }}
+        fitViewOptions={{
+          padding: { top: 0.12, left: 0.08, bottom: 0.18, right: panelOpen ? `${PANEL_ROOM}px` : 0.08 },
+          maxZoom: 1.1,
+        }}
         minZoom={0.15}
         maxZoom={2}
         nodesConnectable={false}
@@ -43,17 +49,8 @@ export function GraphCanvas({ elements, onSelect, layoutEpoch }: Props) {
         onNodeDragStart={(_, node) => onSelect({ kind: 'node', nodeId: node.id })}
         proOptions={{ hideAttribution: false }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#2a3142" />
+        <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#1d1d20" />
         <Controls showInteractive={false} />
-        <MiniMap
-          pannable
-          zoomable
-          nodeStrokeWidth={3}
-          nodeColor="#2b364c"
-          nodeStrokeColor="#6ea8ff"
-          maskColor="rgba(11, 15, 22, 0.72)"
-          style={{ background: '#151a23' }}
-        />
       </ReactFlow>
     </FlowCallbacksProvider>
   )

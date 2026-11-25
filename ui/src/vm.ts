@@ -43,10 +43,10 @@ export function privilegeReasons(vm: VmDeclaration | undefined): string[] {
   return reasons
 }
 
-/** Number of VM rows on a card: one, plus one for the grants when privileged. */
+/** Number of VM rows on a card: always one (the grants are in the inspector). */
 export function vmRows(vm: VmDeclaration | undefined): number {
   if (vm === undefined) return 0
-  return isPrivileged(vm) ? 2 : 1
+  return 1
 }
 
 /** Extra card height for a node's VM rows; 0 for a node without a VM. */
@@ -205,4 +205,10 @@ export function previewJson(
   }
   walk(value, 0, '')
   return full() || cut ? `${out.slice(0, maxChars)}\n… (cut at ${maxChars} characters)` : out
+}
+
+/** The inspector's one-line summary of a valid spec. */
+export function vmSummaryLine(spec: VmSpec): string {
+  const roles = spec.roles.length === 0 ? 'no roles' : `${spec.roles.length === 1 ? 'role' : 'roles'} ${spec.roles.join(', ')}`
+  return `${vmSize(spec)} · ${formatSeconds(spec.deadlineS)} · network ${spec.network} · ${roles}`
 }

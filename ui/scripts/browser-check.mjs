@@ -223,6 +223,17 @@ async function checkVisible(page, label, selector, containerSelector, atLeast) {
   )
 }
 
+/** Opens the right-hand panel through the header button (it is closed by default). */
+async function openPanel(page) {
+  if (!(await page.$('.inspector'))) await page.click('.top-actions .tool-button')
+  await page.waitForSelector('.inspector')
+}
+
+/** Opens every collapsed <details> matching the selector, so innerText sees its content. */
+async function openDetails(page, selector) {
+  await page.$$eval(selector, (els) => els.forEach((el) => (el.open = true)))
+}
+
 /** Product of the opacities from an element up to the document. */
 async function effectiveOpacity(page, selector) {
   return page.$eval(selector, (el) => {
@@ -284,7 +295,17 @@ try {
   await page.waitForSelector('.drop-zone h2')
   const landingText = await page.evaluate(() => document.body.innerText)
   check('landing shows the bundle picker', landingText.includes('open a bundle file'))
-  check('landing links the server routes', landingText.includes('/runs/'))
+  // The server routes sit in the collapsed "More ways to open" details.
+  const landingMore = await page.$eval('.landing-more', (el) => ({
+    open: el.open,
+    text: el.textContent ?? '',
+  }))
+  check(
+    'landing links the server routes under "More ways to open"',
+    landingMore.text.includes('/runs/') && landingMore.text.includes('load from a URL'),
+    JSON.stringify(landingMore),
+  )
+  check('landing keeps the extra ways collapsed by default', landingMore.open === false)
   await shot(page, '01-landing.png')
 
   // ------------------------------------------- bundle + replay (?bundle=url)
@@ -314,11 +335,24 @@ try {
       Boolean(el.querySelector('.topo-chip.branch')),
     ),
   )
-  const optionalTags = await page.$$eval(
-    '.node-card[data-node-id="generator"] .port-optional-tag',
+  // Optional ports are drawn with a dashed handle (no "optional" tag any more).
+  const optionalHandles = await page.$$eval(
+    '.node-card[data-node-id="generator"] .react-flow__handle.optional',
     (els) => els.length,
   )
-  check('generator ports are labelled optional', optionalTags === 2, `got ${optionalTags}`)
+  const optionalRows = await page.$$eval(
+    '.node-card[data-node-id="generator"] .port-row.optional',
+    (els) => els.length,
+  )
+  check(
+    'generator optional ports have dashed optional handles',
+    optionalHandles === 2 && optionalRows === 2,
+    `handles ${optionalHandles}, rows ${optionalRows}`,
+  )
+  check(
+    'the details panel is closed by default and there is no node sidebar',
+    (await page.$('.inspector')) === null && (await page.$('.node-list')) === null,
+  )
   const vmMarks = await page.$$eval(
     '.node-vm, .graph-vm-chip, .is-privileged, .has-vm, .vm-badge, .privileged-chip, .privileged-edge, .invalid-vm-chip, .node-row-vm',
     (els) => els.length,
@@ -351,11 +385,47 @@ try {
     'transferred edges keep their payloads',
     await page.$$eval('.react-flow__edge.edge-transferred', (els) => els.length) >= 5,
   )
+  const marks = await page.$$eval('.node-card', (cards) =>
+    Object.fromEntries(
+      cards.map((card) => {
+        const mark = card.querySelector('.status-mark')
+        return [card.getAttribute('data-node-id'), mark ? mark.getAttribute('aria-label') : null]
+      }),
+    ),
+  )
+  check(
+    'finished cards carry a status mark: ok and skipped',
+    marks.gather === 'ok' && marks.figlet === 'ok' && marks.cowsay === 'skipped',
+    JSON.stringify(marks),
+  )
+  check(
+    'the header names the finished run "Succeeded"',
+    (await page.$eval('.top-title .status-chip', (el) => el.textContent?.trim())) === 'Succeeded',
+  )
+  const resultButton = await page.$eval('.top-actions .tool-button', (el) => el.textContent?.trim())
+  check('the header button reads "Result" when the run has outputs', resultButton === 'Result', resultButton)
+  await page.click('.top-actions .tool-button')
+  await page.waitForSelector('.inspector')
+  const resultPanel = await page.$eval('.inspector', (el) => ({
+    head: el.querySelector('.panel-head strong')?.textContent,
+    text: el.textContent ?? '',
+  }))
+  check(
+    'the header button opens the panel with the run result',
+    resultPanel.head === 'Result' && resultPanel.text.includes('Outputs'),
+    JSON.stringify(resultPanel),
+  )
+  await page.click('.inspector [aria-label="Close details"]')
+  await page.waitForFunction(() => !document.querySelector('.inspector'))
+  check('the close button closes the panel', true)
+  await page.click('.legend-wrap .icon-button')
+  check('the legend opens behind the "?" button', (await page.$('.legend-pop')) !== null)
+  await page.click('.legend-wrap .icon-button')
   await shot(page, '03-replay-end.png')
 
   // scrub back to the start and step
-  await page.waitForSelector('.replay-scrub input')
-  await setInputValue(page, '.replay-scrub input', '0')
+  await page.waitForSelector('input.replay-range')
+  await setInputValue(page, 'input.replay-range', '0')
   await page.waitForFunction(
     () => Number(document.getElementById('rhysis-state')?.getAttribute('data-cursor')) === 0,
   )
@@ -365,8 +435,16 @@ try {
     Object.values(scrubbed.nodes).every((status) => status === 'pending'),
     JSON.stringify(scrubbed.nodes),
   )
+  check(
+    'pending cards show no status mark',
+    (await page.$$eval('.node-card .status-mark', (els) => els.length)) === 0,
+  )
+  check(
+    'the replay counter reads "step 0 / N"',
+    /^step 0 \/ \d+$/.test(await page.$eval('.replay-counter', (el) => el.textContent?.trim() ?? '')),
+  )
   await shot(page, '04-scrub-start.png')
-  await page.click('.replay-controls button:nth-child(4)')
+  await page.click('.replay-controls button[title="Step one event"]')
   await page.waitForFunction(
     () => Number(document.getElementById('rhysis-state')?.getAttribute('data-cursor')) === 1,
   )
@@ -426,8 +504,10 @@ try {
 
   // -------------------------------------------------------------- graph page
   await page.goto(`${base}/graphs/demo/view`, { waitUntil: 'networkidle0' })
-  await page.waitForSelector('.run-form')
   await page.waitForSelector('.node-card')
+  check('the graph page opens with the panel closed', (await page.$('.inspector')) === null)
+  await openPanel(page)
+  await page.waitForSelector('.run-form')
   const formText = await page.$eval('.run-form', (el) => el.textContent ?? '')
   check(
     'graph page generates a run-input form for unconnected inputs',
@@ -473,13 +553,18 @@ try {
     { timeout: 30000, polling: 120 },
   )
   const runState = await state(page)
-  const sideText = await page.$eval('.node-list', (el) => el.textContent ?? '')
+  await openPanel(page)
+  const sideText = await page.$eval('.inspector', (el) => el.textContent ?? '')
   check('run page streams the run and folds it with the same reducer', runState.status === 'ok')
   check(
-    'run page shows run inputs and outputs',
-    sideText.includes('run inputs') && sideText.includes('generator.value') && sideText.includes('run outputs') && sideText.includes('figlet.text'),
+    'run page shows run inputs and outputs in the panel',
+    sideText.includes('Inputs') && sideText.includes('generator.value') && sideText.includes('Outputs') && sideText.includes('figlet.text'),
   )
-  const outputBlocks = await page.$$eval('.node-list .json-block', (els) =>
+  check(
+    'run page names the finished run "Succeeded"',
+    (await page.$eval('.top-title .status-chip', (el) => el.textContent?.trim())) === 'Succeeded',
+  )
+  const outputBlocks = await page.$$eval('.inspector .io-row .json-block', (els) =>
     els.map((el) => el.textContent ?? ''),
   )
   check(
@@ -493,12 +578,14 @@ try {
   )
   await shot(page, '08-run-page.png')
 
-  const liveButton = await page.$('.replay-controls .tool-button.active')
+  const liveButton = await page.$('.replay-controls .icon-button.active')
   check('run page offers the live tail while streaming', Boolean(liveButton) || runState.cursor > 0)
 
   // graph page form rejects missing required values on a required port graph
   // (demo has none required: the Run button must work without values)
   await page.goto(`${base}/graphs/demo/view`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('.node-card')
+  await openPanel(page)
   await page.waitForSelector('.run-form')
   await page.click('.run-form .tool-button.primary')
   await page.waitForFunction(() => window.location.pathname.startsWith('/runs/'), {
@@ -530,18 +617,22 @@ try {
     JSON.stringify(cards.check),
   )
   check(
-    'a node privileged by role is labelled, hatched and shows its role and network',
+    'a node privileged by role is labelled and hatched, with one quiet size row (grants are in the inspector)',
     Boolean(cards.agent?.privileged && cards.agent.labelled && cards.agent.hatched) &&
-      cards.agent.vm.includes('majtek') &&
-      cards.agent.vm.includes('none'),
+      cards.agent.vm.includes('vCPU') &&
+      !cards.agent.vm.includes('majtek'),
     JSON.stringify(cards.agent),
   )
   check(
-    'a node privileged by network only is labelled and shows its network and no roles',
-    Boolean(cards.checkout?.privileged && cards.checkout.labelled) &&
-      cards.checkout.vm.includes('forgejo') &&
-      cards.checkout.vm.includes('no roles'),
+    'a node privileged by network only is labelled',
+    Boolean(cards.checkout?.privileged && cards.checkout.labelled),
     JSON.stringify(cards.checkout),
+  )
+  check(
+    'every VM footer is a single row',
+    (await page.$$eval('.node-vm', (els) => els.map((el) => el.querySelectorAll('.node-vm-row').length))).every(
+      (rows) => rows === 1,
+    ),
   )
   check(
     'a node without vm in the same graph has no VM badge',
@@ -549,8 +640,11 @@ try {
     JSON.stringify(cards.report),
   )
   checkGeometry('VM demo', await cardGeometry(page), declaredPorts(example('vm.bundle.json')))
-  await checkVisible(page, 'node list VM labels are fully visible', '.node-list .node-row .topo-chip', '.node-row', 6)
-  await checkVisible(page, 'legend VM labels are fully visible', '.node-list .legend .topo-chip', '.legend', 4)
+  await page.click('.legend-wrap .icon-button')
+  await page.waitForSelector('.legend-pop')
+  await checkVisible(page, 'legend VM labels are fully visible', '.legend-pop .topo-chip', '.legend-pop', 4)
+  await page.click('.legend-wrap .icon-button')
+  check('the legend closes on a second click', (await page.$('.legend-pop')) === null)
   const ariaLabels = await page.$$eval('.react-flow__node', (els) =>
     Object.fromEntries(els.map((el) => [el.getAttribute('data-id'), el.getAttribute('aria-label')])),
   )
@@ -615,6 +709,9 @@ try {
       graphChip.name.endsWith(': show the spec in the inspector'),
     JSON.stringify(graphChip),
   )
+  check('the VM demo opens with the panel closed', (await page.$('.inspector')) === null)
+  await page.click('.graph-vm-chip')
+  await page.waitForSelector('.inspector')
   const graphInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
   // The args row: the dd after the dt whose text starts with "args".
   const graphArgs = await page.$$eval('.inspector .vm-facts dt', (dts) => {
@@ -669,14 +766,16 @@ try {
   await page.setViewport({ width: 1680, height: 420 })
   await page.click('.graph-vm-chip')
   await page.waitForFunction(() => document.activeElement?.id === 'graph-vm-heading')
+  // The VM table is collapsed ("All fields"); open it so the panel has to scroll.
+  await openDetails(page, '.inspector details.vm-more')
   await recordKeyDefaults(page)
-  const scrollable = await page.$eval('.inspector', (el) => el.scrollHeight > el.clientHeight)
-  await page.$eval('.inspector', (el) => {
+  const scrollable = await page.$eval('.inspector .panel-body', (el) => el.scrollHeight > el.clientHeight)
+  await page.$eval('.inspector .panel-body', (el) => {
     el.scrollTop = 0
   })
   await page.keyboard.press('End')
   await new Promise((resolve) => setTimeout(resolve, 300))
-  const scrolledTo = await page.$eval('.inspector', (el) => el.scrollTop)
+  const scrolledTo = await page.$eval('.inspector .panel-body', (el) => el.scrollTop)
   await page.keyboard.press('Home')
   await page.keyboard.press('Space')
   const keys = await page.evaluate(() => window.__keys)
@@ -710,6 +809,11 @@ try {
   await page.waitForFunction(() =>
     document.querySelector('.inspector')?.textContent?.includes('VM spec'),
   )
+  check(
+    'the inspector shows a node VM as a one-line summary, with the fields collapsed',
+    (await page.$eval('.inspector .vm-summary', (el) => el.textContent ?? '')).includes('2 vCPU') &&
+      (await page.$eval('.inspector details.vm-more', (el) => el.open)) === false,
+  )
   const checkInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
   check(
     'the inspector shows diskMiB 0 as the read-only store, with converted labels',
@@ -732,6 +836,18 @@ try {
       agentInspector.includes('"--max-turns"') &&
       agentInspector.includes('privileged'),
   )
+  await page.click('.node-card[data-node-id="checkout"] .node-head')
+  await page.waitForFunction(() =>
+    document.querySelector('.inspector')?.textContent?.includes('forgejo'),
+  )
+  check(
+    'the inspector shows the network grant of a node privileged by network only',
+    (await page.$eval('.inspector .vm-summary', (el) => el.textContent ?? '')).includes('network forgejo'),
+  )
+  await page.click('.node-card[data-node-id="agent"] .node-head')
+  await page.waitForFunction(() =>
+    document.querySelector('.inspector')?.textContent?.includes('majtek'),
+  )
   await shot(page, '10-vm-inspector.png')
 
   // Narrow breakpoint, with a layout sidecar loaded: labels stay visible, and
@@ -739,8 +855,10 @@ try {
   await page.setViewport({ width: 1000, height: 900 })
   await page.goto(`${base}/graphs/vm-demo/view`, { waitUntil: 'networkidle0' })
   await page.waitForSelector('.node-card[data-node-id="agent"]')
-  await checkVisible(page, 'at the narrow breakpoint, node list VM labels stay fully visible', '.node-list .node-row .topo-chip', '.node-row', 6)
-  await checkVisible(page, 'at the narrow breakpoint, legend VM labels stay fully visible', '.node-list .legend .topo-chip', '.legend', 4)
+  await page.click('.legend-wrap .icon-button')
+  await page.waitForSelector('.legend-pop')
+  await checkVisible(page, 'at the narrow breakpoint, legend VM labels stay fully visible', '.legend-pop .topo-chip', '.legend-pop', 4)
+  await page.click('.legend-wrap .icon-button')
   mkdirSync(shotsDir, { recursive: true })
   const sidecarFile = join(shotsDir, 'vm-demo.layout.json')
   writeFileSync(sidecarFile, JSON.stringify({ checkout: { x: 0, y: 0 } }))
@@ -801,8 +919,8 @@ try {
   await page.keyboard.press('Home')
   const afterHome = (await state(page)).cursor
   await page.click('.node-card[data-node-id="gather"] .node-head')
-  await page.waitForSelector('.inspector .port-chip')
-  await page.focus('.inspector .port-chip')
+  await page.waitForSelector('.inspector .panel-head .icon-button')
+  await page.focus('.inspector .panel-head .icon-button')
   await page.keyboard.press('End')
   const afterEndInInspector = (await state(page)).cursor
   check(
@@ -812,8 +930,8 @@ try {
   )
 
   // Space on an active replay: in the background it plays and pauses; on a
-  // focused node-list row or port it selects that item and leaves the replay
-  // alone; in the inspector it scrolls and leaves the replay alone.
+  // focused port it selects that item and leaves the replay alone; in the
+  // inspector it scrolls and leaves the replay alone.
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const selection = () =>
     page.$eval('#rhysis-state', (el) => el.getAttribute('data-selected') ?? '')
@@ -833,23 +951,16 @@ try {
     `played to ${playedTo}, paused at ${pausedAt}, still at ${stillAt}`,
   )
   await page.keyboard.press('Home')
-  await page.focus('.node-list .node-row')
-  await page.keyboard.press('Space')
-  await sleep(500)
-  const rowSpace = { selected: await selection(), cursor: (await state(page)).cursor }
   await page.focus('.node-card[data-node-id="square"] .ports.inputs .port-row')
   await page.keyboard.press('Space')
   await sleep(500)
   const portSpace = { selected: await selection(), cursor: (await state(page)).cursor }
   check(
-    'Space on a focused node-list row or port selects it without advancing the replay',
-    rowSpace.selected.includes('"node"') &&
-      rowSpace.selected.includes('generator') &&
-      rowSpace.cursor === 0 &&
-      portSpace.selected.includes('"input"') &&
+    'Space on a focused port selects it without advancing the replay',
+    portSpace.selected.includes('"input"') &&
       portSpace.selected.includes('square') &&
       portSpace.cursor === 0,
-    JSON.stringify({ rowSpace, portSpace }),
+    JSON.stringify({ portSpace }),
   )
   // React Flow's own node and edge wrappers handle Space as selection.
   await page.keyboard.press('Home')
@@ -880,9 +991,11 @@ try {
   // Select before shrinking: after a resize the canvas re-lays out and a
   // coordinate click can land where the node head used to be.
   await page.click('.node-card[data-node-id="gather"] .node-head')
-  await page.waitForSelector('.inspector .port-chip')
+  await page.waitForSelector('.inspector .panel-body')
   await page.setViewport({ width: 1680, height: 420 })
-  const inspectorFocus = await page.$eval('.inspector', (el) => {
+  // Open the collapsed "Details" so the short panel has something to scroll.
+  await openDetails(page, '.inspector details')
+  const inspectorFocus = await page.$eval('.inspector .panel-body', (el) => {
     el.scrollTop = 0
     // The shipped inspector is in the tab order; no tabindex added here.
     el.focus()
@@ -895,7 +1008,7 @@ try {
   await sleep(500)
   const inspectorSpace = {
     ...inspectorFocus,
-    scrollTop: await page.$eval('.inspector', (el) => el.scrollTop),
+    scrollTop: await page.$eval('.inspector .panel-body', (el) => el.scrollTop),
     cursor: (await state(page)).cursor,
   }
   check(
@@ -1033,41 +1146,52 @@ try {
   const stressCards = await cardGeometry(page)
   checkGeometry('stress bundle (16 ports, long labels, invalid spec, no vm)', stressCards, declaredPorts(stress))
   check(
-    'the 16-port VM card is modelled with every port and both VM rows',
-    stressCards.find((card) => card.id === wide)?.modelled === 78 + 16 * 22 + 10 + 49,
+    'the 16-port VM card is modelled with every port and its one VM row',
+    // HEADER_HEIGHT 60 + 16 rows of 26 + 10 footer + VM row (1 border + 2*2 padding + 22).
+    stressCards.find((card) => card.id === wide)?.modelled === 60 + 16 * 26 + 10 + 27,
     JSON.stringify(stressCards),
   )
   const wideFooter = await page.$eval(`.node-card[data-node-id="${wide}"] .node-vm`, (footer) => {
-    const more = footer.querySelector('.vm-grant-more')
-    const r = more?.getBoundingClientRect()
+    const size = footer.querySelector('.vm-size')
+    const r = size?.getBoundingClientRect()
     const f = footer.getBoundingClientRect()
     return {
       text: footer.textContent,
-      more: more?.textContent,
-      moreVisible: Boolean(
-        r && r.width > 0 && r.left >= f.left && r.right <= f.right && more.scrollWidth <= more.clientWidth,
+      rows: footer.querySelectorAll('.node-vm-row').length,
+      size: size?.textContent,
+      sizeVisible: Boolean(
+        r && r.width > 0 && r.left >= f.left && r.right <= f.right && size.scrollWidth <= size.clientWidth,
       ),
     }
   })
   check(
-    'the privileged label survives big values, and the +2 role count stays visible',
-    wideFooter.text.includes('privileged') && wideFooter.more === '+2' && wideFooter.moreVisible,
+    'the privileged label and the full size text survive big values in the single VM row',
+    wideFooter.text.includes('privileged') &&
+      wideFooter.rows === 1 &&
+      wideFooter.size.includes('16 vCPU') &&
+      wideFooter.sizeVisible,
     JSON.stringify(wideFooter),
   )
   const plainHead = await page.$eval('.node-card[data-node-id="plain"]', (card) => {
     const title = card.querySelector('.node-title')
+    const titleRect = title.getBoundingClientRect()
+    const headRect = card.querySelector('.node-head').getBoundingClientRect()
     const pkg = card.querySelector('.node-package')
     const lineHeight = parseFloat(getComputedStyle(title).lineHeight)
     return {
       lines: Math.round(title.clientHeight / lineHeight),
+      truncated: title.scrollWidth > title.clientWidth,
+      inHead: titleRect.right <= headRect.right + 0.5,
       titleAttr: title.getAttribute('title'),
       packageAttr: pkg.getAttribute('title'),
       packageOneLine: pkg.clientHeight <= parseFloat(getComputedStyle(pkg).lineHeight) + 1,
     }
   })
   check(
-    'a VM-free card wraps a long title to two lines and keeps the full title and package in tooltips',
-    plainHead.lines === 2 &&
+    'a VM-free card truncates a long title to one line inside the header and keeps the full title and package in tooltips',
+    plainHead.lines === 1 &&
+      plainHead.truncated &&
+      plainHead.inHead &&
       plainHead.titleAttr === plainLabel &&
       plainHead.packageAttr === `${plainPackage} · h4` &&
       plainHead.packageOneLine,
@@ -1075,42 +1199,16 @@ try {
   )
   const skippedVm = await effectiveOpacity(page, '.node-card[data-node-id="skipper"] .node-vm .privileged-chip')
   const skippedHead = await effectiveOpacity(page, '.node-card[data-node-id="skipper"] .node-title')
+  const okHead = await effectiveOpacity(page, `.node-card[data-node-id="${wide}"] .node-title`)
   check(
-    'a skipped card dims its header but keeps the privileged label at full opacity',
-    skippedVm === 1 && skippedHead < 1,
-    `vm=${skippedVm} head=${skippedHead}`,
+    'a skipped card is dimmed as a whole (privileged label included, still dimmed only to a readable level) while an ok card is not',
+    skippedVm === skippedHead && skippedHead < 1 && skippedHead >= 0.5 && okHead === 1,
+    `vm=${skippedVm} head=${skippedHead} ok=${okHead}`,
   )
-  const listRows = async () =>
-    page.evaluate((id) => {
-      const list = document.querySelector('.node-list')
-      const row = [...document.querySelectorAll('.node-row')].find((el) =>
-        el.textContent.includes(id),
-      )
-      const label = row.querySelector('.node-row-label').getBoundingClientRect()
-      return {
-        labelShare: label.width / row.getBoundingClientRect().width,
-        listOverflow: list.scrollWidth - list.clientWidth,
-        badges: [...row.querySelectorAll('.node-row-badges > *')].map((el) => el.textContent),
-      }
-    }, wide)
-  const wideRow = await listRows()
-  await checkVisible(page, 'stress: node list labels fully visible', '.node-list .node-row .topo-chip, .node-list .node-row .count-badge', '.node-row', 10)
+  // The node list is gone; the cards must stay intact at the narrow breakpoint too.
   await page.setViewport({ width: 1000, height: 900 })
-  await new Promise((resolve) => setTimeout(resolve, 200))
-  const narrowWideRow = await listRows()
-  await checkVisible(page, 'stress, narrow: node list labels fully visible', '.node-list .node-row .topo-chip, .node-list .node-row .count-badge', '.node-row', 10)
-  check(
-    'a row with every badge (join, branch, log, privileged, VM) keeps most of its width for the label, at both widths',
-    [wideRow, narrowWideRow].every(
-      (row) =>
-        row.labelShare >= 0.5 &&
-        row.listOverflow <= 0 &&
-        ['join', 'branch', '1 log', 'privileged', 'VM'].every((badge) =>
-          row.badges.some((text) => text.includes(badge)),
-        ),
-    ),
-    JSON.stringify({ wideRow, narrowWideRow }),
-  )
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  checkGeometry('stress bundle at 1000 px', await cardGeometry(page), declaredPorts(stress))
   // A long title (the file name) truncates; the graph VM chip next to it keeps
   // its privileged label and badge whole.
   const headerFit = () =>
@@ -1182,6 +1280,8 @@ try {
     {},
     wide,
   )
+  await page.waitForFunction(() => document.querySelector('.inspector')?.textContent?.includes('VM spec'))
+  await openDetails(page, '.inspector details.vm-more')
   const argsText = await page.$eval('.inspector', (el) => el.innerText)
   check(
     'args keep doubled spaces and empty values visible in the inspector',

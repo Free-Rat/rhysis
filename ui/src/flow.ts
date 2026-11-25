@@ -4,7 +4,7 @@
  * join/branch marked; edges carry transfer state for the replay animation.
  */
 
-import type { Edge as FlowEdge, Node as FlowNode } from '@xyflow/react'
+import { MarkerType, type Edge as FlowEdge, type Node as FlowNode } from '@xyflow/react'
 import { HEADER_HEIGHT, PORT_ROW, type Positions, nodeSize } from './layout'
 import type { RunState } from './reducer'
 import {
@@ -188,6 +188,7 @@ export function buildFlowElements(
       sourceHandle: edge.from[1],
       targetHandle: edge.to[1],
       type: 'smoothstep',
+      markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: '#4a4a52' },
       animated: flashEdges.has(id),
       className: [
         transfers.length > 0 ? 'edge-transferred' : '',
