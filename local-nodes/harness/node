@@ -8,7 +8,7 @@ import tempfile
 
 inputs = {m["port"]: m["data"] for m in map(json.loads, sys.stdin)}
 presets = {
-    # Answer only: the toy graph gives the model text, not a shell.
+    # No shell and no writes; reading files and the web stays possible.
     "claude": ["claude", "-p", "--disallowedTools", "Bash,Edit,Write,NotebookEdit"],
     "codex": ["codex", "exec", "--sandbox", "read-only", "-"],
 }

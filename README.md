@@ -336,8 +336,9 @@ nix run path:.#local -- serve        # viewer at http://127.0.0.1:3000
 `graphs/local-toy.json` reads a Forgejo issue through `scripts/forgejo-api.sh`
 (the local tea login; read only), runs `git log`, and asks a harness to answer
 from both. The harness is `RHYSIS_HARNESS`: `claude` (default), `codex`, or any
-command that reads the prompt on stdin. The harness node gives the model text
-and no tools. The server reads the catalog at start, so restart it after adding
+command that reads the prompt on stdin. The claude preset denies the shell and
+file-writing tools but can still read files and the web; codex runs read-only; a
+custom command is not restricted. The server reads the catalog at start, so restart it after adding
 a node.
 
 The checked-in agent workflow is `.claude/skills/rhysis/SKILL.md`. It discovers
