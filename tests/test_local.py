@@ -1,16 +1,20 @@
 """The local node overlay: catalog merge rules and the toy graph with stubbed tools."""
 import argparse
+import http.client
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--engine", required=True)
+parser.add_argument("--server", required=True)
 parser.add_argument("--catalog", required=True)
 parser.add_argument("--schemas", required=True)
 parser.add_argument("--script", required=True)
@@ -114,7 +118,29 @@ class Local(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing", result.stderr)
 
-    def test_toy_graph_with_stubbed_forgejo_git_and_harness(self):
+    def test_rejects_engine_incompatible_interfaces(self):
+        for name, interface in (
+            ("booly", {"protocol": True}),
+            ("negative", {"protocol": -1}),
+            ("streaming", {"execution": "streaming"}),
+            ("escape", {"outputs": {"out": {"schema": "../text"}}}),
+            ("absolute", {"outputs": {"out": {"schema": "/etc/passwd"}}}),
+        ):
+            base = {"protocol": 1, "execution": "one-shot", "inputs": {},
+                    "outputs": {"out": {"schema": "text"}}}
+            result = self.merge(self.add_node(name, "", {**base, **interface}))
+            self.assertNotEqual(result.returncode, 0, name)
+            self.assertIn(f"{name}:", result.stderr)
+
+    def test_accepts_null_presentation_metadata(self):
+        directory = self.add_node("quiet", "", {
+            "protocol": 1, "execution": "one-shot", "label": None, "inputs": {},
+            "outputs": {"out": {"schema": "text", "description": None}}})
+        catalog, _ = self.merged(directory)
+        self.assertIn("quiet", catalog)
+
+    def toy(self):
+        """A merged catalog and an environment with stubbed Forgejo, git and harness."""
         _, path = self.merged(*sorted(self.nodes.iterdir()))
         # RHYSIS_ROOT with a stub Forgejo helper.
         checkout = self.root / "checkout"
@@ -134,19 +160,76 @@ class Local(unittest.TestCase):
         harness.write_text(PY + "import sys\nsys.stdout.write(sys.stdin.read())\n")
         harness.chmod(0o755)
         env = {**os.environ, "RHYSIS_ROOT": str(checkout), "RHYSIS_HARNESS": str(harness)}
+        inputs = {"issue.number": "7", "log.repo": str(repo), "ask.instruction": "Summarise."}
+        return path, env, inputs
+
+    def assert_toy_answer(self, answer):
+        for expected in ("Summarise.", "#7 Stub title", "Stub body", "Stub commit", "untrusted"):
+            self.assertIn(expected, answer)
+
+    def test_toy_graph_through_the_engine(self):
+        path, env, inputs = self.toy()
+        flags = [arg for port, value in inputs.items() for arg in ("--input", port, json.dumps(value))]
         result = subprocess.run(
-            [args.engine, "run", args.graph, "--catalog", str(path),
-             "--input", "issue.number", json.dumps("7"),
-             "--input", "log.repo", json.dumps(str(repo)),
-             "--input", "ask.instruction", json.dumps("Summarise.")],
+            [args.engine, "run", args.graph, "--catalog", str(path), *flags],
             capture_output=True, text=True, env=env, timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         messages = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual([m["port"] for m in messages], ["ask.answer"])
-        answer = messages[0]["data"]
-        for expected in ("Summarise.", "#7 Stub title", "Stub body", "Stub commit", "untrusted"):
-            self.assertIn(expected, answer)
+        self.assert_toy_answer(messages[0]["data"])
+
+    def test_toy_graph_through_the_server(self):
+        path, env, inputs = self.toy()
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        ui = self.root / "ui"
+        ui.mkdir()
+        (ui / "index.html").write_text("<!doctype html><title>viewer</title>")
+        log = open(self.root / "server.log", "w")
+        self.addCleanup(log.close)
+        server = subprocess.Popen(
+            [args.server, "--catalog", str(path), "--engine", args.engine,
+             "--state-dir", str(self.root / "state"), "--listen", f"127.0.0.1:{port}",
+             "--ui", str(ui)],
+            env=env, stdout=log, stderr=log,
+        )
+        self.addCleanup(server.wait)
+        self.addCleanup(server.terminate)
+
+        def request(method, target, body=None):
+            for _ in range(100):
+                try:
+                    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    connection.request(method, target, body and json.dumps(body),
+                                       {"content-type": "application/json"})
+                    response = connection.getresponse()
+                    status, data = response.status, response.read()
+                    connection.close()
+                    return status, data
+                except ConnectionRefusedError:
+                    time.sleep(0.1)
+            self.fail("server did not start")
+
+        status, body = request("GET", "/catalog")
+        self.assertEqual(status, 200, body)
+        self.assertIn("harness", json.loads(body))
+        status, body = request("POST", "/graphs", json.loads(Path(args.graph).read_text()))
+        self.assertEqual(status, 200, body)
+        graph = json.loads(body)["id"]
+        status, body = request("POST", f"/graphs/{graph}/runs", {"inputs": inputs})
+        self.assertEqual(status, 200, body)
+        run = json.loads(body)
+        for _ in range(300):
+            record = json.loads(request("GET", f"/runs/{run['id']}")[1])
+            if record["status"] != "running":
+                break
+            time.sleep(0.1)
+        self.assertEqual(record["status"], "ok", record)
+        self.assertEqual([m["port"] for m in record["outputs"]], ["ask.answer"])
+        self.assert_toy_answer(record["outputs"][0]["data"])
+        self.assertEqual(request("GET", run["link"])[0], 200)
 
 
 if __name__ == "__main__":

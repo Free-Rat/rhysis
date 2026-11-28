@@ -16,6 +16,7 @@ the hash describes the catalog, not the graph version.
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -23,6 +24,7 @@ from pathlib import Path
 
 INTERFACE_KEYS = {"protocol", "execution", "inputs", "outputs", "label", "description", "category"}
 PORT_KEYS = {"schema", "required", "description"}
+SCHEMA_NAME = re.compile(r"[A-Za-z0-9_-]+\Z")
 
 
 def fail(message):
@@ -36,10 +38,11 @@ def check_interface(name, interface):
     unknown = set(interface) - INTERFACE_KEYS
     if unknown:
         fail(f"{name}: unknown interface fields {sorted(unknown)}")
-    if not isinstance(interface.get("protocol"), int) or not isinstance(interface.get("execution"), str):
-        fail(f"{name}: interface needs an integer protocol and a string execution")
+    protocol = interface.get("protocol")
+    if type(protocol) is not int or protocol != 1 or interface.get("execution") != "one-shot":
+        fail(f"{name}: interface needs protocol 1 and execution \"one-shot\"")
     for key in ("label", "description", "category"):
-        if key in interface and not isinstance(interface[key], str):
+        if not isinstance(interface.get(key, ""), (str, type(None))):
             fail(f"{name}: {key} must be a string")
     for side in ("inputs", "outputs"):
         ports = interface.get(side)
@@ -47,14 +50,15 @@ def check_interface(name, interface):
             fail(f"{name}: {side} must be an object")
         for port_name, port in ports.items():
             where = f"{name}: {side}.{port_name}"
-            if not isinstance(port, dict) or not isinstance(port.get("schema"), str):
-                fail(f"{where} needs a schema name")
+            schema = port.get("schema") if isinstance(port, dict) else None
+            if not isinstance(schema, str) or not SCHEMA_NAME.match(schema):
+                fail(f"{where} needs a schema name (letters, digits, - and _)")
             unknown = set(port) - PORT_KEYS
             if unknown:
                 fail(f"{where}: unknown port fields {sorted(unknown)}")
             if not isinstance(port.get("required", True), bool):
                 fail(f"{where}: required must be a boolean")
-            if not isinstance(port.get("description", ""), str):
+            if not isinstance(port.get("description", ""), (str, type(None))):
                 fail(f"{where}: description must be a string")
 
 
@@ -88,7 +92,7 @@ def main():
         for side in ("inputs", "outputs"):
             for port in interface[side].values():
                 path = Path(schemas_dir) / f"{port['schema']}.schema.json"
-                if not path.exists():
+                if not path.resolve().is_file():
                     fail(f"{name}: no schema {port['schema']!r} in {schemas_dir}")
                 # The canonical store path, so local and built ports compare equal.
                 port["schema"] = str(path.resolve())

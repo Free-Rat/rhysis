@@ -174,14 +174,37 @@
           # Each invocation gets its own private catalog snapshot, removed on exit.
           local = pkgs.writeShellApplication {
             name = "rhysis-local";
-            runtimeInputs = [ pkgs.python3 pkgs.git pkgs.curl pkgs.gawk pkgs.coreutils ];
+            runtimeInputs = [ pkgs.python3 pkgs.git pkgs.curl pkgs.gawk pkgs.coreutils pkgs.util-linux ];
             text = ''
-              usage="usage: rhysis-local run|check|serve|catalog [args]"
+              usage="usage: rhysis-local run|check|serve [args]"
               root=$(pwd)
               [ -d "$root/local-nodes" ] || { echo "run from the repository root" >&2; exit 1; }
               export RHYSIS_ROOT=$root
               umask 077
               cmd=''${1:?$usage}; shift
+              case "$cmd" in run | check | serve) ;; *) echo "$usage" >&2; exit 1 ;; esac
+              args=("$@")
+              state="''${XDG_STATE_HOME:-$HOME/.local/state}/rhysis/local"
+              if [ "$cmd" = serve ]; then
+                # The server has no authentication and runs local nodes with this
+                # user's environment, so it listens on a literal loopback address only.
+                for i in "''${!args[@]}"; do
+                  value=''${args[$((i + 1))]:-}
+                  case "''${args[$i]}" in
+                    --listen)
+                      [[ $value =~ ^(127\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\]):[0-9]+$ ]] || {
+                        echo "rhysis-local serve listens on a loopback IP only (127.x.x.x:PORT or [::1]:PORT)" >&2
+                        exit 1
+                      } ;;
+                    --state-dir) state=$value ;;
+                  esac
+                done
+                # One server per state directory: a starting server fails the
+                # running records it finds, which would break another server's runs.
+                mkdir -p "$state"
+                exec {lock}>"$state/.rhysis-local.lock"
+                flock -n "$lock" || { echo "another rhysis-local serve uses $state" >&2; exit 1; }
+              fi
               snapshot=$(mktemp -d -t rhysis-local.XXXXXX)
               trap 'rm -rf "$snapshot"' EXIT
               shopt -s nullglob
@@ -189,39 +212,28 @@
               catalog="$snapshot/catalog.json"
               python3 "$root/scripts/local-catalog.py" ${packages.catalog} "$snapshot/nodes" \
                 ${packages.schemas} "''${node_dirs[@]}" > "$catalog"
-              # Not exec: the snapshot must outlive the child and be removed after it.
-              # Background children of a script ignore SIGINT, so forward signals.
-              child_status=0
-              spawn() {
-                "$@" &
-                child=$!
-                trap 'kill "$child" 2>/dev/null' INT TERM
-                wait "$child" || child_status=$?
-                # A forwarded signal interrupts the first wait; wait for the exit.
-                wait "$child" 2>/dev/null || true
-              }
               case "$cmd" in
-                run) spawn ${packages.engine}/bin/rhysis run "$@" --catalog "$catalog" ;;
-                check) spawn ${packages.engine}/bin/rhysis check "$@" --catalog "$catalog" ;;
-                serve)
-                  # The server has no authentication and runs local nodes with this
-                  # user's environment, so it may only listen on loopback.
-                  args=("$@")
-                  for i in "''${!args[@]}"; do
-                    if [ "''${args[$i]}" = --listen ]; then
-                      case "''${args[$((i + 1))]:-}" in
-                        127.*:* | localhost:* | "[::1]":*) ;;
-                        *) echo "rhysis-local serve listens on loopback only" >&2; exit 1 ;;
-                      esac
-                    fi
-                  done
-                  state="''${XDG_STATE_HOME:-$HOME/.local/state}/rhysis/local"
-                  spawn ${packages.engine}/bin/rhysis-server --catalog "$catalog" --ui ${packages.ui} \
-                    --state-dir "$state" "$@" ;;
-                catalog) cat "$catalog" ;;
-                *) echo "$usage" >&2; exit 1 ;;
+                run) command=(${packages.engine}/bin/rhysis run "''${args[@]}" --catalog "$catalog") ;;
+                check) command=(${packages.engine}/bin/rhysis check "''${args[@]}" --catalog "$catalog") ;;
+                serve) command=(${packages.engine}/bin/rhysis-server --catalog "$catalog"
+                  --ui ${packages.ui} --state-dir "$state" "''${args[@]}") ;;
               esac
-              exit "$child_status"
+              # Not exec: the snapshot must outlive everything the command starts.
+              # The command runs in its own process group (job control); a signal
+              # stops the whole group, and the snapshot goes only once it is empty.
+              set -m
+              "''${command[@]}" < /dev/null &
+              group=$!
+              stop() { kill -TERM -- "-$group" 2>/dev/null || true; }
+              trap stop INT TERM HUP
+              status=0
+              wait "$group" || status=$?
+              # A trapped signal interrupts wait; wait again for the real exit.
+              while kill -0 "$group" 2>/dev/null; do wait "$group" || status=$?; done
+              stop
+              for _ in $(seq 50); do kill -0 -- "-$group" 2>/dev/null || break; sleep 0.1; done
+              kill -KILL -- "-$group" 2>/dev/null || true
+              exit "$status"
             '';
           };
           issues = pkgs.writeShellApplication {
@@ -261,7 +273,7 @@
             type = "app";
             program = "${implement}/bin/implement-issues";
           };
-          # nix run path:.#local -- serve|run GRAPH ...|check GRAPH|catalog
+          # nix run path:.#local -- serve|run GRAPH ...|check GRAPH
           local = {
             type = "app";
             program = "${local}/bin/rhysis-local";
@@ -339,6 +351,7 @@
           '';
           local = pkgs.runCommand "rhysis-local-check" { nativeBuildInputs = [ pkgs.git ]; } ''
             ${pkgs.python3}/bin/python3 ${./tests/test_local.py} \
+              --server ${packages.engine}/bin/rhysis-server \
               --engine ${packages.engine}/bin/rhysis \
               --catalog ${packages.catalog} \
               --schemas ${packages.schemas} \

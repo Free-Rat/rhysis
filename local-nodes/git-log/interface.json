@@ -5,7 +5,7 @@
   "description": "Runs git log --oneline -n 5 in a repository. A real command, read only.",
   "category": "git",
   "inputs": {
-    "repo": {"schema": "text", "description": "Path of a git repository."}
+    "repo": {"schema": "text", "description": "Path of a trusted local git repository."}
   },
   "outputs": {
     "log": {"schema": "text", "description": "The five latest commits, one per line."}

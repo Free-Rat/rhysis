@@ -347,19 +347,22 @@ curl -s -H 'content-type: application/json' --data @graphs/local-toy.json \
   http://127.0.0.1:3000/graphs       # {"id": ..., "link": "/graphs/<id>/view"}
 ```
 
-`serve` refuses a non-loopback `--listen` (the server has no authentication and
-nodes run with the caller's environment) and keeps its state in
-`$XDG_STATE_HOME/rhysis/local`, apart from the ordinary server.
+`serve` accepts only a literal loopback `--listen` (`127.x.x.x:PORT` or
+`[::1]:PORT`): the server has no authentication and nodes run with the caller's
+environment, so do not forward or proxy its port either. It keeps its state in
+`$XDG_STATE_HOME/rhysis/local`, apart from the ordinary server, and holds a lock
+on its state directory, so a second `serve` needs another `--state-dir`.
 
 `graphs/local-toy.json` reads a Forgejo issue through `scripts/forgejo-api.sh`
 (the local tea login; `FORGEJO_HOST`, `FORGEJO_REPO` and `TEA_CONFIG` select
-another instance, repository or credential file), runs `git log` in `log.repo`,
-and asks a harness to answer from both. The harness is `RHYSIS_HARNESS`:
-`claude` (default), `codex`, or any command that reads the prompt on stdin. The
-claude preset runs with no tools, built-in or MCP; codex runs with `--sandbox
-read-only`, so it cannot write but can still read local files; a custom command
-is trusted and not restricted. The issue and commits reach the harness marked
-as untrusted data.
+another instance, repository or credential file), runs `git log` in `log.repo`
+(a trusted local repository), and asks a harness to answer from both. The
+harness is `RHYSIS_HARNESS`: `claude` (default), `codex`, or any command that
+reads the prompt on stdin. The claude preset runs with no tools (built-in or
+MCP) and no hooks; codex runs with `--sandbox read-only` and without the user
+config (no MCP servers), so it cannot write but can still read local files; a
+custom command is trusted and not restricted. The issue and commits reach the
+harness marked as untrusted data.
 
 The checked-in agent workflow is `.claude/skills/rhysis/SKILL.md`. It discovers
 nodes from `GET /catalog`, pushes graphs, corrects structured errors and gives

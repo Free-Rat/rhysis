@@ -9,9 +9,13 @@ import tempfile
 inputs = {m["port"]: m["data"] for m in map(json.loads, sys.stdin)}
 presets = {
     # No tools at all (built-in or MCP), so the answer comes from the prompt alone.
-    "claude": ["claude", "-p", "--tools", "", "--strict-mcp-config"],
-    # Read-only sandbox: no writes, but the agent can still read local files.
-    "codex": ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "-"],
+    # Hooks off too, so no user or plugin hook sees the prompt.
+    "claude": ["claude", "-p", "--tools", "", "--strict-mcp-config",
+               "--settings", json.dumps({"disableAllHooks": True})],
+    # Read-only sandbox and no user config (no MCP servers): no writes, but the
+    # agent can still read local files.
+    "codex": ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check",
+              "--ignore-user-config", "-"],
 }
 choice = os.environ.get("RHYSIS_HARNESS", "claude")
 preset = choice in presets
@@ -27,10 +31,13 @@ print(f"harness: {os.path.basename(command[0])} ({len(prompt)} bytes of prompt)"
       file=sys.stderr, flush=True)
 env, cwd = os.environ, None
 if preset:
-    # A preset runs in a neutral directory, and running inside another Claude
-    # Code session would inherit its settings. A custom command is the caller's
-    # own, so it keeps the caller's environment and working directory.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
+    # A preset runs in a neutral directory. Running inside another Claude Code
+    # session would inherit its session variables; the caller's account and
+    # provider selection stay. A custom command is the caller's own, so it keeps
+    # the caller's environment and working directory.
+    keep = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_TOKEN")
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("CLAUDE") or k.startswith(keep)}
     cwd = tempfile.gettempdir()
 result = subprocess.run(
     command, input=prompt, env=env, text=True, cwd=cwd,
