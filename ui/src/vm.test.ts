@@ -635,6 +635,13 @@ describe('review round 6 edge cases', () => {
     expect(mixed.problems).toEqual(['packages must be a list of strings'])
   })
 
+  it('accepts each list at its limit', () => {
+    const ok = (overrides: Record<string, unknown>) => !isInvalidVm(parseVmSpec(rawSpec(overrides)))
+    expect(ok({ entrypoint: { path: BIN, args: Array.from({ length: 64 }, () => 'a') } })).toBe(true)
+    expect(ok({ packages: Array.from({ length: 256 }, () => '/nix/store/00000000000000000000000000000000-p') })).toBe(true)
+    expect(ok({ roles: Array.from({ length: 16 }, (_, i) => `r${i}`) })).toBe(true)
+  })
+
   it('accepts each engine maximum and refuses one more', () => {
     const maxima = { vcpu: 64, memMiB: 262_144, diskMiB: 1_048_576, deadlineS: 604_800 }
     for (const [key, max] of Object.entries(maxima)) {

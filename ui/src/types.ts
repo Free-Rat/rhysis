@@ -420,9 +420,9 @@ const hasLoneSurrogate = (text: string) => LONE_SURROGATE.test(text)
  * 0010). A spec the engine would refuse (a missing, unknown or mistyped
  * field, an unsupported version, a value out of bounds, a bad store path or
  * name, a list too long) comes back as an `InvalidVmSpec` listing its
- * problems field by field, not only the first (bounded: the first bad entry
- * of a list, a few unknown fields and a count). An absent (or null) value
- * means no VM.
+ * problems field by field, not only the first. The list is bounded: at most
+ * one problem of each kind per list field, and a few unknown fields with a
+ * count of the rest. An absent (or null) value means no VM.
  *
  * Parity with the engine holds for the parsed JSON value. JSON.parse already
  * loses what Rust would also check in the text: number spelling (`1.0` and
