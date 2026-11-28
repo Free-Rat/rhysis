@@ -123,6 +123,11 @@ describe('nix', () => {
     expect(kinds(line)).toContain('comment:# c')
   })
 
+  it('ends an interpolation at its own brace, not one inside a string', () => {
+    const [line] = highlight('a = "${f "}" { x = 1; }} z"', 'nix')
+    expect(kinds(line)).toContain('interp:${f "}" { x = 1; }}')
+  })
+
   it('handles multi-line double-apostrophe strings and escapes', () => {
     const lines = highlight("x = ''\n  # no\n  ''${lit} ${real}\n'';\ny = 1", 'nix')
     expect(lines[1]).toEqual([{ text: '  # no', kind: 'string' }])

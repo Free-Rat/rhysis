@@ -1827,11 +1827,6 @@ textarea:focus {
   font-size: 13px;
 }
 
-.inspector .json-block {
-  max-height: 170px;
-  overflow: auto;
-}
-
 /* ================================================================ round 4 */
 
 /* The panel is as tall as its content, never taller than the canvas. */
@@ -1842,10 +1837,6 @@ textarea:focus {
 
 .panel-body {
   padding-bottom: 16px;
-}
-
-.inspector .json-block {
-  max-height: 110px;
 }
 
 .hint {
@@ -1959,13 +1950,8 @@ summary::-webkit-details-marker {
 }
 
 .inspector .json-block {
-  max-height: 124px;
-  mask-image: linear-gradient(#000 78%, transparent);
-}
-
-.inspector .json-block {
-  mask-image: none;
   max-height: 150px;
+  overflow: auto;
   scrollbar-width: thin;
   scrollbar-color: #2a2a2e transparent;
 }

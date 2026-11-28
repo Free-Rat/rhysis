@@ -1,0 +1,53 @@
+/**
+ * Local `$ref` resolution shared by the schema outline and the validator:
+ * `#`, any JSON Pointer inside the document (`#/$defs/a/properties/b`, with
+ * `~0`, `~1` and percent-encoding decoded) and plain-name anchors (`#name`,
+ * matched against `$anchor`). Remote references resolve to undefined.
+ */
+
+type Obj = Record<string, unknown>
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
+const own = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key)
+
+const MAX_ANCHOR_SEARCH = 10_000
+
+function findAnchor(root: unknown, name: string): unknown {
+  const stack: unknown[] = [root]
+  for (let seen = 0; stack.length > 0 && seen < MAX_ANCHOR_SEARCH; seen++) {
+    const node = stack.pop()
+    if (Array.isArray(node)) stack.push(...node)
+    else if (isObj(node)) {
+      if (node.$anchor === name) return node
+      // `const`, `enum` and `default` hold values, not schemas.
+      for (const [key, child] of Object.entries(node)) {
+        if (key !== 'const' && key !== 'enum' && key !== 'default' && key !== 'examples') stack.push(child)
+      }
+    }
+  }
+  return undefined
+}
+
+export function resolveRef(root: unknown, ref: string): unknown {
+  if (!ref.startsWith('#')) return undefined
+  let fragment: string
+  try {
+    fragment = decodeURIComponent(ref.slice(1))
+  } catch {
+    return undefined
+  }
+  if (fragment === '') return root
+  if (!fragment.startsWith('/')) return findAnchor(root, fragment)
+  let node: unknown = root
+  for (const raw of fragment.slice(1).split('/')) {
+    const key = raw.replace(/~1/g, '/').replace(/~0/g, '~')
+    if (Array.isArray(node)) {
+      if (!/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= node.length) return undefined
+      node = node[Number(key)]
+    } else if (isObj(node) && own(node, key)) {
+      node = node[key]
+    } else {
+      return undefined
+    }
+  }
+  return node
+}

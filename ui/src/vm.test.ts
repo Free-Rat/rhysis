@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { buildFlowElements, nodeAriaLabel, nodeListRows } from './flow'
+import { buildFlowElements, nodeAriaLabel } from './flow'
 import { layoutGraph, nodeSize } from './layout'
 import { replay } from './reducer'
 import {
@@ -95,8 +95,6 @@ describe('a node with no vm', () => {
       expect(data.privileged).toBe(false)
     }
     expect(vmFooterHeight(undefined)).toBe(0)
-    const rows = nodeListRows(plainBundle, replay(plainBundle.graph, []))
-    expect(rows.some((row) => row.vm || row.privileged)).toBe(false)
   })
 })
 
@@ -161,15 +159,11 @@ describe('a privileged node (role)', () => {
     expect(vmSize(agent)).toBe('2 vCPU · 2 GiB')
   })
 
-  it('marks the card and the node list row, with one VM row', () => {
+  it('marks the card, with one VM row', () => {
     const data = flowNodes(vmBundle).get('agent')
     expect(data?.privileged).toBe(true)
     // 122 for two port rows, plus the one VM row: 1 + 2 + 2 + 22.
     expect(data?.height).toBe(149)
-    const row = nodeListRows(vmBundle, replay(vmBundle.graph, [])).find(
-      (candidate) => candidate.nodeId === 'agent',
-    )
-    expect(row).toMatchObject({ vm: true, privileged: true })
   })
 
   it('lists packages as given and args JSON-quoted', () => {

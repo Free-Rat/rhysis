@@ -10,12 +10,16 @@ export function schemaForEndpoint(
   endpoint: string,
   side: 'input' | 'output',
 ): unknown {
+  const own = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key)
   for (let i = endpoint.indexOf('.'); i !== -1; i = endpoint.indexOf('.', i + 1)) {
-    const node = bundle.nodes[endpoint.slice(0, i)]
-    if (!node) continue
+    const id = endpoint.slice(0, i)
+    if (!own(bundle.nodes, id)) continue
+    const node = bundle.nodes[id]
     const ports = side === 'input' ? node.interface.inputs : node.interface.outputs
-    const port = ports[endpoint.slice(i + 1)]
-    if (port) return bundle.schemas[port.schema]
+    const name = endpoint.slice(i + 1)
+    if (!own(ports, name)) continue
+    const port = ports[name]
+    return own(bundle.schemas, port.schema) ? bundle.schemas[port.schema] : undefined
   }
   return undefined
 }

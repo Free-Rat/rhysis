@@ -210,8 +210,18 @@
 .vv-bad {
   color: var(--failed);
 }
-.vv-bad > summary {
+.vv-bad > summary,
+.vv-partial > summary {
   cursor: pointer;
+}
+.vv-partial {
+  color: var(--privileged);
+}
+.vv-unchecked {
+  margin: 4px 0 0;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 12px;
 }
 .vv-problems {
   margin: 4px 0 0;

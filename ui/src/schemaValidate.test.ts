@@ -72,7 +72,7 @@ describe('validateAgainst', () => {
     const r = validateAgainst(issueResult, { issue: 0, branch: '', base: 'zz', extra: 1 })
     const m = messages(r)
     expect(m).toContain('value.issue must be at least 1')
-    expect(m).toContain('value.branch must be at least 1 characters')
+    expect(m).toContain('value.branch must be at least 1 character')
     expect(m).toContain('value.base does not match the pattern ^[0-9a-f]{40}$')
     expect(m).toContain('value.commit is required')
     expect(m).toContain('value.extra is not allowed here')
@@ -86,7 +86,7 @@ describe('validateAgainst', () => {
       history: [{ operation: 'nope', inputs: [] }],
     })
     const m = messages(r)
-    expect(m).toContain('value.metadata.tags[1] must be at least 1 characters')
+    expect(m).toContain('value.metadata.tags[1] must be at least 1 character')
     expect(m).toContain('value.history[0].operation must be one of "seed", "random", "square", "double", "gather"')
     expect(m).toContain('value.history[0].inputs must have at least 1 item')
     expect(messages(validateAgainst(numberRecord, { value: 1, metadata: { label: 'a', tags: ['x', 'x'] }, history: [] }))).toEqual([
@@ -108,13 +108,82 @@ describe('validateAgainst', () => {
   it('never throws, ignores unknown keywords, caps problems', () => {
     expect(validateAgainst(undefined, 1).ok).toBe(true)
     expect(validateAgainst('nonsense', 1).ok).toBe(true)
-    expect(validateAgainst({ format: 'email', foo: 1 }, 'x').ok).toBe(true)
-    expect(validateAgainst({ pattern: '(' }, 'x').ok).toBe(true)
+    expect(validateAgainst({ foo: 1 }, 'x')).toEqual({ ok: true, problems: [], unchecked: [] })
+    expect(validateAgainst({ format: 'email' }, 'x').unchecked).toEqual(['format'])
+    expect(validateAgainst({ pattern: '(' }, 'x').unchecked).toEqual(['pattern ('])
     expect(validateAgainst({ $ref: '#' }, 1).ok).toBe(true)
-    expect(validateAgainst({ $ref: '#/$defs/missing' }, 1).ok).toBe(true)
+    expect(validateAgainst({ $ref: '#/$defs/missing' }, 1).unchecked).toEqual(['reference #/$defs/missing'])
     const loop = { $defs: { a: { $ref: '#/$defs/a' } }, $ref: '#/$defs/a' }
     expect(validateAgainst(loop, 1).ok).toBe(true)
     const many = Array.from({ length: 100 }, () => 'x')
     expect(validateAgainst({ type: 'array', items: { type: 'integer' } }, many).problems).toHaveLength(20)
+  })
+
+  it('requires exactly one oneOf branch', () => {
+    const one = { oneOf: [{ type: 'integer' }, { type: 'number' }] }
+    expect(messages(validateAgainst(one, 1))).toEqual(['value matches more than one of the options, but must match exactly one'])
+    expect(validateAgainst(one, 1.5).ok).toBe(true)
+    expect(messages(validateAgainst(one, 'x'))).toEqual(['value matches none of the options'])
+  })
+
+  it('compares objects regardless of key order', () => {
+    const a = { x: 1, y: { p: [1, 2], q: 'z' } }
+    const b = { y: { q: 'z', p: [1, 2] }, x: 1 }
+    expect(validateAgainst({ const: a }, b).ok).toBe(true)
+    expect(validateAgainst({ enum: [a] }, b).ok).toBe(true)
+    expect(messages(validateAgainst({ uniqueItems: true }, [a, b]))).toEqual(['value items must be unique'])
+    expect(validateAgainst({ uniqueItems: true }, [[1, 2], [2, 1]]).ok).toBe(true)
+  })
+
+  it('checks own properties and counts characters, not UTF-16 units', () => {
+    expect(messages(validateAgainst({ required: ['constructor'] }, {}))).toEqual(['value.constructor is required'])
+    expect(validateAgainst({ maxLength: 1 }, '😀').ok).toBe(true)
+    expect(messages(validateAgainst({ minLength: 2 }, '😀'))).toEqual(['value must be at least 2 characters'])
+  })
+
+  it('checks multipleOf, not, if/then/else, contains and dependentRequired', () => {
+    expect(messages(validateAgainst({ multipleOf: 0.5 }, 1.25))).toEqual(['value must be a multiple of 0.5'])
+    expect(validateAgainst({ multipleOf: 0.1 }, 0.3).ok).toBe(true)
+    expect(messages(validateAgainst({ not: { type: 'string' } }, 'x'))).toEqual(['value matches a schema it must not match'])
+    const cond = { if: { type: 'integer' }, then: { minimum: 10 }, else: { type: 'string' } }
+    expect(messages(validateAgainst(cond, 3))).toEqual(['value must be at least 10'])
+    expect(messages(validateAgainst(cond, 1.5))).toEqual(['value expected text, got number'])
+    expect(messages(validateAgainst({ contains: { const: 2 } }, [1, 3]))).toEqual(['value must contain a matching item'])
+    expect(messages(validateAgainst({ dependentRequired: { a: ['b'] } }, { a: 1 }))).toEqual([
+      'value.b is required when a is present',
+    ])
+  })
+
+  it('applies items after prefixItems and lets patternProperties cover keys', () => {
+    const tuple = { prefixItems: [{ type: 'string' }], items: { type: 'integer' } }
+    expect(validateAgainst(tuple, ['a', 1, 2]).ok).toBe(true)
+    expect(messages(validateAgainst(tuple, ['a', 'b']))).toEqual(['value[1] expected integer, got text'])
+    const pp = { patternProperties: { '^x-': { type: 'string' } }, additionalProperties: false }
+    expect(validateAgainst(pp, { 'x-a': 'ok' }).ok).toBe(true)
+    expect(messages(validateAgainst(pp, { 'x-a': 1, b: 1 }))).toEqual([
+      'value["x-a"] expected text, got number',
+      'value.b is not allowed here',
+    ])
+  })
+
+  it('resolves nested JSON Pointer and anchor references and checks recursive schemas', () => {
+    const schema = {
+      $defs: { box: { properties: { inner: { type: 'integer' } } }, named: { $anchor: 'name', type: 'string' } },
+      properties: { a: { $ref: '#/$defs/box/properties/inner' }, b: { $ref: '#name' } },
+    }
+    expect(messages(validateAgainst(schema, { a: 'x', b: 1 }))).toEqual([
+      'value.a expected integer, got text',
+      'value.b expected text, got number',
+    ])
+    const tree = { type: 'object', properties: { n: { type: 'integer' }, kids: { type: 'array', items: { $ref: '#' } } } }
+    expect(messages(validateAgainst(tree, { n: 1, kids: [{ n: 2, kids: [{ n: 'x' }] }] }))).toEqual([
+      'value.kids[0].kids[0].n expected integer, got text',
+    ])
+  })
+
+  it('reports an evaluation limit instead of claiming a match', () => {
+    const wide = { anyOf: Array.from({ length: 300 }, () => ({ items: { anyOf: Array.from({ length: 300 }, () => ({ type: 'string' })) } })) }
+    const r = validateAgainst(wide, [1])
+    expect(r.unchecked).toContain('parts beyond the evaluation limit')
   })
 })

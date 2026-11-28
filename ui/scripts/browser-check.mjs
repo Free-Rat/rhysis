@@ -478,6 +478,14 @@ try {
     () => Number(document.getElementById('rhysis-state')?.getAttribute('data-cursor')) === 1,
   )
   check('step advances exactly one event', (await state(page)).cursor === 1)
+  // Back to the end, so the port below has received its payloads.
+  const total = Number(await page.$eval('input.replay-range', (el) => el.max))
+  await setInputValue(page, 'input.replay-range', String(total))
+  await page.waitForFunction(
+    (n) => Number(document.getElementById('rhysis-state')?.getAttribute('data-cursor')) === n,
+    {},
+    total,
+  )
 
   // ------------------------------------------------------------- inspector
   await openNode(page, 'gather')
@@ -498,8 +506,22 @@ try {
     portInspector.includes('schemas/number-record.schema.json') &&
       portInspector.includes('urn:rhysis:number-record'),
   )
-  check('port inspection lists transferred payloads', portInspector.includes('received payloads'))
+  const payloads = await page.$$eval('.inspector .value-view', (els) => els.map((el) => el.textContent ?? ''))
+  check(
+    'port inspection shows the transferred payload, parsed',
+    portInspector.includes('received payloads') && payloads.some((text) => text.includes('history')),
+    JSON.stringify(payloads).slice(0, 300),
+  )
   await shot(page, '05-inspector.png')
+  await page.click('.top-actions .tool-button')
+  await page.waitForFunction(
+    () => document.querySelector('.inspector .panel-head strong')?.textContent === 'Result',
+    { timeout: 3000 },
+  ).catch(() => undefined)
+  check(
+    'Result, pressed while a port is inspected, shows the run result',
+    (await page.$eval('.inspector .panel-head strong', (el) => el.textContent).catch(() => null)) === 'Result',
+  )
 
   // --------------------------------------------------- sidecar vs auto-layout
   await page.goto(`${base}/`, { waitUntil: 'networkidle0' })
@@ -1367,6 +1389,7 @@ try {
   await page.waitForFunction(
     () => document.querySelector('.inspector [role="tab"][aria-selected="true"]')?.textContent === 'Interface',
   )
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Interface', { timeout: 3000 }).catch(() => undefined)
   const afterRight = await page.evaluate(() => document.activeElement?.textContent)
   await page.keyboard.press('ArrowLeft')
   await page.waitForFunction(
@@ -1378,8 +1401,8 @@ try {
   )
   check(
     'ArrowRight and ArrowLeft move between the tabs and wrap around',
-    ['Overview', 'Interface'].includes(afterRight),
-    `focus after ArrowRight (it stays on the previously focused tab button; not asserted): ${afterRight}`,
+    afterRight === 'Interface',
+    `focus after ArrowRight: ${afterRight}`,
   )
   await page.keyboard.press('ArrowRight')
   await page.waitForFunction(
@@ -1521,6 +1544,11 @@ try {
       (await page.$$('.inspector .tab-body .io-row')).length > 0,
     finishedRun.slice(0, 400),
   )
+  // The tabs depend on the package fetch; wait for it before reading them.
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.inspector [role="tab"]')].some((el) => el.textContent === 'Source'),
+    { timeout: 5000 },
+  ).catch(() => undefined)
   const bundleTabs = await tabLabels(page)
   check(
     'a standalone bundle page also offers the Source and Definition tabs through /catalog/<name>',

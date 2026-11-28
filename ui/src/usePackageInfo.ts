@@ -9,27 +9,29 @@ export type PackageState =
 
 const cache = new Map<string, Promise<PackageInfo | null>>()
 
-/** Fetches a package once per page load; "unavailable" outside the server. */
+/**
+ * Fetches a package once per page load; "unavailable" outside the server. A
+ * failed request is not cached, so selecting the node again retries it.
+ */
 export function usePackageState(name: string | undefined): PackageState {
-  const [state, setState] = useState<PackageState>({ status: 'loading' })
+  // The state remembers which package it is for, so a new name never shows the old result.
+  const [state, setState] = useState<{ name: string; state: PackageState } | null>(null)
   useEffect(() => {
-    if (!name) {
-      setState({ status: 'unavailable' })
-      return
-    }
+    if (!name) return
     let cancelled = false
-    setState({ status: 'loading' })
     let pending = cache.get(name)
     if (!pending) {
       pending = getPackageInfo(name).catch(() => null)
       cache.set(name, pending)
     }
     void pending.then((info) => {
-      if (!cancelled) setState(info ? { status: 'ready', info } : { status: 'unavailable' })
+      if (!info) cache.delete(name)
+      if (!cancelled) setState({ name, state: info ? { status: 'ready', info } : { status: 'unavailable' } })
     })
     return () => {
       cancelled = true
     }
   }, [name])
-  return state
+  if (!name) return { status: 'unavailable' }
+  return state?.name === name ? state.state : { status: 'loading' }
 }

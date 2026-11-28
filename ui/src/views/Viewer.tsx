@@ -307,7 +307,19 @@ export function Viewer({
           ) : null}
         </div>
         <div className="top-actions">
-          <button type="button" className="tool-button" onClick={() => setPanelOpen((open) => !open)} aria-pressed={panelOpen && !selection}>
+          <button
+            type="button"
+            className="tool-button"
+            onClick={() => {
+              // From a node, edge or port this shows the summary; on the summary it toggles.
+              if (selection) {
+                setSelection(null)
+                setPanelWide(false)
+                setPanelOpen(true)
+              } else setPanelOpen((open) => !open)
+            }}
+            aria-pressed={panelOpen && !selection}
+          >
             {run.outputs.length > 0 ? "Result" : "Details"}
           </button>
           {onOpenOther ? (

@@ -91,10 +91,11 @@ function Permissions({ bundle, nodeId }: { bundle: Bundle; nodeId: string }) {
       <dl className="facts">
         <dt>isolation</dt>
         {vm && !isInvalidVm(vm) ? (
-          <dd>
-            declared VM, {vmSize(vm)}: network <code>{vm.network}</code>,{' '}
+          <dd className="warn">
+            requests a VM, {vmSize(vm)}: network <code>{vm.network}</code>,{' '}
             {vm.roles.length === 0 ? 'no roles' : `role ${vm.roles.join(', ')}`}
-            {vm.workspace ? ', gets the run workspace' : ''}
+            {vm.workspace ? ', the run workspace' : ''}. Not enforced: this engine runs the
+            node on the host as its own user, with that user&apos;s network and filesystem access
           </dd>
         ) : vm ? (
           <dd className="warn">a VM is declared but its spec is invalid</dd>
@@ -116,12 +117,15 @@ function Overview({
   nodeId,
   info,
   loading,
+  otherBuild,
   vm,
 }: {
   bundle: Bundle
   nodeId: string
   info: PackageInfo | null
   loading: boolean
+  /** The hash of the server's build when it is not the one this graph uses. */
+  otherBuild: string | null
   vm: ReactNode
 }) {
   const node = bundle.nodes[nodeId]
@@ -168,10 +172,12 @@ function Overview({
             </dl>
           </>
         ) : (
-          <p className="muted">
+          <p className={otherBuild ? 'warn' : 'muted'}>
             {loading
               ? 'Loading the package…'
-              : 'Command, source and definition need the rhysis server.'}
+              : otherBuild
+                ? `The server has a different build of ${node.package} (hash ${otherBuild.slice(0, 12)}) than this graph was recorded with, so its command, source and definition are not shown.`
+                : 'Command, source and definition need the rhysis server.'}
           </p>
         )}
       </section>
@@ -191,12 +197,17 @@ function Overview({
               {node.hash.slice(0, 12)}
             </code>
           </dd>
-          {info && !info.pathInfo ? (
+          {info && !info.storePath ? (
             <>
               <dt>origin</dt>
               <dd className="warn">
                 local file, not a Nix store path: not pinned, not signed; it can change between runs
               </dd>
+            </>
+          ) : info && !info.pathInfo ? (
+            <>
+              <dt>trust</dt>
+              <dd className="warn">a Nix store path; the server could not read its signatures</dd>
             </>
           ) : null}
           {info?.pathInfo ? (
@@ -208,8 +219,10 @@ function Overview({
                 {signed.length > 0
                   ? `signed by ${signed.join(', ')}`
                   : info.pathInfo.contentAddressed
-                    ? 'content-addressed'
-                    : 'built on this machine, not signed'}
+                    ? 'content-addressed, not signed'
+                    : info.pathInfo.ultimate
+                      ? 'built on this machine, not signed'
+                      : 'not signed'}
               </dd>
             </>
           ) : null}
@@ -321,6 +334,10 @@ function DefinitionTab({ info }: { info: PackageInfo }) {
               />
             </details>
           ))}
+          <p className="muted small">
+            Read from the server&apos;s checkout, not from the build: it can differ from what built
+            this package. The derivation below is the build&apos;s own record.
+          </p>
         </>
       ) : (
         <p className="muted">
@@ -420,7 +437,8 @@ function RunTab({ bundle, run, nodeId }: { bundle: Bundle; run: RunState; nodeId
   const silent: string[] = []
   for (const name of Object.keys(node.interface.inputs)) {
     // An input nothing is wired to is a run input: its value is in the run record.
-    const value = lastPayload(run.transfers[`${nodeId}.${name}`]) ?? run.inputs[`${nodeId}.${name}`]
+    const received = lastPayload(run.transfers[`${nodeId}.${name}`])
+    const value = received !== undefined ? received : run.inputs[`${nodeId}.${name}`]
     if (value !== undefined) rows.push({ key: `in-${name}`, label: `in · ${name}`, value, schema: schemaForEndpoint(bundle, `${nodeId}.${name}`, 'input') })
   }
   for (const name of Object.keys(node.interface.outputs)) {
@@ -532,7 +550,11 @@ export function NodeInspector({
 }) {
   const node = bundle.nodes[nodeId]
   const loaded = usePackageState(node?.package)
-  const info = loaded.status === 'ready' ? loaded.info : null
+  const fetched = loaded.status === 'ready' ? loaded.info : null
+  // The server serves its current build of the package; a graph recorded against
+  // another build must not be shown that build's command and source.
+  const otherBuild = fetched && node && fetched.hash !== node.hash ? fetched.hash : null
+  const info = otherBuild ? null : fetched
   const [chosen, setChosen] = useState<Tab>('overview')
 
   const available: Tab[] = ['overview', 'interface']
@@ -593,6 +615,7 @@ export function NodeInspector({
             nodeId={nodeId}
             info={info}
             loading={loaded.status === 'loading'}
+            otherBuild={otherBuild}
             vm={vm}
           />
         ) : null}

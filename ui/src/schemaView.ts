@@ -1,6 +1,8 @@
 // Pure model: turns a JSON Schema (draft 2020-12 subset) into a plain tree
 // that the UI can render without knowing anything about JSON Schema.
 
+import { resolveRef } from './schemaRef'
+
 export type SchemaKind =
   | 'string'
   | 'integer'
@@ -40,6 +42,9 @@ export interface SchemaNode {
 }
 
 const MAX_DEPTH = 24
+/** Outline nodes per schema; shared definitions reached from many places stay bounded. */
+const MAX_NODES = 2000
+let nodesLeft = MAX_NODES
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -88,21 +93,12 @@ const base = (kind: SchemaKind, summary: string, extra: Partial<SchemaNode> = {}
 })
 
 export function describeSchema(schema: unknown): SchemaNode {
+  nodesLeft = MAX_NODES
   try {
     return walk(schema, schema, 0, [])
   } catch (error) {
     return base('any', 'any value', { note: `could not parse schema: ${String(error)}` })
   }
-}
-
-function resolveRef(root: unknown, ref: string): unknown {
-  if (ref === '#') return root
-  const m = /^#\/(\$defs|definitions)\/(.+)$/.exec(ref)
-  if (!m || !isObj(root)) return undefined
-  const defs = root[m[1]]
-  if (!isObj(defs)) return undefined
-  const key = m[2].replace(/~1/g, '/').replace(/~0/g, '~')
-  return Object.prototype.hasOwnProperty.call(defs, key) ? defs[key] : undefined
 }
 
 function walk(schema: unknown, root: unknown, depth: number, refStack: string[]): SchemaNode {
@@ -111,6 +107,9 @@ function walk(schema: unknown, root: unknown, depth: number, refStack: string[])
   if (!isObj(schema)) return base('any', 'any value', { note: 'schema is not an object' })
   if (depth > MAX_DEPTH) {
     return base('unresolved', 'nested too deeply', { note: 'depth limit reached', recursive: true })
+  }
+  if (--nodesLeft < 0) {
+    return base('unresolved', 'not shown', { note: 'the schema is too large to outline in full' })
   }
 
   const title = str(schema.title)
@@ -249,7 +248,7 @@ function describeObject(s: Obj, meta: Partial<SchemaNode>, next: (x: unknown) =>
   }))
   // Required names with no declared schema still matter.
   for (const name of required) {
-    if (!(name in props)) properties.push({ name, required: true, node: base('any', 'any value') })
+    if (!Object.prototype.hasOwnProperty.call(props, name)) properties.push({ name, required: true, node: base('any', 'any value') })
   }
   properties.sort((a, b) => Number(b.required) - Number(a.required)) // stable: keeps declared order
   const node = base('object', 'object', { ...meta, properties })

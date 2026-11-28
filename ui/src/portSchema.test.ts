@@ -21,5 +21,8 @@ describe('schemaForEndpoint', () => {
   it('returns undefined for unknown endpoints', () => {
     expect(schemaForEndpoint(bundle, 'nope.x', 'input')).toBeUndefined()
     expect(schemaForEndpoint(bundle, 'nodot', 'output')).toBeUndefined()
+    expect(schemaForEndpoint(bundle, 'constructor.value', 'input')).toBeUndefined()
+    const [nodeId] = Object.keys(bundle.nodes)
+    expect(schemaForEndpoint(bundle, `${nodeId}.toString`, 'output')).toBeUndefined()
   })
 })

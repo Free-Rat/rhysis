@@ -257,6 +257,7 @@ export function Inspector({ bundle, run, selection, onSelect, onClose, summary, 
     case 'node':
       body = (
         <NodeInspector
+          key={selection.nodeId}
           bundle={bundle}
           run={run}
           nodeId={selection.nodeId}

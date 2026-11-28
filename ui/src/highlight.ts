@@ -162,12 +162,25 @@ function pyString(s: string, q: number, start: number, o: Out): number {
   return end
 }
 
-/** Matching `}` for a `${` at i; returns end (exclusive) or s.length. */
+/**
+ * Matching `}` for a `${` at i; returns end (exclusive) or s.length. Braces
+ * inside "strings" and comments do not count.
+ */
 function scanInterp(s: string, i: number): number {
   let depth = 0
   for (let j = i; j < s.length; j++) {
-    if (s[j] === '{') depth++
-    else if (s[j] === '}' && --depth === 0) return j + 1
+    const c = s[j]
+    if (c === '"') {
+      // skip to the closing quote, past escapes
+      for (j++; j < s.length && s[j] !== '"'; j++) if (s[j] === '\\') j++
+    } else if (c === '#') {
+      const nl = s.indexOf('\n', j)
+      j = nl < 0 ? s.length : nl
+    } else if (c === '/' && s[j + 1] === '*') {
+      const close = s.indexOf('*/', j + 2)
+      j = close < 0 ? s.length : close + 1
+    } else if (c === '{') depth++
+    else if (c === '}' && --depth === 0) return j + 1
   }
   return s.length
 }

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { highlight } from '../highlight'
-import { validateAgainst } from '../schemaValidate'
+import { type Validation as Result, validateAgainst } from '../schemaValidate'
 import { type SchemaNode, type SchemaProperty, describeSchema } from '../schemaView'
 import type { JsonValue } from '../types'
 import { type ValueNode, describeValue } from '../valueView'
@@ -123,7 +123,7 @@ function objectEntries(node: ValueNode, sn: SchemaNode | undefined): { entries: 
     if (child) {
       entries.push({ key: p.name, node: child, schema: p.node, description: p.node.description })
       byKey.delete(p.name)
-    } else if (p.required) missing.push(p)
+    } else if (p.required && !node.more) missing.push(p) // with keys cut off, absence is not known here
   }
   const forbidden = sn?.additional === 'forbidden'
   for (const [key, child] of byKey) {
@@ -248,9 +248,16 @@ function Parsed({ node, depth, path, sn }: { node: ValueNode; depth: number; pat
   return <Body node={node} depth={depth} path={path} sn={sn} />
 }
 
-function Validation({ schema, value }: { schema: unknown; value: JsonValue }) {
-  const result = useMemo(() => validateAgainst(schema, value), [schema, value])
-  if (result.ok) return <p className="vv-valid vv-ok">✓ matches the schema</p>
+function Validation({ result }: { result: Result }) {
+  if (result.ok && result.unchecked.length === 0) return <p className="vv-valid vv-ok">✓ matches the schema</p>
+  if (result.ok) {
+    return (
+      <details className="vv-valid vv-partial">
+        <summary>no problems found, but not every rule was checked</summary>
+        <p className="vv-unchecked">Not checked: {result.unchecked.join(', ')}</p>
+      </details>
+    )
+  }
   const n = result.problems.length
   const count = n >= 20 ? '20 or more problems' : `${n} ${n === 1 ? 'problem' : 'problems'}`
   return (
@@ -263,6 +270,7 @@ function Validation({ schema, value }: { schema: unknown; value: JsonValue }) {
           </li>
         ))}
       </ul>
+      {result.unchecked.length > 0 ? <p className="vv-unchecked">Not checked: {result.unchecked.join(', ')}</p> : null}
     </details>
   )
 }
@@ -290,12 +298,10 @@ export function ValueView({
     () => describeValue(value, { textOnly: sn?.kind === 'string' }),
     [value, sn],
   )
+  const result = useMemo(() => (withSchema ? validateAgainst(schema, value) : undefined), [schema, value, withSchema])
   const bad = useMemo(
-    () =>
-      new Set(
-        withSchema && typeof value !== 'string' ? validateAgainst(schema, value).problems.map((p) => p.path) : [],
-      ),
-    [schema, value, withSchema],
+    () => new Set(result && typeof value !== 'string' ? result.problems.map((p) => p.path) : []),
+    [result, value],
   )
   const [showRaw, setShowRaw] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -318,7 +324,7 @@ export function ValueView({
     )
   }
 
-  const validation = withSchema ? <Validation schema={schema} value={value} /> : null
+  const validation = result ? <Validation result={result} /> : null
   const contract = withSchema ? (
     <details className="vv-schema">
       <summary>Schema</summary>
