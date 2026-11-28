@@ -1273,7 +1273,7 @@ try {
         chip.top >= bar.top - 0.5 &&
         chip.bottom <= bar.bottom + 0.5
       const title = document.querySelector('.top-title strong')
-      const badges = [...document.querySelectorAll('.graph-vm-chip > .topo-chip')].map((el) => {
+      const badges = [...document.querySelectorAll('.graph-vm-chip > .topo-chip, .graph-vm-chip > .vm-size')].map((el) => {
         const r = el.getBoundingClientRect()
         return {
           text: el.textContent,
