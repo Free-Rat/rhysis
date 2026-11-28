@@ -185,25 +185,32 @@
               case "$cmd" in run | check | serve) ;; *) echo "$usage" >&2; exit 1 ;; esac
               args=("$@")
               state="''${XDG_STATE_HOME:-$HOME/.local/state}/rhysis/local"
+              for i in "''${!args[@]}"; do
+                value=''${args[$((i + 1))]:-}
+                case "''${args[$i]}" in
+                  --catalog) echo "rhysis-local builds the catalog itself; drop --catalog" >&2; exit 1 ;;
+                  --listen)
+                    # The server has no authentication and runs local nodes with this
+                    # user's environment, so it listens on a literal loopback IP only
+                    # (a hostname would be resolved by the server).
+                    host=
+                    if [[ $value =~ ^(\[([0-9a-fA-F:]+)\]|([0-9.]+)):[0-9]{1,5}$ ]]; then
+                      host=''${BASH_REMATCH[2]}''${BASH_REMATCH[3]}
+                    fi
+                    loopback='import ipaddress, sys; sys.exit(not ipaddress.ip_address(sys.argv[1]).is_loopback)'
+                    if [ -z "$host" ] || ! python3 -c "$loopback" "$host" 2>/dev/null; then
+                      echo "rhysis-local serve listens on a loopback IP only (127.0.0.1:PORT or [::1]:PORT)" >&2
+                      exit 1
+                    fi ;;
+                  --state-dir) state=$value ;;
+                esac
+              done
               if [ "$cmd" = serve ]; then
-                # The server has no authentication and runs local nodes with this
-                # user's environment, so it listens on a literal loopback address only.
-                for i in "''${!args[@]}"; do
-                  value=''${args[$((i + 1))]:-}
-                  case "''${args[$i]}" in
-                    --listen)
-                      [[ $value =~ ^(127\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\]):[0-9]+$ ]] || {
-                        echo "rhysis-local serve listens on a loopback IP only (127.x.x.x:PORT or [::1]:PORT)" >&2
-                        exit 1
-                      } ;;
-                    --state-dir) state=$value ;;
-                  esac
-                done
                 # One server per state directory: a starting server fails the
                 # running records it finds, which would break another server's runs.
                 mkdir -p "$state"
-                exec {lock}>"$state/.rhysis-local.lock"
-                flock -n "$lock" || { echo "another rhysis-local serve uses $state" >&2; exit 1; }
+                exec 9>>"$state/.rhysis-local.lock"
+                flock -n 9 || { echo "another rhysis-local serve uses $state" >&2; exit 1; }
               fi
               snapshot=$(mktemp -d -t rhysis-local.XXXXXX)
               trap 'rm -rf "$snapshot"' EXIT
@@ -222,7 +229,9 @@
               # The command runs in its own process group (job control); a signal
               # stops the whole group, and the snapshot goes only once it is empty.
               set -m
-              "''${command[@]}" < /dev/null &
+              # fd 9 is the serve lock: the launcher holds it, so a detached process
+              # started by a node cannot keep it after the launcher exits.
+              "''${command[@]}" < /dev/null 9>&- &
               group=$!
               stop() { kill -TERM -- "-$group" 2>/dev/null || true; }
               trap stop INT TERM HUP

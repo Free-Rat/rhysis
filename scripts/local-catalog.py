@@ -24,7 +24,10 @@ from pathlib import Path
 
 INTERFACE_KEYS = {"protocol", "execution", "inputs", "outputs", "label", "description", "category"}
 PORT_KEYS = {"schema", "required", "description"}
-SCHEMA_NAME = re.compile(r"[A-Za-z0-9_-]+\Z")
+# The engine's rules for names (validation.rs valid_name), ports and file size.
+NAME = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+MAX_PORTS = 16
+MAX_BYTES = 1024 * 1024
 
 
 def fail(message):
@@ -48,10 +51,14 @@ def check_interface(name, interface):
         ports = interface.get(side)
         if not isinstance(ports, dict):
             fail(f"{name}: {side} must be an object")
+        if len(ports) > MAX_PORTS:
+            fail(f"{name}: at most {MAX_PORTS} {side}")
         for port_name, port in ports.items():
             where = f"{name}: {side}.{port_name}"
+            if not NAME.match(port_name):
+                fail(f"{where}: port names are letters, digits, - and _")
             schema = port.get("schema") if isinstance(port, dict) else None
-            if not isinstance(schema, str) or not SCHEMA_NAME.match(schema):
+            if not isinstance(schema, str) or not NAME.match(schema):
                 fail(f"{where} needs a schema name (letters, digits, - and _)")
             unknown = set(port) - PORT_KEYS
             if unknown:
@@ -73,6 +80,8 @@ def main():
 
     for directory in map(Path, node_dirs):
         name = directory.name
+        if not NAME.match(name):
+            fail(f"{directory}: package names are letters, digits, - and _")
         if name in built:
             fail(f"{directory}: {name!r} is a built package; rename the directory")
         if name in catalog:
@@ -103,7 +112,14 @@ def main():
         executable = target / "node"
         shutil.copy2(source, executable)
         resolved = target / "interface.json"
-        resolved.write_text(json.dumps(interface, sort_keys=True))
+        try:
+            # Strict UTF-8, as the engine reads it (no lone surrogates).
+            encoded = json.dumps(interface, sort_keys=True, ensure_ascii=False).encode()
+        except UnicodeEncodeError:
+            fail(f"{name}: interface.json has text that is not valid UTF-8")
+        if len(encoded) > MAX_BYTES:
+            fail(f"{name}: the resolved interface is over {MAX_BYTES} bytes")
+        resolved.write_bytes(encoded)
         digest = hashlib.sha256(executable.read_bytes() + raw).hexdigest()
         catalog[name] = {
             "executable": str(executable.resolve()),

@@ -347,11 +347,14 @@ curl -s -H 'content-type: application/json' --data @graphs/local-toy.json \
   http://127.0.0.1:3000/graphs       # {"id": ..., "link": "/graphs/<id>/view"}
 ```
 
-`serve` accepts only a literal loopback `--listen` (`127.x.x.x:PORT` or
+`serve` accepts only a literal loopback IP in `--listen` (`127.0.0.1:PORT` or
 `[::1]:PORT`): the server has no authentication and nodes run with the caller's
 environment, so do not forward or proxy its port either. It keeps its state in
 `$XDG_STATE_HOME/rhysis/local`, apart from the ordinary server, and holds a lock
-on its state directory, so a second `serve` needs another `--state-dir`.
+on its state directory, so a second `serve` needs another `--state-dir`. Run
+views are rebuilt from the current catalog, so after a restart an edited node
+shows its new interface in old runs, and a run of a removed or renamed node no
+longer opens; use a separate `--state-dir` for experiments you want to keep.
 
 `graphs/local-toy.json` reads a Forgejo issue through `scripts/forgejo-api.sh`
 (the local tea login; `FORGEJO_HOST`, `FORGEJO_REPO` and `TEA_CONFIG` select

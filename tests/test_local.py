@@ -125,12 +125,20 @@ class Local(unittest.TestCase):
             ("streaming", {"execution": "streaming"}),
             ("escape", {"outputs": {"out": {"schema": "../text"}}}),
             ("absolute", {"outputs": {"out": {"schema": "/etc/passwd"}}}),
+            ("portname", {"outputs": {"o.ut": {"schema": "text"}}}),
+            ("manyports", {"outputs": {f"o{i}": {"schema": "text"} for i in range(17)}}),
+            ("surrogate", {"label": "\ud800"}),
         ):
             base = {"protocol": 1, "execution": "one-shot", "inputs": {},
                     "outputs": {"out": {"schema": "text"}}}
             result = self.merge(self.add_node(name, "", {**base, **interface}))
             self.assertNotEqual(result.returncode, 0, name)
             self.assertIn(f"{name}:", result.stderr)
+
+    def test_rejects_an_invalid_package_name(self):
+        result = self.merge(self.text_node("has space"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("package names", result.stderr)
 
     def test_accepts_null_presentation_metadata(self):
         directory = self.add_node("quiet", "", {
@@ -169,6 +177,10 @@ class Local(unittest.TestCase):
 
     def test_toy_graph_through_the_engine(self):
         path, env, inputs = self.toy()
+        # An inherited GIT_DIR must not redirect git-log away from log.repo.
+        other = self.root / "other"
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        env["GIT_DIR"] = str(other / ".git")
         flags = [arg for port, value in inputs.items() for arg in ("--input", port, json.dumps(value))]
         result = subprocess.run(
             [args.engine, "run", args.graph, "--catalog", str(path), *flags],

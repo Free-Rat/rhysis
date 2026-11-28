@@ -6,10 +6,14 @@ import sys
 
 inputs = {m["port"]: m["data"] for m in map(json.loads, sys.stdin)}
 repo = inputs["repo"]
+if not repo.strip():
+    sys.exit("log.repo must be a repository path")
 command = ["git", "-C", repo, "log", "--no-show-signature", "--oneline", "-n", "5"]
 print("running: " + " ".join(command), file=sys.stderr, flush=True)
-# No lazy fetch from a partial clone's promisor remote: this node only reads.
-env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+# Only log.repo selects the repository (no inherited GIT_DIR and the like), and
+# no lazy fetch from a partial clone's promisor remote: this node only reads.
+env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+env["GIT_NO_LAZY_FETCH"] = "1"
 result = subprocess.run(command, stdout=subprocess.PIPE, text=True, env=env)
 if result.returncode:
     sys.exit(f"git failed with {result.returncode}")
