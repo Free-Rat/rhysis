@@ -860,7 +860,14 @@ try {
       wrapperSpace[selector] = 'missing'
       continue
     }
-    await page.$eval(selector, (el) => el.focus())
+    const focused = await page.$eval(selector, (el) => {
+      el.focus()
+      return document.activeElement === el
+    })
+    if (!focused) {
+      wrapperSpace[selector] = 'not focused'
+      continue
+    }
     await page.keyboard.press('Space')
     await sleep(500)
     wrapperSpace[selector] = (await state(page)).cursor

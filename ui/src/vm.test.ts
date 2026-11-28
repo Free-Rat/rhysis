@@ -584,6 +584,23 @@ describe('review round 6 edge cases', () => {
     expect(text).toMatch(/… \(cut at 100 characters\)$/)
   })
 
+  it('stops the parent too when a nested key fills the text exactly', () => {
+    let siblingRead = false
+    const parent = new Proxy(
+      { a: { ['k'.repeat(81)]: 1 }, b: 2 },
+      {
+        get(target, key, receiver) {
+          if (key === 'b') siblingRead = true
+          return Reflect.get(target, key, receiver)
+        },
+      },
+    )
+    // '{\n  "a": ' is 9 characters and '{\n    "<key>": ' 10 plus the key: 100.
+    const text = previewJson(parent, 16, 100)
+    expect(siblingRead).toBe(false)
+    expect(text).toMatch(/… \(cut at 100 characters\)$/)
+  })
+
   it('quotes unknown field names, so blank ones stay visible', () => {
     const vm = parseVmSpec({
       ...rawSpec({ entrypoint: { path: BIN, args: [], x: 1 } }),
