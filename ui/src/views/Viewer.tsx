@@ -57,11 +57,13 @@ export function Viewer({
 
   const graphVm = bundle.graph.vm
   const graphVmPrivileged = isPrivileged(graphVm)
-  const graphVmSummary = graphVm
+  // The chip's accessible name starts with its visible text (label in name).
+  const graphVmName = graphVm
     ? [
-        isInvalidVm(graphVm) ? 'invalid VM spec' : vmSize(graphVm),
         ...(graphVmPrivileged ? ['privileged'] : []),
-      ].join(', ')
+        'graph VM',
+        isInvalidVm(graphVm) ? 'invalid VM spec' : vmSize(graphVm),
+      ].join(' ') + ': show the spec in the inspector'
     : ''
   // Clearing the selection shows the graph VM in the inspector; focus follows.
   const [graphVmFocus, setGraphVmFocus] = useState(0)
@@ -273,7 +275,7 @@ export function Viewer({
             <button
               type="button"
               className={`graph-vm-chip ${graphVmPrivileged ? 'privileged privileged-edge' : 'plain'}`}
-              aria-label={`Show the graph VM spec (${graphVmSummary})`}
+              aria-label={graphVmName}
               title="Show the graph VM spec in the inspector"
               onClick={showGraphVm}
             >

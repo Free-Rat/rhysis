@@ -113,13 +113,19 @@ function VmFooter({ vm }: { vm: VmDeclaration }) {
             <span className="vm-grant">see the inspector</span>
           ) : (
             <>
-              <span className="vm-grant">
-                <span className="muted">roles</span>
-                <span className="vm-grant-name">{grants.role}</span>
-                {grants.moreRoles > 0 ? (
-                  <span className="vm-grant-more">+{grants.moreRoles}</span>
-                ) : null}
-              </span>
+              {grants.role === null ? (
+                <span className="vm-grant">
+                  <span className="muted">no roles</span>
+                </span>
+              ) : (
+                <span className="vm-grant">
+                  <span className="muted">roles</span>
+                  <span className="vm-grant-name">{grants.role}</span>
+                  {grants.moreRoles > 0 ? (
+                    <span className="vm-grant-more">+{grants.moreRoles}</span>
+                  ) : null}
+                </span>
+              )}
               <span className="vm-grant">
                 <span className="muted">net</span>
                 <span className="vm-grant-name">{grants.network}</span>

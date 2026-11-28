@@ -537,9 +537,10 @@ try {
     JSON.stringify(cards.agent),
   )
   check(
-    'a node privileged by network only is labelled and shows its network',
+    'a node privileged by network only is labelled and shows its network and no roles',
     Boolean(cards.checkout?.privileged && cards.checkout.labelled) &&
-      cards.checkout.vm.includes('forgejo'),
+      cards.checkout.vm.includes('forgejo') &&
+      cards.checkout.vm.includes('no roles'),
     JSON.stringify(cards.checkout),
   )
   check(
@@ -585,6 +586,20 @@ try {
     refusals.every((refusal) => refusal.status === 409 && refusal.body.includes('view-only')),
     JSON.stringify(refusals),
   )
+  const redirects = []
+  for (const id of ['vm-demo', vmDemoHash]) {
+    for (const tail of ['', '/', '//']) {
+      const response = await fetch(`${base}/graphs/${id}/view${tail}`, { redirect: 'manual' })
+      redirects.push({ id, tail, status: response.status, location: response.headers.get('location') })
+    }
+  }
+  check(
+    'the VM demo view redirects to the bundle viewer by alias and hash, with any trailing slashes',
+    redirects.every(
+      (r) => r.status === 302 && r.location === '/?bundle=examples/vm.bundle.json',
+    ),
+    JSON.stringify(redirects),
+  )
 
   const graphChip = await page.$eval('.graph-vm-chip', (el) => ({
     text: el.textContent ?? '',
@@ -592,11 +607,12 @@ try {
     hatched: el.classList.contains('privileged-edge'),
   }))
   check(
-    'the graph VM shows in the header, labelled privileged and hatched, named by what it does',
+    'the graph VM shows in the header, labelled privileged and hatched, named by its visible text and what it does',
     graphChip.text.includes('graph VM') &&
       graphChip.text.includes('privileged') &&
       graphChip.hatched &&
-      graphChip.name.startsWith('Show the graph VM spec'),
+      graphChip.name.startsWith('privileged graph VM ') &&
+      graphChip.name.endsWith(': show the spec in the inspector'),
     JSON.stringify(graphChip),
   )
   const graphInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
@@ -660,6 +676,25 @@ try {
     'Space, Home and End are not swallowed without a replay; End scrolls the inspector',
     scrollable && scrolledTo > 0 && keys.length === 3 && keys.every((key) => !key.prevented),
     JSON.stringify({ scrollable, scrolledTo, keys }),
+  )
+  // Outside the inspector too: with no replay, Home and End on the page are
+  // not taken as replay shortcuts.
+  await page.evaluate(() => {
+    document.activeElement?.blur()
+    window.__keys = []
+  })
+  await page.keyboard.press('Home')
+  await page.keyboard.press('End')
+  const pageKeys = await page.evaluate(() => ({
+    keys: window.__keys,
+    focus: document.activeElement?.tagName,
+  }))
+  check(
+    'Home and End on the page are not swallowed without a replay',
+    pageKeys.focus === 'BODY' &&
+      pageKeys.keys.length === 2 &&
+      pageKeys.keys.every((key) => !key.prevented),
+    JSON.stringify(pageKeys),
   )
   await page.setViewport({ width: 1680, height: 1000 })
 
@@ -891,6 +926,8 @@ try {
         { from: [wide, 'out'], to: ['skipper', 'in0'] },
         { from: ['skipper', 'out'], to: ['plain', 'in0'] },
       ],
+      // A privileged graph VM next to a long title (the file name).
+      vm: stressSpec,
     },
     nodes: {
       [wide]: {
@@ -920,7 +957,10 @@ try {
       { type: 'run.finished', run: 's', timestamp: 6, status: 'ok', outputs: [] },
     ],
   }
-  const stressFile = join(shotsDir, 'stress.bundle.json')
+  const stressFile = join(
+    shotsDir,
+    `stress-bundle-with-a-deliberately-long-file-name-${'0123456789'.repeat(18)}.bundle.json`,
+  )
   writeFileSync(stressFile, JSON.stringify(stress))
   await page.goto(`${base}/`, { waitUntil: 'networkidle0' })
   const [stressInput] = await page.$$('.drop-zone input[type=file]')
@@ -932,6 +972,28 @@ try {
       return el && JSON.parse(el.getAttribute('data-nodes') ?? '{}').skipper === 'skipped'
     },
     { timeout: 15000 },
+  )
+  // With a replay loaded, Space on the graph VM chip opens the spec and leaves
+  // the replay alone.
+  await page.waitForFunction(
+    () => {
+      const el = document.getElementById('rhysis-state')
+      return el && el.getAttribute('data-cursor') === el.getAttribute('data-total')
+    },
+    { timeout: 15000 },
+  )
+  const beforeChipSpace = (await state(page)).cursor
+  await page.focus('.graph-vm-chip')
+  await page.keyboard.press('Space')
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  const afterChipSpace = {
+    cursor: (await state(page)).cursor,
+    focus: await page.evaluate(() => document.activeElement?.id),
+  }
+  check(
+    'Space on the graph VM chip during a replay opens the spec without touching the replay',
+    afterChipSpace.cursor === beforeChipSpace && afterChipSpace.focus === 'graph-vm-heading',
+    JSON.stringify({ beforeChipSpace, afterChipSpace }),
   )
   const stressCards = await cardGeometry(page)
   checkGeometry('stress bundle (16 ports, long labels, invalid spec, no vm)', stressCards, declaredPorts(stress))
@@ -1014,7 +1076,35 @@ try {
     ),
     JSON.stringify({ wideRow, narrowWideRow }),
   )
+  // A long title (the file name) truncates; the graph VM chip next to it keeps
+  // its privileged label and badge whole.
+  const headerFit = () =>
+    page.evaluate(() => {
+      const chip = document.querySelector('.graph-vm-chip').getBoundingClientRect()
+      const title = document.querySelector('.top-title strong')
+      const badges = [...document.querySelectorAll('.graph-vm-chip > .topo-chip')].map((el) => {
+        const r = el.getBoundingClientRect()
+        return {
+          text: el.textContent,
+          inside: r.width > 0 && r.left >= chip.left - 0.5 && r.right <= chip.right + 0.5,
+          whole: el.scrollWidth <= el.clientWidth,
+        }
+      })
+      return { titleTruncated: title.scrollWidth > title.clientWidth, badges }
+    })
+  const narrowHeader = await headerFit()
   await page.setViewport({ width: 1680, height: 1000 })
+  const wideHeader = await headerFit()
+  check(
+    'at 1000 px a long title truncates, and at both widths the graph VM chip keeps its privileged label and badge whole',
+    narrowHeader.titleTruncated &&
+      [wideHeader, narrowHeader].every(
+        (header) =>
+          header.badges.length === 2 &&
+          header.badges.every((badge) => badge.inside && badge.whole),
+      ),
+    JSON.stringify({ wideHeader, narrowHeader }),
+  )
   const brokenFooter = await page.$eval('.node-card[data-node-id="broken"] .node-vm', (el) => el.textContent)
   check(
     'an invalid spec shows as invalid and privileged on its card, with no made-up values',
@@ -1042,7 +1132,13 @@ try {
   )
   await page.setViewport({ width: 1680, height: 1000 })
   await page.click(`.node-card[data-node-id="${wide}"] .node-head`)
-  await page.waitForFunction(() => document.querySelector('.inspector')?.textContent?.includes('VM spec'))
+  await page.waitForFunction(
+    (id) =>
+      document.getElementById('rhysis-state')?.getAttribute('data-selected')?.includes(id) &&
+      !document.querySelector('.inspector')?.textContent?.includes('invalid VM spec'),
+    {},
+    wide,
+  )
   const argsText = await page.$eval('.inspector', (el) => el.innerText)
   check(
     'args keep doubled spaces and empty values visible in the inspector',

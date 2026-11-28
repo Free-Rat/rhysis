@@ -6,14 +6,13 @@ import {
   type JsonSchema,
   type Port,
   type InvalidVmSpec,
-  type JsonValue,
   type VmDeclaration,
   type VmSpec,
   isInvalidVm,
   edgeId,
   endpointId,
 } from '../types'
-import { GRAPH_VM_HEADING_ID, isPrivileged, privilegeReasons, vmFacts } from '../vm'
+import { GRAPH_VM_HEADING_ID, isPrivileged, previewJson, privilegeReasons, vmFacts } from '../vm'
 import { InvalidVmBadge, PrivilegedBadge } from './VmBadges'
 import { JsonBlock, formatTimestamp } from './JsonBlock'
 
@@ -143,7 +142,7 @@ function InvalidVmDetail({ vm }: { vm: InvalidVmSpec }) {
         ))}
       </ul>
       <h4>as written</h4>
-      <JsonBlock value={(vm.raw ?? null) as JsonValue} />
+      <pre className="json-block">{previewJson(vm.raw ?? null)}</pre>
     </>
   )
 }

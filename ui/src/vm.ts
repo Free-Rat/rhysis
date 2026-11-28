@@ -77,10 +77,12 @@ export function vmSize(spec: VmSpec): string {
 /**
  * The card's grants for a privileged spec. Roles show as the first one and a
  * count of the rest (`majtek` `+2`), kept apart so only the name truncates.
+ * `role` is null when the spec declares no roles, so an empty list never
+ * reads like a role named `none`.
  */
-export function vmGrants(spec: VmSpec): { role: string; moreRoles: number; network: string } {
+export function vmGrants(spec: VmSpec): { role: string | null; moreRoles: number; network: string } {
   return {
-    role: spec.roles[0] ?? 'none',
+    role: spec.roles[0] ?? null,
     moreRoles: Math.max(0, spec.roles.length - 1),
     network: spec.network,
   }
@@ -125,4 +127,52 @@ export function vmFacts(spec: VmSpec): VmFact[] {
     fact('roles', { list: spec.roles, code: true }),
     fact('workspace', { value: spec.workspace ? 'yes' : 'no' }),
   ]
+}
+
+/** Limits for showing an invalid `vm` as written. */
+export const RAW_PREVIEW_DEPTH = 16
+export const RAW_PREVIEW_CHARS = 4000
+
+/**
+ * Pretty-printed JSON of an invalid `vm`, bounded while it is built: nesting
+ * past `maxDepth` shows as `…`, and the text stops after about `maxChars`
+ * with a note. JSON.stringify alone would throw on a deeply nested value
+ * (JSON.parse accepts far deeper input) and render any size in full.
+ */
+export function previewJson(
+  value: unknown,
+  maxDepth = RAW_PREVIEW_DEPTH,
+  maxChars = RAW_PREVIEW_CHARS,
+): string {
+  let out = ''
+  let full = false
+  const emit = (text: string) => {
+    if (full) return
+    out += text
+    if (out.length > maxChars) full = true
+  }
+  const walk = (node: unknown, depth: number, indent: string) => {
+    if (full) return
+    if (node === null || typeof node !== 'object') {
+      emit(JSON.stringify(node) ?? 'null')
+      return
+    }
+    const isList = Array.isArray(node)
+    const entries: [string | null, unknown][] = isList
+      ? node.map((item): [null, unknown] => [null, item])
+      : Object.entries(node)
+    const [open, close] = isList ? ['[', ']'] : ['{', '}']
+    if (entries.length === 0) return emit(open + close)
+    if (depth >= maxDepth) return emit(`${open}…${close}`)
+    const inner = `${indent}  `
+    emit(open)
+    entries.forEach(([key, item], index) => {
+      emit(`\n${inner}${key === null ? '' : `${JSON.stringify(key)}: `}`)
+      walk(item, depth + 1, inner)
+      if (index < entries.length - 1) emit(',')
+    })
+    emit(`\n${indent}${close}`)
+  }
+  walk(value, 0, '')
+  return full ? `${out.slice(0, maxChars)}\n… (cut at ${maxChars} characters)` : out
 }

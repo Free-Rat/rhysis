@@ -18,6 +18,7 @@ import {
   formatMiB,
   formatSeconds,
   isPrivileged,
+  previewJson,
   privilegeReasons,
   vmFacts,
   vmFooterHeight,
@@ -189,7 +190,9 @@ describe('a privileged node (role)', () => {
     const many = spec({ roles: ['majtek', 'deploy', 'audit'], network: 'forgejo' })
     expect(privilegeReasons(many)).toEqual(['roles majtek, deploy, audit', 'network forgejo'])
     expect(vmGrants(many)).toEqual({ role: 'majtek', moreRoles: 2, network: 'forgejo' })
-    expect(vmGrants(spec({ network: 'forgejo' }))).toMatchObject({ role: 'none', moreRoles: 0 })
+    expect(vmGrants(spec({ network: 'forgejo' }))).toMatchObject({ role: null, moreRoles: 0 })
+    // A role literally named none is still a role, distinct from no roles.
+    expect(vmGrants(spec({ roles: ['none'] }))).toMatchObject({ role: 'none', moreRoles: 0 })
   })
 })
 
@@ -199,7 +202,7 @@ describe('a privileged node (network only)', () => {
   it('is privileged by its network profile with no role', () => {
     expect(checkout.roles).toEqual([])
     expect(privilegeReasons(checkout)).toEqual(['network forgejo'])
-    expect(vmGrants(checkout)).toEqual({ role: 'none', moreRoles: 0, network: 'forgejo' })
+    expect(vmGrants(checkout)).toEqual({ role: null, moreRoles: 0, network: 'forgejo' })
     expect(flowNodes(vmBundle).get('checkout')?.privileged).toBe(true)
     expect(flowNodes(vmBundle).get('checkout')?.height).toBe(159)
   })
@@ -447,5 +450,51 @@ describe('values JSON.parse lets through but serde refuses', () => {
     ])
     expect(problemsOf({ entrypoint: { path, args: ['a\udc00'] } })).toHaveLength(1)
     expect(isInvalidVm(parseVmSpec(rawSpec({ entrypoint: { path, args: ['🦀'] } })))).toBe(false)
+  })
+})
+
+describe('an invalid vm as written', () => {
+  it('pretty-prints like JSON.stringify for an ordinary value', () => {
+    const raw = { version: 2, roles: ['a', 'b'], entrypoint: {}, packages: [], name: 'x"y' }
+    expect(previewJson(raw)).toBe(JSON.stringify(raw, null, 2))
+    expect(previewJson('a string')).toBe('"a string"')
+    expect(previewJson(null)).toBe('null')
+  })
+
+  it('stops at a nesting depth instead of throwing', () => {
+    const deep = JSON.parse(`${'['.repeat(20000)}0${']'.repeat(20000)}`)
+    expect(() => JSON.stringify(deep)).toThrow()
+    const text = previewJson(deep, 3)
+    expect(text).toBe('[\n  [\n    [\n      […]\n    ]\n  ]\n]')
+  })
+
+  it('cuts a huge value and says so', () => {
+    const text = previewJson({ roles: Array.from({ length: 100_000 }, () => 'role') }, 16, 100)
+    expect(text.length).toBeLessThan(200)
+    expect(text).toMatch(/… \(cut at 100 characters\)$/)
+  })
+
+  it('cuts a huge value quoted in a problem', () => {
+    const vm = parseVmSpec(rawSpec({ roles: ['X'.repeat(100_000)] }))
+    expect(isInvalidVm(vm)).toBe(true)
+    if (!isInvalidVm(vm)) return
+    const problem = vm.problems.find((p) => p.startsWith('roles entry'))
+    expect(problem).toBe(`roles entry "${'X'.repeat(200)}…" is not a valid name`)
+  })
+})
+
+describe('JSON shapes outside ADR 0010 (TODO #35)', () => {
+  it('refuses a positional spec, a positional entrypoint and a tagged kind', () => {
+    const base = rawSpec()
+    const entrypoint = base.entrypoint as { path: string; args: string[] }
+    for (const vm of [
+      Object.values(base),
+      rawSpec({ entrypoint: [entrypoint.path, entrypoint.args] }),
+      rawSpec({ kind: { worker: null } }),
+    ]) {
+      const parsed = parseVmSpec(vm)
+      expect(isInvalidVm(parsed)).toBe(true)
+      expect(isPrivileged(parsed)).toBe(true)
+    }
   })
 })

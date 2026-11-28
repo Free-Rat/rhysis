@@ -342,6 +342,10 @@ export function isVmName(name: string): boolean {
   return NAME.test(name)
 }
 
+/** A value quoted for a problem message, cut so a huge value stays readable. */
+const quote = (text: string) =>
+  JSON.stringify(text.length > 200 ? `${text.slice(0, 200)}…` : text)
+
 const utf8Length = (text: string) => new TextEncoder().encode(text).length
 
 /** serde_json refuses strings with an unpaired UTF-16 surrogate. */
@@ -359,6 +363,9 @@ const hasLoneSurrogate = (text: string) => LONE_SURROGATE.test(text)
  * loses what Rust would also check in the text: number spelling (`1.0` and
  * `1e3` read as integers here, while the engine refuses them for integer
  * fields) and duplicate keys (the last one wins here; the engine refuses).
+ * The engine also accepts a positional array for the spec and for
+ * `entrypoint`, and `{"worker": null}` for `kind`; the viewer follows ADR 0010
+ * and refuses those shapes (TODO #35).
  */
 export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
   if (raw === undefined || raw === null) return undefined
@@ -392,7 +399,7 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
       if (!('path' in entrypoint)) problems.push('entrypoint.path is missing')
       else if (typeof entrypoint.path !== 'string') problems.push('entrypoint.path must be a string')
       else if (!isEntrypointPath(entrypoint.path)) {
-        problems.push(`entrypoint.path ${JSON.stringify(entrypoint.path)} is not a store path or a path inside one`)
+        problems.push(`entrypoint.path ${quote(entrypoint.path)} is not a store path or a path inside one`)
       }
       if (!('args' in entrypoint)) problems.push('entrypoint.args is missing')
       else if (!isStringList(entrypoint.args)) {
@@ -419,7 +426,7 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
         problems.push(`packages has more than ${MAX_PACKAGES} entries`)
       }
       const bad = raw.packages.find((path) => !isStorePath(path))
-      if (bad !== undefined) problems.push(`packages entry ${JSON.stringify(bad)} is not a store path`)
+      if (bad !== undefined) problems.push(`packages entry ${quote(bad)} is not a store path`)
     }
   }
   for (const [key, [min, max]] of Object.entries(VM_BOUNDS)) {
@@ -434,7 +441,7 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
   if ('network' in raw) {
     if (typeof raw.network !== 'string') problems.push('network must be a string')
     else if (!isVmName(raw.network)) {
-      problems.push(`network ${JSON.stringify(raw.network)} is not a valid name`)
+      problems.push(`network ${quote(raw.network)} is not a valid name`)
     }
   }
   if ('roles' in raw) {
@@ -442,7 +449,7 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
     else {
       if (raw.roles.length > MAX_ROLES) problems.push(`roles has more than ${MAX_ROLES} entries`)
       const bad = raw.roles.find((role) => !isVmName(role))
-      if (bad !== undefined) problems.push(`roles entry ${JSON.stringify(bad)} is not a valid name`)
+      if (bad !== undefined) problems.push(`roles entry ${quote(bad)} is not a valid name`)
     }
   }
   field('workspace', typeof raw.workspace === 'boolean', 'true or false')

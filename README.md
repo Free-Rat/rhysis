@@ -316,14 +316,16 @@ SSE IDs are zero-based event line offsets; `Last-Event-ID` resumes after the las
 received event. Each concurrent run gets its own engine subprocess. The server
 is intended for local use and has no authentication. There is no storage GC yet.
 
-The viewer shows VM specs (ADR 0010) read-only. A node with a `vm` gets a badge
-with its vCPU and memory; a privileged one (any role, or a network other than
-`none`) is labelled "privileged" with a hatched edge and lists its roles and
-network. The inspector shows the selected node's full spec, and the graph's own
-`vm` in the header and in the inspector with nothing selected. A `vm` that is
-not a valid spec (a missing, unknown or mistyped field, or another version) is
-shown as "invalid VM spec" with what is wrong, and counts as privileged. With the
-mock API, `/graphs/vm-demo/view` shows a view-only demo graph with VM specs.
+The viewer shows VM specs (ADR 0010) read-only. A node with a `vm` gets a short
+summary on its card: a VM badge with its vCPU and memory, and for a privileged
+one (any role, or a network other than `none`) a "privileged" label, a hatched
+edge, its first role with a count of the rest, and its network. The inspector
+shows the selected node's full spec, and the graph's own `vm` in the header and
+in the inspector with nothing selected. A `vm` the engine would refuse (a
+missing, unknown or mistyped field, another version, or a value out of bounds)
+is shown as "invalid VM spec" with what is wrong, and counts as privileged.
+With the mock API, `/graphs/vm-demo/view` shows a view-only demo graph with VM
+specs.
 
 The checked-in agent workflow is `.claude/skills/rhysis/SKILL.md`. It discovers
 nodes from `GET /catalog`, pushes graphs, corrects structured errors and gives

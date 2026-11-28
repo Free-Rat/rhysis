@@ -99,7 +99,7 @@ export async function startMockServer({ root, port = 0, eventDelayMs = 40 } = {}
       return json(res, 200, id === 'vm-demo' || id === vmDemo.hash ? vmDemo : graphOnly)
     }
 
-    const vmDemoView = path.match(/^\/graphs\/([^/]+)\/view\/?$/)
+    const vmDemoView = path.match(/^\/graphs\/([^/]+)\/view\/*$/)
     if (vmDemoView && (vmDemoView[1] === 'vm-demo' || vmDemoView[1] === vmDemo.hash)) {
       res.writeHead(302, { Location: VM_DEMO_BUNDLE_VIEW })
       return res.end()

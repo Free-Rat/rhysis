@@ -234,7 +234,7 @@ p {
   gap: 10px;
   min-width: 0;
   /* Sized to its content, so the actions move to a second line before the
-     title truncates; inside, the hash and the VM size give way first. */
+     title truncates; inside, the hash gives way first, then the title. */
   flex: 1 1 auto;
 }
 
@@ -1198,8 +1198,10 @@ textarea:focus {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  flex: 0 1 auto;
-  min-width: 0;
+  /* Keeps its full width, so a long title truncates instead of squeezing
+     the privileged label; it only clips once the bar itself is narrower. */
+  flex: none;
+  max-width: 100%;
   overflow: hidden;
   background: transparent;
   color: var(--text);
