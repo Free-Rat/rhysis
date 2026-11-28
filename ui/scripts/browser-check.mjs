@@ -1081,6 +1081,13 @@ try {
   const headerFit = () =>
     page.evaluate(() => {
       const chip = document.querySelector('.graph-vm-chip').getBoundingClientRect()
+      const bar = document.querySelector('.top-bar').getBoundingClientRect()
+      const chipInside =
+        chip.width > 0 &&
+        chip.left >= Math.max(bar.left, 0) - 0.5 &&
+        chip.right <= Math.min(bar.right, window.innerWidth) + 0.5 &&
+        chip.top >= bar.top - 0.5 &&
+        chip.bottom <= bar.bottom + 0.5
       const title = document.querySelector('.top-title strong')
       const badges = [...document.querySelectorAll('.graph-vm-chip > .topo-chip')].map((el) => {
         const r = el.getBoundingClientRect()
@@ -1090,16 +1097,17 @@ try {
           whole: el.scrollWidth <= el.clientWidth,
         }
       })
-      return { titleTruncated: title.scrollWidth > title.clientWidth, badges }
+      return { titleTruncated: title.scrollWidth > title.clientWidth, chipInside, badges }
     })
   const narrowHeader = await headerFit()
   await page.setViewport({ width: 1680, height: 1000 })
   const wideHeader = await headerFit()
   check(
-    'at 1000 px a long title truncates, and at both widths the graph VM chip keeps its privileged label and badge whole',
+    'at 1000 px a long title truncates, and at both widths the graph VM chip stays inside the header with its privileged label and badge whole',
     narrowHeader.titleTruncated &&
       [wideHeader, narrowHeader].every(
         (header) =>
+          header.chipInside &&
           header.badges.length === 2 &&
           header.badges.every((badge) => badge.inside && badge.whole),
       ),

@@ -95,7 +95,7 @@ export type VmFact = {
   /** A reader's label when the value is converted (`Memory`); else the field. */
   label: string
   value?: string
-  /** List fields; an empty list shows as "none". */
+  /** List fields; an empty list shows as "empty", never a value like `none`. */
   list?: string[]
   /** Store paths, names and args render as code. */
   code?: boolean
@@ -129,15 +129,17 @@ export function vmFacts(spec: VmSpec): VmFact[] {
   ]
 }
 
-/** Limits for showing an invalid `vm` as written. */
+/** Limits for showing an invalid `vm` as parsed. */
 export const RAW_PREVIEW_DEPTH = 16
 export const RAW_PREVIEW_CHARS = 4000
 
 /**
- * Pretty-printed JSON of an invalid `vm`, bounded while it is built: nesting
- * past `maxDepth` shows as `…`, and the text stops after about `maxChars`
- * with a note. JSON.stringify alone would throw on a deeply nested value
- * (JSON.parse accepts far deeper input) and render any size in full.
+ * Pretty-printed JSON of an invalid `vm` as parsed, bounded while it is
+ * built: nesting past `maxDepth` shows as `…`, and the walk stops once the
+ * text passes `maxChars`, with a note. JSON.stringify alone would throw on a
+ * deeply nested value (JSON.parse accepts far deeper input) and serialise any
+ * size in full. `-0` and non-finite numbers are shown as such, since the
+ * validator refuses them and JSON would print `0` and `null`.
  */
 export function previewJson(
   value: unknown,
@@ -145,34 +147,52 @@ export function previewJson(
   maxChars = RAW_PREVIEW_CHARS,
 ): string {
   let out = ''
-  let full = false
-  const emit = (text: string) => {
-    if (full) return
-    out += text
-    if (out.length > maxChars) full = true
+  const full = () => out.length > maxChars
+  const scalar = (node: unknown) => {
+    if (typeof node === 'string') {
+      return JSON.stringify(node.length > maxChars ? node.slice(0, maxChars) : node)
+    }
+    if (typeof node === 'number' && (Object.is(node, -0) || !Number.isFinite(node))) {
+      return Object.is(node, -0) ? '-0' : String(node)
+    }
+    return JSON.stringify(node) ?? 'null'
   }
   const walk = (node: unknown, depth: number, indent: string) => {
-    if (full) return
     if (node === null || typeof node !== 'object') {
-      emit(JSON.stringify(node) ?? 'null')
+      out += scalar(node)
       return
     }
     const isList = Array.isArray(node)
-    const entries: [string | null, unknown][] = isList
-      ? node.map((item): [null, unknown] => [null, item])
-      : Object.entries(node)
     const [open, close] = isList ? ['[', ']'] : ['{', '}']
-    if (entries.length === 0) return emit(open + close)
-    if (depth >= maxDepth) return emit(`${open}…${close}`)
     const inner = `${indent}  `
-    emit(open)
-    entries.forEach(([key, item], index) => {
-      emit(`\n${inner}${key === null ? '' : `${JSON.stringify(key)}: `}`)
-      walk(item, depth + 1, inner)
-      if (index < entries.length - 1) emit(',')
-    })
-    emit(`\n${indent}${close}`)
+    let first = true
+    let elided = false
+    const item = (key: string | null, child: unknown) => {
+      if (first && depth >= maxDepth) {
+        elided = true
+        return false
+      }
+      out += `${first ? open : ','}\n${inner}${key === null ? '' : `${scalar(key)}: `}`
+      first = false
+      walk(child, depth + 1, inner)
+      return !full()
+    }
+    if (isList) {
+      for (let index = 0; index < node.length; index += 1) {
+        if (!item(null, node[index])) break
+      }
+    } else {
+      for (const key in node) {
+        if (!Object.hasOwn(node, key)) continue
+        if (!item(key, (node as Record<string, unknown>)[key])) break
+      }
+    }
+    if (first) {
+      out += elided ? `${open}…${close}` : open + close
+    } else if (!full()) {
+      out += `\n${indent}${close}`
+    }
   }
   walk(value, 0, '')
-  return full ? `${out.slice(0, maxChars)}\n… (cut at ${maxChars} characters)` : out
+  return full() ? `${out.slice(0, maxChars)}\n… (cut at ${maxChars} characters)` : out
 }

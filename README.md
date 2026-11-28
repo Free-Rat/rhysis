@@ -316,14 +316,15 @@ SSE IDs are zero-based event line offsets; `Last-Event-ID` resumes after the las
 received event. Each concurrent run gets its own engine subprocess. The server
 is intended for local use and has no authentication. There is no storage GC yet.
 
-The viewer shows VM specs (ADR 0010) read-only. A node with a `vm` gets a short
-summary on its card: a VM badge with its vCPU and memory, and for a privileged
+The viewer shows VM specs (ADR 0010) read-only. A node with a valid `vm` gets a
+short summary on its card: a VM badge with its vCPU and memory, and for a privileged
 one (any role, or a network other than `none`) a "privileged" label, a hatched
 edge, its first role with a count of the rest, and its network. The inspector
-shows the selected node's full spec, and the graph's own `vm` in the header and
-in the inspector with nothing selected. A `vm` the engine would refuse (a
-missing, unknown or mistyped field, another version, or a value out of bounds)
-is shown as "invalid VM spec" with what is wrong, and counts as privileged.
+shows the selected node's full spec. The graph's own `vm` is a chip in the
+header that opens it in the inspector, which also shows it with nothing
+selected. A `vm` the engine would refuse (a missing, unknown or mistyped field,
+another version, or a value out of bounds) is shown as "invalid VM spec" with
+what is wrong and a bounded preview of the value, and counts as privileged.
 With the mock API, `/graphs/vm-demo/view` shows a view-only demo graph with VM
 specs.
 

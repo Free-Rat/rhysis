@@ -234,8 +234,12 @@ p {
   gap: 10px;
   min-width: 0;
   /* Sized to its content, so the actions move to a second line before the
-     title truncates; inside, the hash gives way first, then the title. */
+     title truncates. Inside, items that do not fit move to a new line (the
+     graph VM chip never overflows); a line too narrow for its item truncates
+     the hash first, then the title. */
   flex: 1 1 auto;
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
 
 .top-title strong {

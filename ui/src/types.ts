@@ -314,6 +314,7 @@ const VM_FIELDS = [
   'roles',
   'workspace',
 ] as const
+const ENTRYPOINT_FIELDS: ReadonlySet<string> = new Set(['path', 'args'])
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -346,6 +347,28 @@ export function isVmName(name: string): boolean {
 const quote = (text: string) =>
   JSON.stringify(text.length > 200 ? `${text.slice(0, 200)}…` : text)
 
+/** Unknown fields listed one by one; past this many, the rest are counted. */
+const MAX_UNKNOWN_LISTED = 5
+
+function unknownFields(
+  value: Record<string, unknown>,
+  known: ReadonlySet<string>,
+  prefix: string,
+  problems: string[],
+) {
+  let unknown = 0
+  for (const key in value) {
+    if (!Object.hasOwn(value, key) || known.has(key)) continue
+    unknown += 1
+    if (unknown <= MAX_UNKNOWN_LISTED) {
+      problems.push(`unknown field ${prefix}${key.length > 200 ? `${key.slice(0, 200)}…` : key}`)
+    }
+  }
+  if (unknown > MAX_UNKNOWN_LISTED) {
+    problems.push(`and ${unknown - MAX_UNKNOWN_LISTED} more unknown fields`)
+  }
+}
+
 const utf8Length = (text: string) => new TextEncoder().encode(text).length
 
 /** serde_json refuses strings with an unpaired UTF-16 surrogate. */
@@ -371,10 +394,7 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
   if (raw === undefined || raw === null) return undefined
   if (!isPlainObject(raw)) return { invalid: true, problems: ['vm is not an object'], raw }
   const problems: string[] = []
-  const known: ReadonlySet<string> = new Set(VM_FIELDS)
-  for (const key of Object.keys(raw)) {
-    if (!known.has(key)) problems.push(`unknown field ${key}`)
-  }
+  unknownFields(raw, new Set(VM_FIELDS), '', problems)
   for (const key of VM_FIELDS) {
     if (!(key in raw)) problems.push(`${key} is missing`)
   }
@@ -393,9 +413,7 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
     if (!isPlainObject(entrypoint)) {
       problems.push('entrypoint must be an object { path, args }')
     } else {
-      for (const key of Object.keys(entrypoint)) {
-        if (key !== 'path' && key !== 'args') problems.push(`unknown field entrypoint.${key}`)
-      }
+      unknownFields(entrypoint, ENTRYPOINT_FIELDS, 'entrypoint.', problems)
       if (!('path' in entrypoint)) problems.push('entrypoint.path is missing')
       else if (typeof entrypoint.path !== 'string') problems.push('entrypoint.path must be a string')
       else if (!isEntrypointPath(entrypoint.path)) {

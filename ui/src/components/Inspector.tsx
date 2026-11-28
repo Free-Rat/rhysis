@@ -137,11 +137,11 @@ function InvalidVmDetail({ vm }: { vm: InvalidVmSpec }) {
         This <code>vm</code> is not a valid VM spec, so no values are shown as if it were:
       </p>
       <ul className="invalid-vm-problems">
-        {vm.problems.map((problem) => (
-          <li key={problem}>{problem}</li>
+        {vm.problems.map((problem, index) => (
+          <li key={index}>{problem}</li>
         ))}
       </ul>
-      <h4>as written</h4>
+      <h4>as parsed</h4>
       <pre className="json-block">{previewJson(vm.raw ?? null)}</pre>
     </>
   )
@@ -161,7 +161,7 @@ function VmFacts({ spec }: { spec: VmSpec }) {
           <dd>
             {fact.list !== undefined ? (
               fact.list.length === 0 ? (
-                <span className="muted">none</span>
+                <span className="muted">empty</span>
               ) : (
                 <ul className="vm-list">
                   {fact.list.map((item, index) => (

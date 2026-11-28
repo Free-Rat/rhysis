@@ -453,7 +453,7 @@ describe('values JSON.parse lets through but serde refuses', () => {
   })
 })
 
-describe('an invalid vm as written', () => {
+describe('an invalid vm as parsed', () => {
   it('pretty-prints like JSON.stringify for an ordinary value', () => {
     const raw = { version: 2, roles: ['a', 'b'], entrypoint: {}, packages: [], name: 'x"y' }
     expect(previewJson(raw)).toBe(JSON.stringify(raw, null, 2))
@@ -496,5 +496,41 @@ describe('JSON shapes outside ADR 0010 (TODO #35)', () => {
       expect(isInvalidVm(parsed)).toBe(true)
       expect(isPrivileged(parsed)).toBe(true)
     }
+  })
+})
+
+describe('bounded work on a huge invalid vm', () => {
+  it('stops walking once the preview is full', () => {
+    let visited = 0
+    const wide = new Proxy(
+      Object.fromEntries(Array.from({ length: 100_000 }, (_, i) => [`k${i}`, i])),
+      {
+        get(target, key, receiver) {
+          visited += 1
+          return Reflect.get(target, key, receiver)
+        },
+      },
+    )
+    previewJson(wide, 16, 100)
+    expect(visited).toBeLessThan(50)
+    expect(previewJson('x'.repeat(1_000_000), 16, 100).length).toBeLessThan(200)
+  })
+
+  it('shows -0 and non-finite numbers as such', () => {
+    expect(previewJson({ diskMiB: -0, vcpu: JSON.parse('1e999') })).toBe(
+      '{\n  "diskMiB": -0,\n  "vcpu": Infinity\n}',
+    )
+  })
+
+  it('lists a few unknown fields, cut short, and counts the rest', () => {
+    const raw = rawSpec()
+    for (let i = 0; i < 1000; i += 1) raw[`extra${i}`] = i
+    raw['y'.repeat(10_000)] = 1
+    const vm = parseVmSpec(raw)
+    if (!isInvalidVm(vm)) throw new Error('expected an invalid spec')
+    const unknown = vm.problems.filter((p) => p.startsWith('unknown field'))
+    expect(unknown).toHaveLength(5)
+    expect(vm.problems).toContain('and 996 more unknown fields')
+    expect(vm.problems.every((p) => p.length < 300)).toBe(true)
   })
 })
