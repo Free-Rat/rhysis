@@ -571,13 +571,14 @@ export function parseBundle(raw: unknown): Bundle {
 }
 
 /**
- * JSON from bytes, refusing malformed UTF-8 like the engine (serde_json)
- * does; a lenient decode would turn it into U+FFFD and accept the bundle.
+ * JSON from bytes, refusing malformed UTF-8 and a leading BOM as the engine
+ * (serde_json) does; a lenient decode would turn the first into U+FFFD and
+ * drop the second, and accept the bundle.
  */
 export function parseJsonBytes(bytes: ArrayBuffer, name: string): unknown {
   let text: string
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   } catch {
     throw new Error(`${name} is not valid UTF-8`)
   }

@@ -174,7 +174,10 @@ describe('a privileged node (role)', () => {
 
   it('lists packages as given and args JSON-quoted', () => {
     const byField = Object.fromEntries(vmFacts(agent).map((fact) => [fact.field, fact]))
-    expect(byField.packages.list).toHaveLength(2)
+    expect(byField.packages.list).toEqual([
+      '/nix/store/4d5f6g7h8i9j0k1l2m3n4p5q6r7s8v9w-git-2.51.0',
+      '/nix/store/5f6g7h8i9j0k1l2m3n4p5q6r7s8v9w0x-nix-2.31.0',
+    ])
     expect(byField['entrypoint.args'].list).toEqual(['"--max-turns"', '"40"'])
     expect(byField.diskMiB.value).toBe('4 GiB writable store layer')
     expect(byField.roles.list).toEqual(['majtek'])
@@ -567,6 +570,20 @@ describe('review round 6 edge cases', () => {
     expect(text).toMatch(/… \(cut at 100 characters\)$/)
   })
 
+  it('stops before a child when a key fills the text exactly', () => {
+    let read = false
+    const child = new Proxy([1], {
+      get(target, key, receiver) {
+        read = true
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    // '{\n  "' + key + '": ' is 3 + 2 + key + 3 characters: fill exactly 100.
+    const text = previewJson({ ['k'.repeat(92)]: child }, 16, 100)
+    expect(read).toBe(false)
+    expect(text).toMatch(/… \(cut at 100 characters\)$/)
+  })
+
   it('quotes unknown field names, so blank ones stay visible', () => {
     const vm = parseVmSpec({
       ...rawSpec({ entrypoint: { path: BIN, args: [], x: 1 } }),
@@ -614,6 +631,8 @@ describe('review round 6 edge cases', () => {
     expect(parseJsonBytes(bytes.buffer, 'b.json')).toEqual({ a: 'x' })
     const bad = new Uint8Array([...new TextEncoder().encode('{"a":"'), 0xff, ...new TextEncoder().encode('"}')])
     expect(() => parseJsonBytes(bad.buffer, 'b.json')).toThrow('b.json is not valid UTF-8')
+    const bom = new Uint8Array([0xef, 0xbb, 0xbf, ...bytes])
+    expect(() => parseJsonBytes(bom.buffer, 'b.json')).toThrow(SyntaxError)
   })
 
   it('measures args in UTF-8 bytes at the edges', () => {

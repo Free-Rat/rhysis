@@ -150,6 +150,8 @@ export function previewJson(
   maxChars = RAW_PREVIEW_CHARS,
 ): string {
   let out = ''
+  // Set when the walk stops before a child because the text is already full.
+  let cut = false
   const full = () => out.length > maxChars
   const scalar = (node: unknown) => {
     if (typeof node === 'string') {
@@ -177,7 +179,10 @@ export function previewJson(
     const item = (key: string | null, child: unknown) => {
       out += `${first ? open : ','}\n${inner}${key === null ? '' : `${scalar(key)}: `}`
       first = false
-      if (full()) return false
+      if (out.length >= maxChars) {
+        cut = true
+        return false
+      }
       walk(child, depth + 1, inner)
       return !full()
     }
@@ -193,10 +198,10 @@ export function previewJson(
     }
     if (first) {
       out += open + close
-    } else if (!full()) {
+    } else if (!full() && !cut) {
       out += `\n${indent}${close}`
     }
   }
   walk(value, 0, '')
-  return full() ? `${out.slice(0, maxChars)}\n… (cut at ${maxChars} characters)` : out
+  return full() || cut ? `${out.slice(0, maxChars)}\n… (cut at ${maxChars} characters)` : out
 }
