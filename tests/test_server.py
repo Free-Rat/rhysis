@@ -4,6 +4,7 @@ import concurrent.futures
 import copy
 import http.client
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -28,6 +29,7 @@ class Server(unittest.TestCase):
         self.root = Path(self.temp.name)
         (self.root / 'ui').mkdir()
         (self.root / 'ui/index.html').write_text('<html>viewer</html>')
+        (self.root / 'repo').mkdir()
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             self.port = sock.getsockname()[1]
@@ -37,7 +39,7 @@ class Server(unittest.TestCase):
             args.server, '--catalog', args.catalog, '--engine', args.engine,
             '--state-dir', str(self.root / 'state'), '--listen', f'127.0.0.1:{self.port}',
             '--ui', str(self.root / 'ui'),
-        ], stdout=self.log, stderr=self.log)
+        ], stdout=self.log, stderr=self.log, env={**os.environ, 'RHYSIS_ROOT': str(self.root / 'repo')})
         self.addCleanup(self.stop)
         deadline = time.monotonic() + 10
         while True:
@@ -106,6 +108,32 @@ class Server(unittest.TestCase):
         _, bundle = self.request('GET', '/graphs/' + child['id'])
         self.assertEqual(bundle['parent'], graph)
         self.assertEqual(len(list((self.root/'state/graphs').glob('*.json'))), 3)
+
+    def test_package_review(self):
+        _, catalog = self.request('GET', '/catalog')
+        repo = self.root / 'repo'
+        (repo / 'nodes/square').mkdir(parents=True)
+        (repo / 'nodes/square/default.nix').write_text('import ../package.nix { }\n')
+        (repo / 'nodes/package.nix').write_text('{ }: { }\n')
+        (repo / 'nodes/double').mkdir()
+        (self.root / 'secret.txt').write_text('outside the repository')
+        (repo / 'nodes/double/default.nix').symlink_to(self.root / 'secret.txt')
+        status, package = self.request('GET', '/catalog/square')
+        self.assertEqual(status, 200, package)
+        self.assertEqual(package['name'], 'square')
+        self.assertEqual(package['hash'], catalog['square']['hash'])
+        self.assertTrue(package['executable'].startswith(package['store_path'] + '/'))
+        self.assertIn(package['source']['kind'], ('text', 'binary'))
+        if package['source']['kind'] == 'text':
+            self.assertLessEqual(package['source']['bytes'], 256 * 1024)
+        self.assertIsInstance(package['references'], list)
+        self.assertEqual(package['definition']['path'], 'nodes/square/default.nix')
+        self.assertEqual([r['path'] for r in package['definition']['related']], ['nodes/package.nix'])
+        status, package = self.request('GET', '/catalog/double')
+        self.assertEqual(status, 200, package)
+        self.assertIsNone(package['definition'], 'a symlink out of the root must not be read')
+        self.assertEqual(self.request('GET', '/catalog/missing')[0], 404)
+        self.assertEqual(self.request('GET', '/catalog/..%2F..%2Fetc%2Fpasswd')[0], 404)
 
     def test_invalid_graph_not_stored(self):
         self.graph['nodes']['square']['package'] = 'missing'

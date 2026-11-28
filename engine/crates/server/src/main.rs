@@ -126,8 +126,63 @@ async fn get_catalog(State(app): State<Arc<App>>) -> ApiResult<Json<Value>> {
     }
     Ok(Json(json!(entries)))
 }
+
 /// Source files up to this size are returned for review.
-const SOURCE_LIMIT: usize = 256 * 1024;
+const SOURCE_LIMIT: u64 = 256 * 1024;
+/// Every Nix query made for a package review finishes within this time.
+const NIX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// A file read for review: at most `SOURCE_LIMIT` bytes of a regular file.
+enum Bounded {
+    Bytes(Vec<u8>),
+    TooLarge(u64),
+    Unreadable(String),
+}
+
+/// Reads a regular file without ever holding more than `SOURCE_LIMIT + 1`
+/// bytes, so a large or special file cannot tie up the server.
+async fn read_bounded(path: &std::path::Path) -> Bounded {
+    use tokio::io::AsyncReadExt;
+    let meta = match tokio::fs::metadata(path).await {
+        Ok(meta) => meta,
+        Err(e) => return Bounded::Unreadable(e.to_string()),
+    };
+    if !meta.is_file() {
+        return Bounded::Unreadable("not a regular file".to_string());
+    }
+    if meta.len() > SOURCE_LIMIT {
+        return Bounded::TooLarge(meta.len());
+    }
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(e) => return Bounded::Unreadable(e.to_string()),
+    };
+    let mut bytes = Vec::new();
+    if let Err(e) = file.take(SOURCE_LIMIT + 1).read_to_end(&mut bytes).await {
+        return Bounded::Unreadable(e.to_string());
+    }
+    if bytes.len() as u64 > SOURCE_LIMIT {
+        return Bounded::TooLarge(bytes.len() as u64);
+    }
+    Bounded::Bytes(bytes)
+}
+
+/// Runs a Nix command with a deadline; the child is killed when the deadline
+/// passes or the request goes away. Stdout on success, else the reason.
+async fn nix_query(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let child = Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(NIX_TIMEOUT, child).await {
+        Ok(Ok(out)) if out.status.success() => Ok(out.stdout),
+        Ok(Ok(out)) => Err(format!("{program} exited with {}", out.status)),
+        Ok(Err(e)) => Err(format!("{program} unavailable: {e}")),
+        Err(_) => Err(format!("{program} timed out")),
+    }
+}
 
 /// `/nix/store/<hash>-<name>` for any path inside that store entry.
 fn store_root(path: &str) -> Option<String> {
@@ -136,16 +191,22 @@ fn store_root(path: &str) -> Option<String> {
     Some(format!("/nix/store/{entry}"))
 }
 
+/// Newer Nix prints store paths in derivations as base names.
+fn full_store_path(path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/nix/store/{path}")
+    }
+}
+
 /// The direct references of a store entry (what it needs at run time), by
 /// `nix-store --query --references`. Without nix on the PATH the scan falls
 /// back to the store paths that appear in the executable's own text.
 async fn store_references(root: &str, fallback_text: Option<&str>) -> (Vec<String>, Option<String>) {
-    let query = tokio::process::Command::new("nix-store")
-        .args(["--query", "--references", root])
-        .output();
-    match tokio::time::timeout(std::time::Duration::from_secs(5), query).await {
-        Ok(Ok(out)) if out.status.success() => {
-            let mut refs: Vec<String> = String::from_utf8_lossy(&out.stdout)
+    match nix_query("nix-store", &["--query", "--references", root]).await {
+        Ok(stdout) => {
+            let mut refs: Vec<String> = String::from_utf8_lossy(&stdout)
                 .lines()
                 .filter(|line| *line != root)
                 .map(str::to_string)
@@ -153,12 +214,7 @@ async fn store_references(root: &str, fallback_text: Option<&str>) -> (Vec<Strin
             refs.sort();
             (refs, None)
         }
-        other => {
-            let reason = match other {
-                Ok(Ok(out)) => format!("nix-store exited with {}", out.status),
-                Ok(Err(e)) => format!("nix-store unavailable: {e}"),
-                Err(_) => "nix-store timed out".to_string(),
-            };
+        Err(reason) => {
             let mut refs: Vec<String> = Vec::new();
             for word in fallback_text.unwrap_or("").split(|c: char| {
                 !(c.is_ascii_alphanumeric() || "/-_.+=?".contains(c))
@@ -175,78 +231,91 @@ async fn store_references(root: &str, fallback_text: Option<&str>) -> (Vec<Strin
     }
 }
 
+/// A file under `root` read for review, refused when it (or a symlink on the
+/// way) resolves outside `root`.
+async fn read_under(root: &std::path::Path, relative: &str) -> Option<String> {
+    let path = tokio::fs::canonicalize(root.join(relative)).await.ok()?;
+    if !path.starts_with(root) {
+        return None;
+    }
+    match read_bounded(&path).await {
+        Bounded::Bytes(bytes) => String::from_utf8(bytes).ok(),
+        _ => None,
+    }
+}
+
 /// The node's definition for review, when it can be found: the Nix file that
 /// builds it (`nodes/<name>/default.nix` under the repository root), or for a
 /// local directory node its `interface.json`. The root is `RHYSIS_ROOT`, else
-/// the working directory.
+/// the working directory. It is read from that checkout, not from the build.
 async fn definition_source(name: &str) -> Option<Value> {
+    // Package names are catalog keys; refuse anything that could leave the directory.
+    if name.contains('/') || name.contains('\\') || name.contains("..") || name.is_empty() {
+        return None;
+    }
     let root = std::env::var_os("RHYSIS_ROOT")
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())?;
+    let root = tokio::fs::canonicalize(root).await.ok()?;
     let candidates = [
         ("nix", format!("nodes/{name}/default.nix")),
         ("interface-json", format!("local-nodes/{name}/interface.json")),
     ];
     for (kind, relative) in candidates {
-        // Package names are catalog keys; refuse anything that could leave the directory.
-        if name.contains('/') || name.contains("..") {
-            return None;
-        }
-        let path = root.join(&relative);
-        if let Ok(text) = tokio::fs::read_to_string(&path).await {
-            if text.len() <= SOURCE_LIMIT {
-                // A Nix node usually imports a shared builder; show it too, it is the recipe.
-                let mut related = Vec::new();
-                if kind == "nix" && text.contains("../package.nix") {
-                    let shared = "nodes/package.nix";
-                    if let Ok(body) = tokio::fs::read_to_string(root.join(shared)).await {
-                        if body.len() <= SOURCE_LIMIT {
-                            related.push(json!({"path":shared,"text":body}));
-                        }
-                    }
-                }
-                return Some(json!({"kind":kind,"path":relative,"text":text,"related":related}));
+        let Some(text) = read_under(&root, &relative).await else {
+            continue;
+        };
+        // A Nix node usually imports a shared builder; show it too, it is the recipe.
+        let mut related = Vec::new();
+        if kind == "nix" && text.contains("../package.nix") {
+            let shared = "nodes/package.nix";
+            if let Some(body) = read_under(&root, shared).await {
+                related.push(json!({"path":shared,"text":body}));
             }
         }
+        return Some(json!({"kind":kind,"path":relative,"text":text,"related":related}));
     }
     None
 }
 
 /// `nix derivation show` of the package's deriver, trimmed to what a reviewer
-/// reads: the builder, its arguments, the inputs and the environment names.
+/// reads: the builder, its arguments, the input derivations and sources (as
+/// full store paths) and the environment names.
 async fn derivation_summary(store_root: &str) -> Option<Value> {
-    let run = |args: Vec<String>| async move {
-        let out = tokio::time::timeout(
-            std::time::Duration::from_secs(8),
-            tokio::process::Command::new("nix").args(args).output(),
-        )
-        .await
-        .ok()?
-        .ok()?;
-        out.status.success().then(|| out.stdout)
-    };
-    let deriver = tokio::process::Command::new("nix-store")
-        .args(["--query", "--deriver", store_root])
-        .output()
-        .await
-        .ok()?;
-    let drv = String::from_utf8_lossy(&deriver.stdout).trim().to_string();
-    if !deriver.status.success() || !drv.starts_with("/nix/store/") || !drv.ends_with(".drv") {
+    let deriver = nix_query("nix-store", &["--query", "--deriver", store_root]).await.ok()?;
+    let drv = String::from_utf8_lossy(&deriver).trim().to_string();
+    if !drv.starts_with("/nix/store/") || !drv.ends_with(".drv") {
         return None;
     }
-    let raw = run(vec!["derivation".into(), "show".into(), drv.clone()]).await?;
+    let raw = nix_query("nix", &["derivation", "show", &drv]).await.ok()?;
     let parsed: Value = serde_json::from_slice(&raw).ok()?;
     // Newer nix nests the derivations under "derivations"; older puts them at the top.
     let table = parsed.get("derivations").unwrap_or(&parsed);
     let entry = table.as_object()?.values().next()?;
     let env_names: Vec<&String> = entry.get("env").and_then(Value::as_object)?.keys().collect();
+    // Nix 2.33 and later: `inputs: {drvs: {name: ...}, srcs: [name]}`;
+    // before: `inputDrvs: {path: ...}` and `inputSrcs: [path]`.
+    let (drvs, srcs) = match entry.get("inputs").filter(|i| i.get("drvs").is_some() || i.get("srcs").is_some()) {
+        Some(inputs) => (inputs.get("drvs"), inputs.get("srcs")),
+        None => (entry.get("inputDrvs"), entry.get("inputSrcs")),
+    };
+    let keys = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_object)
+            .map(|m| m.keys().map(|k| full_store_path(k)).collect())
+            .unwrap_or_default()
+    };
+    let items = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(full_store_path).collect())
+            .unwrap_or_default()
+    };
     Some(json!({
         "drv": drv,
         "system": entry.get("system"),
         "builder": entry.get("builder"),
         "args": entry.get("args"),
-        "inputs": entry.get("inputs").or_else(|| entry.get("inputDrvs")),
-        "sources": entry.get("inputSrcs"),
+        "inputs": keys(drvs),
+        "sources": items(srcs),
         "env": env_names,
     }))
 }
@@ -254,19 +323,8 @@ async fn derivation_summary(store_root: &str) -> Option<Value> {
 /// Size and signatures of a store path, from `nix path-info --json`: whether
 /// anyone but this machine vouches for it.
 async fn path_info(store_root: &str) -> Option<Value> {
-    let out = tokio::time::timeout(
-        std::time::Duration::from_secs(8),
-        tokio::process::Command::new("nix")
-            .args(["path-info", "--json", store_root])
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let parsed: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let stdout = nix_query("nix", &["path-info", "--json", store_root]).await.ok()?;
+    let parsed: Value = serde_json::from_slice(&stdout).ok()?;
     // Older nix prints a list, newer an object keyed by store path.
     let entry = match &parsed {
         Value::Array(list) => list.first()?.clone(),
@@ -291,16 +349,15 @@ async fn get_package(
         .catalog
         .get(&name)
         .ok_or_else(|| failure(StatusCode::NOT_FOUND, "not-found", "unknown package"))?;
-    let bytes = tokio::fs::read(&package.executable).await;
-    let (source, text) = match &bytes {
-        Err(e) => (json!({"kind":"missing","message":e.to_string()}), None),
-        Ok(bytes) if bytes.len() > SOURCE_LIMIT => (json!({"kind":"too-large","bytes":bytes.len()}), None),
-        Ok(bytes) => match std::str::from_utf8(bytes) {
+    let (source, text) = match read_bounded(std::path::Path::new(&package.executable)).await {
+        Bounded::Unreadable(message) => (json!({"kind":"missing","message":message}), None),
+        Bounded::TooLarge(bytes) => (json!({"kind":"too-large","bytes":bytes}), None),
+        Bounded::Bytes(bytes) => match String::from_utf8(bytes) {
             Ok(text) => (
-                json!({"kind":"text","bytes":bytes.len(),"lines":text.lines().count(),"text":text}),
-                Some(text.to_string()),
+                json!({"kind":"text","bytes":text.len(),"lines":text.lines().count(),"text":text}),
+                Some(text),
             ),
-            Err(_) => (json!({"kind":"binary","bytes":bytes.len()}), None),
+            Err(e) => (json!({"kind":"binary","bytes":e.as_bytes().len()}), None),
         },
     };
     let interpreter = text

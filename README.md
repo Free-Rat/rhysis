@@ -311,6 +311,18 @@ ancestry; the first stored parent is retained. Layout and ancestry do not change
 the content hash. Storage is `graphs/<hash>.json` with optional `.meta.json`
 ancestry, and `runs/<id>/{run.json,inputs.json,events.jsonl,outputs.jsonl,engine.log}`.
 
+`GET /catalog/{name}` returns 404 for a name that is not in the catalog. Its
+fields are filled when they can be: `source.text` only for a UTF-8 executable of
+at most 256 KiB (otherwise `source.kind` is `binary`, `too-large` or `missing`);
+`definition` only when `nodes/<name>/default.nix` (or a local node's
+`local-nodes/<name>/interface.json`) exists under `RHYSIS_ROOT`, else the working
+directory, without leaving it through a symlink, and it is read from that
+checkout, not from the build; `references`, `derivation` and `path_info` come
+from `nix-store` and `nix` on the server's PATH, each bounded by a timeout, and
+are empty or `null` when those fail (`references` then falls back to store paths
+found in the executable's text and says so in `references_note`). The viewer
+shows a package's command and source only when its hash matches the graph's.
+
 Graph links open `/graphs/{id}/view`, with schema-derived run input forms. Run
 links open `/runs/{id}/view`, using the same event reducer as recorded replay.
 SSE IDs are zero-based event line offsets; `Last-Event-ID` resumes after the last
