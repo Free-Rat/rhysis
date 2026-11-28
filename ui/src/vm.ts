@@ -95,8 +95,10 @@ export type VmFact = {
   /** A reader's label when the value is converted (`Memory`); else the field. */
   label: string
   value?: string
-  /** List fields; an empty list shows as "empty", never a value like `none`. */
+  /** List fields. */
   list?: string[]
+  /** What an empty list reads as; never a value the list could hold, like `none`. */
+  empty?: string
   /** Store paths, names and args render as code. */
   code?: boolean
 }
@@ -124,7 +126,7 @@ export function vmFacts(spec: VmSpec): VmFact[] {
     fact('diskMiB', { value: formatDisk(spec.diskMiB) }, 'Disk'),
     fact('deadlineS', { value: formatSeconds(spec.deadlineS) }, 'Deadline'),
     fact('network', { value: spec.network, code: true }),
-    fact('roles', { list: spec.roles, code: true }),
+    fact('roles', { list: spec.roles, code: true, empty: 'no roles' }),
     fact('workspace', { value: spec.workspace ? 'yes' : 'no' }),
   ]
 }
@@ -135,7 +137,8 @@ export const RAW_PREVIEW_CHARS = 4000
 
 /**
  * Pretty-printed JSON of an invalid `vm` as parsed, bounded while it is
- * built: nesting past `maxDepth` shows as `…`, and the walk stops once the
+ * built: a container past `maxDepth` shows as `{…}` or `[…]` (an object
+ * there even when empty, since its keys are not listed), and the walk stops once the
  * text passes `maxChars`, with a note. JSON.stringify alone would throw on a
  * deeply nested value (JSON.parse accepts far deeper input) and serialise any
  * size in full. `-0` and non-finite numbers are shown as such, since the
@@ -164,16 +167,17 @@ export function previewJson(
     }
     const isList = Array.isArray(node)
     const [open, close] = isList ? ['[', ']'] : ['{', '}']
+    // Past the depth limit a container is not entered, not even to list its keys.
+    if (depth >= maxDepth) {
+      out += isList && node.length === 0 ? '[]' : `${open}…${close}`
+      return
+    }
     const inner = `${indent}  `
     let first = true
-    let elided = false
     const item = (key: string | null, child: unknown) => {
-      if (first && depth >= maxDepth) {
-        elided = true
-        return false
-      }
       out += `${first ? open : ','}\n${inner}${key === null ? '' : `${scalar(key)}: `}`
       first = false
+      if (full()) return false
       walk(child, depth + 1, inner)
       return !full()
     }
@@ -188,7 +192,7 @@ export function previewJson(
       }
     }
     if (first) {
-      out += elided ? `${open}…${close}` : open + close
+      out += open + close
     } else if (!full()) {
       out += `\n${indent}${close}`
     }

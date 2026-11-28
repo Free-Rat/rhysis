@@ -161,7 +161,7 @@ function VmFacts({ spec }: { spec: VmSpec }) {
           <dd>
             {fact.list !== undefined ? (
               fact.list.length === 0 ? (
-                <span className="muted">empty</span>
+                <span className="muted">{fact.empty ?? 'empty'}</span>
               ) : (
                 <ul className="vm-list">
                   {fact.list.map((item, index) => (
@@ -427,7 +427,12 @@ export function Inspector({ bundle, run, selection, onSelect }: Props) {
   }
   // `nokey`: React Flow leaves keys alone in here (its Space-to-pan would
   // otherwise stop Space from scrolling the inspector).
-  return <aside className="inspector nokey">{body}</aside>
+  // Focusable, so the keyboard can scroll it.
+  return (
+    <aside className="inspector nokey" tabIndex={0} aria-label="Inspector">
+      {body}
+    </aside>
+  )
 }
 
 function sentTransfers(bundle: Bundle, run: RunState, nodeId: string, portName: string): Transfer[] {

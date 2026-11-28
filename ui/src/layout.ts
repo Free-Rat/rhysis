@@ -88,10 +88,10 @@ export async function layoutGraph(
   // pinned card; only when it would overlap one is the block pushed below the
   // pinned cards' real bottom edge.
   const gap = 80
-  let explicitTop = 0
+  let usualTop = 0
   let explicitBottom = 0
   for (const [id, position] of Object.entries(explicit)) {
-    explicitTop = Math.max(explicitTop, position.y)
+    usualTop = Math.max(usualTop, position.y + 64)
     explicitBottom = Math.max(explicitBottom, position.y + sizes[id].height)
   }
   let automaticTop = Infinity
@@ -112,7 +112,7 @@ export async function layoutGraph(
     }
     return merged
   }
-  const usual = placedAt(explicitTop + 64 + gap - automaticTop)
+  const usual = placedAt(usualTop + gap - automaticTop)
   if (!overlapsAny(free, Object.keys(explicit), usual, sizes)) return usual
   return placedAt(explicitBottom + gap - automaticTop)
 }

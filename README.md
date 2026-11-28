@@ -319,8 +319,8 @@ is intended for local use and has no authentication. There is no storage GC yet.
 The viewer shows VM specs (ADR 0010) read-only. A node with a valid `vm` gets a
 short summary on its card: a VM badge with its vCPU and memory, and for a privileged
 one (any role, or a network other than `none`) a "privileged" label, a hatched
-edge, its first role with a count of the rest, and its network. The inspector
-shows the selected node's full spec. The graph's own `vm` is a chip in the
+edge, its first role with a count of the rest (or "no roles"), and its
+network. The inspector shows the selected node's full spec. The graph's own `vm` is a chip in the
 header that opens it in the inspector, which also shows it with nothing
 selected. A `vm` the engine would refuse (a missing, unknown or mistyped field,
 another version, or a value out of bounds) is shown as "invalid VM spec" with

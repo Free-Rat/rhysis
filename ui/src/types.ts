@@ -361,7 +361,8 @@ function unknownFields(
     if (!Object.hasOwn(value, key) || known.has(key)) continue
     unknown += 1
     if (unknown <= MAX_UNKNOWN_LISTED) {
-      problems.push(`unknown field ${prefix}${key.length > 200 ? `${key.slice(0, 200)}…` : key}`)
+      // Quoted, so an empty or blank key stays visible.
+      problems.push(`unknown field ${quote(prefix + key)}`)
     }
   }
   if (unknown > MAX_UNKNOWN_LISTED) {
@@ -370,6 +371,13 @@ function unknownFields(
 }
 
 const utf8Length = (text: string) => new TextEncoder().encode(text).length
+
+/**
+ * Longer than MAX_ARG_BYTES in UTF-8. A UTF-8 encoding has at least one byte
+ * and at most three per UTF-16 unit, so only a string in between is encoded.
+ */
+const argTooLong = (arg: string) =>
+  arg.length > MAX_ARG_BYTES || (arg.length * 3 > MAX_ARG_BYTES && utf8Length(arg) > MAX_ARG_BYTES)
 
 /** serde_json refuses strings with an unpaired UTF-16 surrogate. */
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
@@ -423,16 +431,18 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
       else if (!isStringList(entrypoint.args)) {
         problems.push('entrypoint.args must be a list of strings')
       } else {
+        // An over-long list is refused as a whole; its entries are not checked.
         if (entrypoint.args.length > MAX_ARGS) {
           problems.push(`entrypoint.args has more than ${MAX_ARGS} entries`)
-        }
-        if (entrypoint.args.some(hasLoneSurrogate)) {
-          problems.push('an entrypoint.args entry is not valid Unicode (a lone surrogate)')
-        } else if (entrypoint.args.some((arg) => utf8Length(arg) > MAX_ARG_BYTES)) {
-          problems.push(`an entrypoint.args entry is longer than ${MAX_ARG_BYTES} bytes`)
-        }
-        if (entrypoint.args.some((arg) => arg.includes('\0'))) {
-          problems.push('an entrypoint.args entry contains a NUL byte')
+        } else {
+          if (entrypoint.args.some(hasLoneSurrogate)) {
+            problems.push('an entrypoint.args entry is not valid Unicode (a lone surrogate)')
+          } else if (entrypoint.args.some(argTooLong)) {
+            problems.push(`an entrypoint.args entry is longer than ${MAX_ARG_BYTES} bytes`)
+          }
+          if (entrypoint.args.some((arg) => arg.includes('\0'))) {
+            problems.push('an entrypoint.args entry contains a NUL byte')
+          }
         }
       }
     }
@@ -442,9 +452,10 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
     else {
       if (raw.packages.length > MAX_PACKAGES) {
         problems.push(`packages has more than ${MAX_PACKAGES} entries`)
+      } else {
+        const bad = raw.packages.find((path) => !isStorePath(path))
+        if (bad !== undefined) problems.push(`packages entry ${quote(bad)} is not a store path`)
       }
-      const bad = raw.packages.find((path) => !isStorePath(path))
-      if (bad !== undefined) problems.push(`packages entry ${quote(bad)} is not a store path`)
     }
   }
   for (const [key, [min, max]] of Object.entries(VM_BOUNDS)) {
@@ -466,8 +477,10 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
     if (!isStringList(raw.roles)) problems.push('roles must be a list of strings')
     else {
       if (raw.roles.length > MAX_ROLES) problems.push(`roles has more than ${MAX_ROLES} entries`)
-      const bad = raw.roles.find((role) => !isVmName(role))
-      if (bad !== undefined) problems.push(`roles entry ${quote(bad)} is not a valid name`)
+      else {
+        const bad = raw.roles.find((role) => !isVmName(role))
+        if (bad !== undefined) problems.push(`roles entry ${quote(bad)} is not a valid name`)
+      }
     }
   }
   field('workspace', typeof raw.workspace === 'boolean', 'true or false')

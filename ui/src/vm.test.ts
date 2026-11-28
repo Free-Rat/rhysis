@@ -282,7 +282,7 @@ describe('invalid specs', () => {
         }),
       ),
     ).toEqual([
-      'unknown field extra',
+      'unknown field "extra"',
       'kind must be "worker" or "service"',
       'vcpu must be an integer',
       'memMiB must be an integer',
@@ -532,5 +532,79 @@ describe('bounded work on a huge invalid vm', () => {
     expect(unknown).toHaveLength(5)
     expect(vm.problems).toContain('and 996 more unknown fields')
     expect(vm.problems.every((p) => p.length < 300)).toBe(true)
+  })
+})
+
+describe('review round 6 edge cases', () => {
+  const BIN = '/nix/store/00000000000000000000000000000000-x/bin/x'
+  it('does not list the keys of a container past the depth limit', () => {
+    let listed = 0
+    const wide = new Proxy(
+      Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`k${i}`, i])),
+      {
+        ownKeys(target) {
+          listed += 1
+          return Reflect.ownKeys(target)
+        },
+      },
+    )
+    expect(previewJson({ a: { b: wide } }, 2)).toBe('{\n  "a": {\n    "b": {…}\n  }\n}')
+    expect(listed).toBe(0)
+    expect(previewJson({ a: [] }, 1)).toBe('{\n  "a": []\n}')
+  })
+
+  it('does not descend under a key that already fills the preview', () => {
+    let read = false
+    const child = new Proxy([1, 2, 3], {
+      get(target, key, receiver) {
+        read = true
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const text = previewJson({ ['k'.repeat(500)]: child }, 16, 100)
+    expect(read).toBe(false)
+    expect(text).toMatch(/… \(cut at 100 characters\)$/)
+  })
+
+  it('quotes unknown field names, so blank ones stay visible', () => {
+    const vm = parseVmSpec({ ...rawSpec(), '': 1, ' ': 2, ['y'.repeat(300)]: 3 })
+    if (!isInvalidVm(vm)) throw new Error('expected an invalid spec')
+    expect(vm.problems).toEqual([
+      'unknown field ""',
+      'unknown field " "',
+      `unknown field "${'y'.repeat(200)}…"`,
+    ])
+  })
+
+  it('refuses an over-long list without checking its entries', () => {
+    const tooMany = Array.from({ length: 65 }, () => 'x'.repeat(5000))
+    const vm = parseVmSpec(rawSpec({ entrypoint: { path: BIN, args: tooMany } }))
+    if (!isInvalidVm(vm)) throw new Error('expected an invalid spec')
+    expect(vm.problems).toEqual(['entrypoint.args has more than 64 entries'])
+  })
+
+  it('measures args in UTF-8 bytes at the edges', () => {
+    const ok = (args: string[]) =>
+      !isInvalidVm(parseVmSpec(rawSpec({ entrypoint: { path: BIN, args } })))
+    expect(ok(['a'.repeat(4096)])).toBe(true)
+    expect(ok(['a'.repeat(4097)])).toBe(false)
+    expect(ok(['é'.repeat(2048)])).toBe(true)
+    expect(ok(['é'.repeat(2049)])).toBe(false)
+    expect(ok(['€'.repeat(1365) + 'a'])).toBe(true)
+    expect(ok(['€'.repeat(1366)])).toBe(false)
+  })
+
+  it('reads an empty role list as "no roles"', () => {
+    const facts = vmFacts(spec({ roles: [] }))
+    expect(facts.find((fact) => fact.field === 'roles')?.empty).toBe('no roles')
+  })
+
+  it('keeps the long-standing placement under a pinned card above zero', async () => {
+    const auto = await layoutGraph(plainBundle)
+    const pinned = await layoutGraph(plainBundle, { square: { x: 0, y: -100 } })
+    const free = Object.keys(auto).filter((id) => id !== 'square')
+    const top = Math.min(...free.map((id) => pinned[id].y))
+    // As on main: max(0, y + 64) + 80.
+    expect(top).toBe(80)
   })
 })

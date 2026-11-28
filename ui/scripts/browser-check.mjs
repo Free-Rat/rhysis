@@ -848,13 +848,12 @@ try {
   await page.waitForSelector('.inspector .port-chip')
   const inspectorFocus = await page.$eval('.inspector', (el) => {
     el.scrollTop = 0
+    // The shipped inspector is in the tab order; no tabindex added here.
     el.focus()
-    // Chromium makes scrollable containers focusable; fall back to tabindex.
-    if (document.activeElement !== el) {
-      el.setAttribute('tabindex', '-1')
-      el.focus()
+    return {
+      focused: document.activeElement === el && el.tabIndex === 0,
+      scrollable: el.scrollHeight > el.clientHeight,
     }
-    return { focused: document.activeElement === el, scrollable: el.scrollHeight > el.clientHeight }
   })
   await page.keyboard.press('Space')
   await sleep(500)
