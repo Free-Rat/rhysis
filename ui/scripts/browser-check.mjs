@@ -616,12 +616,19 @@ try {
     JSON.stringify(graphChip),
   )
   const graphInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
+  // The args row: the dd after the dt whose text starts with "args".
+  const graphArgs = await page.$$eval('.inspector .vm-facts dt', (dts) => {
+    const dt = dts.find((el) => (el.textContent ?? '').startsWith('args'))
+    const items = dt?.nextElementSibling?.querySelectorAll('li') ?? []
+    return [...items].map((li) => li.textContent)
+  })
   check(
     'the inspector with nothing selected shows the graph VM spec',
     graphInspector.includes('graph VM') &&
       graphInspector.includes('orchestrator') &&
       graphInspector.includes('rhysis/bin/rhysis') &&
-      graphInspector.includes('"run""graph.json""--catalog""catalog.json"') &&
+      JSON.stringify(graphArgs) ===
+        JSON.stringify(['"run"', '"graph.json"', '"--catalog"', '"catalog.json"']) &&
       Boolean(await page.$('.inspector .vm-section.privileged-edge')),
   )
   await shot(page, '09-vm-graph.png')

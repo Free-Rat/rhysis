@@ -46,9 +46,9 @@ async function loadExamples() {
   return { withRun, graphOnly, vmDemo }
 }
 
-function json(res, status, body, headers = {}) {
+function json(res, status, body) {
   const text = JSON.stringify(body)
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers })
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
   res.end(text)
 }
 
