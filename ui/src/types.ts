@@ -361,9 +361,22 @@ export function isVmName(name: string): boolean {
   return NAME.test(name)
 }
 
+/** Unicode Bidi_Control characters: shown as escapes, they cannot reorder the text. */
+const BIDI_CONTROL = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g
+
+/**
+ * A string as a JSON literal for display, with bidirectional controls
+ * escaped (`\u202E`), so what is shown is in the order of the actual value.
+ */
+export function quoteForDisplay(text: string): string {
+  return JSON.stringify(text).replace(
+    BIDI_CONTROL,
+    (char) => `\\u${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`,
+  )
+}
+
 /** A value quoted for a problem message, cut so a huge value stays readable. */
-const quote = (text: string) =>
-  JSON.stringify(text.length > 200 ? `${text.slice(0, 200)}…` : text)
+const quote = (text: string) => quoteForDisplay(text.length > 200 ? `${text.slice(0, 200)}…` : text)
 
 /** Unknown fields listed one by one; past this many, the rest are counted. */
 const MAX_UNKNOWN_LISTED = 5

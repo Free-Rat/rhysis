@@ -621,6 +621,7 @@ try {
     graphInspector.includes('graph VM') &&
       graphInspector.includes('orchestrator') &&
       graphInspector.includes('rhysis/bin/rhysis') &&
+      graphInspector.includes('"run""graph.json""--catalog""catalog.json"') &&
       Boolean(await page.$('.inspector .vm-section.privileged-edge')),
   )
   await shot(page, '09-vm-graph.png')
@@ -842,6 +843,25 @@ try {
       portSpace.selected.includes('square') &&
       portSpace.cursor === 0,
     JSON.stringify({ rowSpace, portSpace }),
+  )
+  // React Flow's own node and edge wrappers handle Space as selection.
+  await page.keyboard.press('Home')
+  const wrapperSpace = {}
+  for (const selector of ['.react-flow__node[tabindex]', '.react-flow__edge[tabindex]']) {
+    const found = await page.$(selector)
+    if (!found) {
+      wrapperSpace[selector] = 'missing'
+      continue
+    }
+    await page.$eval(selector, (el) => el.focus())
+    await page.keyboard.press('Space')
+    await sleep(500)
+    wrapperSpace[selector] = (await state(page)).cursor
+  }
+  check(
+    'Space on a focused React Flow node or edge wrapper leaves the replay alone',
+    Object.values(wrapperSpace).every((cursor) => cursor === 0),
+    JSON.stringify(wrapperSpace),
   )
   await page.setViewport({ width: 1680, height: 420 })
   await page.click('.node-card[data-node-id="gather"] .node-head')

@@ -635,6 +635,16 @@ describe('review round 6 edge cases', () => {
     expect(() => parseJsonBytes(bom.buffer, 'b.json')).toThrow(SyntaxError)
   })
 
+  it('escapes bidirectional controls wherever a string is shown', () => {
+    const rlo = 'a\u202Eb'
+    const facts = vmFacts(spec({ entrypoint: { path: BIN, args: [rlo] } }))
+    expect(facts.find((fact) => fact.field === 'entrypoint.args')?.list).toEqual(['"a\\u202Eb"'])
+    expect(previewJson({ [rlo]: rlo })).toBe('{\n  "a\\u202Eb": "a\\u202Eb"\n}')
+    const vm = parseVmSpec(rawSpec({ roles: [rlo] }))
+    if (!isInvalidVm(vm)) throw new Error('expected an invalid spec')
+    expect(vm.problems).toEqual(['roles entry "a\\u202Eb" is not a valid name'])
+  })
+
   it('measures args in UTF-8 bytes at the edges', () => {
     const ok = (args: string[]) =>
       !isInvalidVm(parseVmSpec(rawSpec({ entrypoint: { path: BIN, args } })))

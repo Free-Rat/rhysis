@@ -4,7 +4,7 @@
  * The viewer only shows specs; it neither hashes them nor evaluates policy.
  */
 
-import { type VmDeclaration, type VmSpec, isInvalidVm } from './types'
+import { type VmDeclaration, type VmSpec, isInvalidVm, quoteForDisplay } from './types'
 
 /** The network profile that grants no network access. */
 export const NO_NETWORK = 'none'
@@ -114,10 +114,11 @@ export function vmFacts(spec: VmSpec): VmFact[] {
     fact('version', { value: String(spec.version) }),
     fact('kind', { value: spec.kind, code: true }),
     fact('entrypoint.path', { value: spec.entrypoint.path, code: true }, 'entrypoint'),
-    // JSON-quoted, so an empty arg and whitespace inside one stay visible.
+    // JSON-quoted with bidi controls escaped, so an empty arg, whitespace and
+    // the real order of the characters stay visible.
     fact(
       'entrypoint.args',
-      { list: spec.entrypoint.args.map((arg) => JSON.stringify(arg)), code: true },
+      { list: spec.entrypoint.args.map(quoteForDisplay), code: true },
       'args',
     ),
     fact('packages', { list: spec.packages, code: true }),
@@ -155,7 +156,7 @@ export function previewJson(
   const full = () => out.length > maxChars
   const scalar = (node: unknown) => {
     if (typeof node === 'string') {
-      return JSON.stringify(node.length > maxChars ? node.slice(0, maxChars) : node)
+      return quoteForDisplay(node.length > maxChars ? node.slice(0, maxChars) : node)
     }
     if (typeof node === 'number' && (Object.is(node, -0) || !Number.isFinite(node))) {
       return Object.is(node, -0) ? '-0' : String(node)
@@ -184,7 +185,7 @@ export function previewJson(
         return false
       }
       walk(child, depth + 1, inner)
-      return !full()
+      return !full() && !cut
     }
     if (isList) {
       for (let index = 0; index < node.length; index += 1) {

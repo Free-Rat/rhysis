@@ -218,7 +218,9 @@ export function Viewer({
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
       if (target?.closest('.inspector')) return
       const control = target?.closest(
-        'button, a[href], summary, [role="button"], [contenteditable="true"]',
+        // React Flow selects a focused node or edge wrapper with Space.
+        'button, a[href], summary, [role="button"], [contenteditable="true"], ' +
+          '.react-flow__node[tabindex], .react-flow__edge[tabindex]',
       )
       if (event.key === ' ' && control) return
       if (event.key === ' ') {
