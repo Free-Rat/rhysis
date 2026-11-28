@@ -142,7 +142,7 @@ function InvalidVmDetail({ vm }: { vm: InvalidVmSpec }) {
         ))}
       </ul>
       <h4>as parsed</h4>
-      <pre className="json-block">{previewJson(vm.raw ?? null)}</pre>
+      <pre className="json-block vm-raw">{previewJson(vm.raw ?? null)}</pre>
     </>
   )
 }

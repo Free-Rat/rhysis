@@ -16,9 +16,9 @@
       ],
       "workspace": true,
       "entrypoint": {
-        "path": "/nix/store/0f1gx2hm3iw4jn5kp6lq7mr8ns9pa0qb-rhysis-shell/bin/rhysis-shell",
+        "path": "/nix/store/0f1gx2hm3iw4jn5kp6lq7mr8ns9pa0qb-rhysis/bin/rhysis",
         "args": [
-          "--graph",
+          "run",
           "graph.json"
         ]
       }

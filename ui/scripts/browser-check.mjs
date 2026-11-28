@@ -620,7 +620,7 @@ try {
     'the inspector with nothing selected shows the graph VM spec',
     graphInspector.includes('graph VM') &&
       graphInspector.includes('orchestrator') &&
-      graphInspector.includes('rhysis-shell/bin/rhysis-shell') &&
+      graphInspector.includes('rhysis/bin/rhysis') &&
       Boolean(await page.$('.inspector .vm-section.privileged-edge')),
   )
   await shot(page, '09-vm-graph.png')

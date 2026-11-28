@@ -324,6 +324,24 @@ function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string')
 }
 
+/**
+ * Problems with a list of strings: the length limit first, so an over-long
+ * list is refused as a whole without looking at its entries; else the
+ * entries' type, then `entry` for each (it returns a problem or nothing).
+ */
+function listProblems(
+  name: string,
+  value: unknown,
+  max: number,
+  problems: string[],
+  entries: (list: string[]) => string[],
+) {
+  if (!Array.isArray(value)) problems.push(`${name} must be a list of strings`)
+  else if (value.length > max) problems.push(`${name} has more than ${max} entries`)
+  else if (!isStringList(value)) problems.push(`${name} must be a list of strings`)
+  else problems.push(...entries(value))
+}
+
 export function isStorePath(path: string): boolean {
   return STORE_PATH.test(path)
 }
@@ -353,7 +371,8 @@ const MAX_UNKNOWN_LISTED = 5
 function unknownFields(
   value: Record<string, unknown>,
   known: ReadonlySet<string>,
-  prefix: string,
+  /** The object the fields are in, or empty at the top level. */
+  within: string,
   problems: string[],
 ) {
   let unknown = 0
@@ -362,7 +381,7 @@ function unknownFields(
     unknown += 1
     if (unknown <= MAX_UNKNOWN_LISTED) {
       // Quoted, so an empty or blank key stays visible.
-      problems.push(`unknown field ${quote(prefix + key)}`)
+      problems.push(`unknown field ${quote(key)}${within ? ` in ${within}` : ''}`)
     }
   }
   if (unknown > MAX_UNKNOWN_LISTED) {
@@ -421,42 +440,34 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
     if (!isPlainObject(entrypoint)) {
       problems.push('entrypoint must be an object { path, args }')
     } else {
-      unknownFields(entrypoint, ENTRYPOINT_FIELDS, 'entrypoint.', problems)
+      unknownFields(entrypoint, ENTRYPOINT_FIELDS, 'entrypoint', problems)
       if (!('path' in entrypoint)) problems.push('entrypoint.path is missing')
       else if (typeof entrypoint.path !== 'string') problems.push('entrypoint.path must be a string')
       else if (!isEntrypointPath(entrypoint.path)) {
         problems.push(`entrypoint.path ${quote(entrypoint.path)} is not a store path or a path inside one`)
       }
       if (!('args' in entrypoint)) problems.push('entrypoint.args is missing')
-      else if (!isStringList(entrypoint.args)) {
-        problems.push('entrypoint.args must be a list of strings')
-      } else {
-        // An over-long list is refused as a whole; its entries are not checked.
-        if (entrypoint.args.length > MAX_ARGS) {
-          problems.push(`entrypoint.args has more than ${MAX_ARGS} entries`)
-        } else {
-          if (entrypoint.args.some(hasLoneSurrogate)) {
-            problems.push('an entrypoint.args entry is not valid Unicode (a lone surrogate)')
-          } else if (entrypoint.args.some(argTooLong)) {
-            problems.push(`an entrypoint.args entry is longer than ${MAX_ARG_BYTES} bytes`)
+      else {
+        listProblems('entrypoint.args', entrypoint.args, MAX_ARGS, problems, (args) => {
+          const found: string[] = []
+          if (args.some(hasLoneSurrogate)) {
+            found.push('an entrypoint.args entry is not valid Unicode (a lone surrogate)')
+          } else if (args.some(argTooLong)) {
+            found.push(`an entrypoint.args entry is longer than ${MAX_ARG_BYTES} bytes`)
           }
-          if (entrypoint.args.some((arg) => arg.includes('\0'))) {
-            problems.push('an entrypoint.args entry contains a NUL byte')
+          if (args.some((arg) => arg.includes('\0'))) {
+            found.push('an entrypoint.args entry contains a NUL byte')
           }
-        }
+          return found
+        })
       }
     }
   }
   if ('packages' in raw) {
-    if (!isStringList(raw.packages)) problems.push('packages must be a list of strings')
-    else {
-      if (raw.packages.length > MAX_PACKAGES) {
-        problems.push(`packages has more than ${MAX_PACKAGES} entries`)
-      } else {
-        const bad = raw.packages.find((path) => !isStorePath(path))
-        if (bad !== undefined) problems.push(`packages entry ${quote(bad)} is not a store path`)
-      }
-    }
+    listProblems('packages', raw.packages, MAX_PACKAGES, problems, (packages) => {
+      const bad = packages.find((path) => !isStorePath(path))
+      return bad === undefined ? [] : [`packages entry ${quote(bad)} is not a store path`]
+    })
   }
   for (const [key, [min, max]] of Object.entries(VM_BOUNDS)) {
     if (!(key in raw)) continue
@@ -474,14 +485,10 @@ export function parseVmSpec(raw: unknown): VmDeclaration | undefined {
     }
   }
   if ('roles' in raw) {
-    if (!isStringList(raw.roles)) problems.push('roles must be a list of strings')
-    else {
-      if (raw.roles.length > MAX_ROLES) problems.push(`roles has more than ${MAX_ROLES} entries`)
-      else {
-        const bad = raw.roles.find((role) => !isVmName(role))
-        if (bad !== undefined) problems.push(`roles entry ${quote(bad)} is not a valid name`)
-      }
-    }
+    listProblems('roles', raw.roles, MAX_ROLES, problems, (roles) => {
+      const bad = roles.find((role) => !isVmName(role))
+      return bad === undefined ? [] : [`roles entry ${quote(bad)} is not a valid name`]
+    })
   }
   field('workspace', typeof raw.workspace === 'boolean', 'true or false')
   if (problems.length > 0) return { invalid: true, problems, raw }
@@ -563,10 +570,24 @@ export function parseBundle(raw: unknown): Bundle {
   }
 }
 
-export async function parseBundleFile(file: File): Promise<Bundle> {
-  const text = await file.text()
+/**
+ * JSON from bytes, refusing malformed UTF-8 like the engine (serde_json)
+ * does; a lenient decode would turn it into U+FFFD and accept the bundle.
+ */
+export function parseJsonBytes(bytes: ArrayBuffer, name: string): unknown {
+  let text: string
   try {
-    return parseBundle(JSON.parse(text))
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    throw new Error(`${name} is not valid UTF-8`)
+  }
+  return JSON.parse(text)
+}
+
+export async function parseBundleFile(file: File): Promise<Bundle> {
+  const bytes = await file.arrayBuffer()
+  try {
+    return parseBundle(parseJsonBytes(bytes, file.name))
   } catch (error) {
     if (error instanceof SyntaxError) {
       throw new Error(`${file.name} is not valid JSON: ${error.message}`)

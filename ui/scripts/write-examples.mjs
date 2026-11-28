@@ -416,8 +416,9 @@ const vmGraph = {
   version: 1,
   vm: vmSpec({
     entrypoint: {
-      path: store('0f1gx2hm3iw4jn5kp6lq7mr8ns9pa0qb', 'rhysis-shell/bin/rhysis-shell'),
-      args: ['--graph', 'graph.json'],
+      path: store('0f1gx2hm3iw4jn5kp6lq7mr8ns9pa0qb', 'rhysis/bin/rhysis'),
+      // ADR 0012: the graph VM's entrypoint runs the engine itself.
+      args: ['run', 'graph.json'],
     },
     vcpu: 2,
     memMiB: 1024,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { resolveAssetUrl } from '../router'
-import { type Bundle, parseBundle, parseBundleFile } from '../types'
+import { type Bundle, parseBundle, parseBundleFile, parseJsonBytes } from '../types'
 import { Viewer } from './Viewer'
 
 type Props = {
@@ -41,7 +41,7 @@ export function Home({ bundleUrl }: Props) {
     try {
       const response = await fetch(resolveAssetUrl(value))
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
-      const bundle = parseBundle(await response.json())
+      const bundle = parseBundle(parseJsonBytes(await response.arrayBuffer(), 'the bundle'))
       setLoaded({ bundle, title: label ?? value })
     } catch (cause) {
       setError(`failed to load bundle: ${cause instanceof Error ? cause.message : String(cause)}`)

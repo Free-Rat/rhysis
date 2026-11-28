@@ -922,6 +922,11 @@ textarea:focus {
   color: #cfe0ff;
 }
 
+/* The invalid-VM preview is already bounded; it scrolls with the inspector. */
+.json-block.vm-raw {
+  max-height: none;
+}
+
 .json-block.error-block {
   color: var(--failed);
 }

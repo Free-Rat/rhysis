@@ -11,6 +11,7 @@ import {
   type VmSpec,
   isInvalidVm,
   parseBundle,
+  parseJsonBytes,
   parseVmSpec,
 } from './types'
 import {
@@ -567,12 +568,20 @@ describe('review round 6 edge cases', () => {
   })
 
   it('quotes unknown field names, so blank ones stay visible', () => {
-    const vm = parseVmSpec({ ...rawSpec(), '': 1, ' ': 2, ['y'.repeat(300)]: 3 })
+    const vm = parseVmSpec({
+      ...rawSpec({ entrypoint: { path: BIN, args: [], x: 1 } }),
+      '': 1,
+      ' ': 2,
+      ['y'.repeat(300)]: 3,
+      'entrypoint.x': 4,
+    })
     if (!isInvalidVm(vm)) throw new Error('expected an invalid spec')
     expect(vm.problems).toEqual([
       'unknown field ""',
       'unknown field " "',
       `unknown field "${'y'.repeat(200)}…"`,
+      'unknown field "entrypoint.x"',
+      'unknown field "x" in entrypoint',
     ])
   })
 
@@ -581,6 +590,30 @@ describe('review round 6 edge cases', () => {
     const vm = parseVmSpec(rawSpec({ entrypoint: { path: BIN, args: tooMany } }))
     if (!isInvalidVm(vm)) throw new Error('expected an invalid spec')
     expect(vm.problems).toEqual(['entrypoint.args has more than 64 entries'])
+  })
+
+  it('checks a list\'s length before its entries\' types', () => {
+    const vm = parseVmSpec(rawSpec({ roles: [...Array.from({ length: 16 }, () => 'r'), 1] }))
+    if (!isInvalidVm(vm)) throw new Error('expected an invalid spec')
+    expect(vm.problems).toEqual(['roles has more than 16 entries'])
+    const mixed = parseVmSpec(rawSpec({ packages: [1] }))
+    if (!isInvalidVm(mixed)) throw new Error('expected an invalid spec')
+    expect(mixed.problems).toEqual(['packages must be a list of strings'])
+  })
+
+  it('accepts each engine maximum and refuses one more', () => {
+    const maxima = { vcpu: 64, memMiB: 262_144, diskMiB: 1_048_576, deadlineS: 604_800 }
+    for (const [key, max] of Object.entries(maxima)) {
+      expect(isInvalidVm(parseVmSpec(rawSpec({ [key]: max })))).toBe(false)
+      expect(isInvalidVm(parseVmSpec(rawSpec({ [key]: max + 1 })))).toBe(true)
+    }
+  })
+
+  it('refuses a bundle that is not valid UTF-8, like the engine', () => {
+    const bytes = new TextEncoder().encode('{"a":"x"}')
+    expect(parseJsonBytes(bytes.buffer, 'b.json')).toEqual({ a: 'x' })
+    const bad = new Uint8Array([...new TextEncoder().encode('{"a":"'), 0xff, ...new TextEncoder().encode('"}')])
+    expect(() => parseJsonBytes(bad.buffer, 'b.json')).toThrow('b.json is not valid UTF-8')
   })
 
   it('measures args in UTF-8 bytes at the edges', () => {
