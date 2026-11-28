@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Reads one Forgejo issue through scripts/forgejo-api.sh, which takes the token
-# from the local tea config. The token never reaches this process or its output.
+# from the local tea config and the repository from FORGEJO_REPO. The token
+# never reaches this process or its output.
 import json
 import os
 import subprocess
@@ -12,17 +13,18 @@ if not number.isdigit():
     sys.exit(f"issue number must be digits, got {number!r}")
 
 root = os.environ["RHYSIS_ROOT"]
-repo = os.environ.get("FORGEJO_REPO", "Free-Rat/paipes")
-print(f"reading {repo}#{number}", file=sys.stderr, flush=True)
+print(f"reading issue #{number}", file=sys.stderr, flush=True)
 result = subprocess.run(
     [f"{root}/scripts/forgejo-api.sh", "GET", f"issues/{number}"],
-    env={**os.environ, "FORGEJO_REPO": repo},
     stdout=subprocess.PIPE, text=True,
 )
 if result.returncode:
     sys.exit(f"forgejo-api.sh failed with {result.returncode}")
-issue = json.loads(result.stdout)
-if "number" not in issue:
+try:
+    issue = json.loads(result.stdout)
+except ValueError:
+    issue = None
+if not isinstance(issue, dict) or not {"number", "title"} <= issue.keys():
     sys.exit(f"unexpected answer: {result.stdout[:200]}")
 print(f"got #{issue['number']}: {issue['title']}", file=sys.stderr, flush=True)
 text = f"#{issue['number']} {issue['title']}\n\n{issue.get('body') or ''}"

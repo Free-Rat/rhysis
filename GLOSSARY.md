@@ -5,7 +5,7 @@ Process dataflow graphs: Nix packages the nodes, a Rust engine routes JSON Lines
 ## Graph structure
 
 **Node**:
-A Nix-packaged executable that reads input messages on stdin and writes output messages on stdout, one JSON object per line.
+A Nix-packaged executable that reads input messages on stdin and writes output messages on stdout, one JSON object per line. For local, supervised use only, a **local node** is a directory with the same executable and interface, merged into the catalog without a Nix build (ADR 0002).
 _Avoid_: step, task, operator
 
 **Port**:

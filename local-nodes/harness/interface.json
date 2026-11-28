@@ -2,7 +2,7 @@
   "protocol": 1,
   "execution": "one-shot",
   "label": "Harness",
-  "description": "Asks an agent harness one question and returns its answer. The harness is chosen by RHYSIS_HARNESS: claude (default), codex, or any command that reads the prompt on stdin. The claude preset denies the shell and file-writing tools (Bash, Edit, Write, NotebookEdit) but can still read files and the web; codex runs with --sandbox read-only; a custom command is not restricted.",
+  "description": "Asks an agent harness one question and returns its answer. The harness is chosen by RHYSIS_HARNESS: claude (default), codex, or any command that reads the prompt on stdin. The claude preset runs with no tools (built-in or MCP); codex runs with --sandbox read-only, so it cannot write but can still read local files; a custom command is trusted and not restricted. The issue and commits are passed as untrusted data.",
   "category": "agent",
   "inputs": {
     "instruction": {"schema": "text", "description": "What to do with the context."},

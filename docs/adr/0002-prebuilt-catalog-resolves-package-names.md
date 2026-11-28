@@ -17,3 +17,7 @@ This keeps Nix evaluation off the request path of the server and preserves the e
 ## Consequences
 
 Name-based lookup is a stopgap. The intended next step is referencing packages by their Nix store hash, so a graph pins the exact build it was designed against.
+
+## Local exception (issue #31)
+
+For local, supervised use, `nix run .#local` merges directory nodes from `local-nodes/` into a private snapshot of the built catalog, so editing a node needs no Nix build. The engine and server are unchanged: they read the snapshot like any catalog. A local node may not shadow a built package, the snapshot lives only as long as the command that made it (a server picks up edits on restart), and the server it starts listens on loopback only. Local nodes run unsandboxed with the caller's environment, which is why this stays a dev path: the remote case keeps the rule above.

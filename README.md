@@ -119,7 +119,9 @@ cat result-catalog
 nix run path:.#engine -- run graphs/parity.json --catalog result-catalog --input generator.value 17
 ```
 
-Adding a node means adding it to `rhysisNodes` and rebuilding the catalog.
+Adding a node means adding it to `rhysisNodes` and rebuilding the catalog. For
+local, supervised use only, a node can also live in `local-nodes/` without a
+rebuild (see [Local nodes](#local-nodes-no-catalog-rebuild)).
 
 Nodes exchange one JSON object per line, with no IDs or correlation keys:
 
@@ -322,24 +324,42 @@ For local, supervised use, a node can be a directory with an executable `node`
 and an `interface.json` whose port schemas are names (`text`). `nix run
 path:.#local` merges every `local-nodes/*/` into the built catalog and runs the
 engine or the server against the result, so editing a node needs no Nix build.
-The overlay hash is the SHA-256 of the executable and interface. This is a dev
-path: ADR 0002 still holds for anything that is not local.
+A directory may not shadow a built package. Each invocation copies the nodes
+into a private snapshot (removed on exit), so edits take effect on the next
+`run`, or after restarting `serve`. The overlay hash is the SHA-256 of the copied
+executable and interface. This is a dev path: ADR 0002 still holds for anything
+that is not local.
 
 ```sh
 nix run path:.#local -- check graphs/local-toy.json
 nix run path:.#local -- run graphs/local-toy.json \
   --input issue.number '"30"' --input log.repo "\"$PWD\"" \
   --input ask.instruction '"One sentence: what does this issue ask for?"'
-nix run path:.#local -- serve        # viewer at http://127.0.0.1:3000
 ```
 
+Through the server and its viewer: start it, push the graph, open the returned
+`link` and fill in the three inputs (`issue.number`, `log.repo`,
+`ask.instruction`) in the run form.
+
+```sh
+nix run path:.#local -- serve        # http://127.0.0.1:3000, loopback only
+curl -s -H 'content-type: application/json' --data @graphs/local-toy.json \
+  http://127.0.0.1:3000/graphs       # {"id": ..., "link": "/graphs/<id>/view"}
+```
+
+`serve` refuses a non-loopback `--listen` (the server has no authentication and
+nodes run with the caller's environment) and keeps its state in
+`$XDG_STATE_HOME/rhysis/local`, apart from the ordinary server.
+
 `graphs/local-toy.json` reads a Forgejo issue through `scripts/forgejo-api.sh`
-(the local tea login; read only), runs `git log`, and asks a harness to answer
-from both. The harness is `RHYSIS_HARNESS`: `claude` (default), `codex`, or any
-command that reads the prompt on stdin. The claude preset denies the shell and
-file-writing tools but can still read files and the web; codex runs read-only; a
-custom command is not restricted. The server reads the catalog at start, so restart it after adding
-a node.
+(the local tea login; `FORGEJO_HOST`, `FORGEJO_REPO` and `TEA_CONFIG` select
+another instance, repository or credential file), runs `git log` in `log.repo`,
+and asks a harness to answer from both. The harness is `RHYSIS_HARNESS`:
+`claude` (default), `codex`, or any command that reads the prompt on stdin. The
+claude preset runs with no tools, built-in or MCP; codex runs with `--sandbox
+read-only`, so it cannot write but can still read local files; a custom command
+is trusted and not restricted. The issue and commits reach the harness marked
+as untrusted data.
 
 The checked-in agent workflow is `.claude/skills/rhysis/SKILL.md`. It discovers
 nodes from `GET /catalog`, pushes graphs, corrects structured errors and gives

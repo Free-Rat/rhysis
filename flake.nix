@@ -171,27 +171,57 @@
           };
           # Local, supervised use: directory nodes (local-nodes/) merged into the
           # catalog without a Nix build per edit. Needs the checkout as the cwd.
+          # Each invocation gets its own private catalog snapshot, removed on exit.
           local = pkgs.writeShellApplication {
             name = "rhysis-local";
             runtimeInputs = [ pkgs.python3 pkgs.git pkgs.curl pkgs.gawk pkgs.coreutils ];
             text = ''
+              usage="usage: rhysis-local run|check|serve|catalog [args]"
               root=$(pwd)
               [ -d "$root/local-nodes" ] || { echo "run from the repository root" >&2; exit 1; }
               export RHYSIS_ROOT=$root
-              state="''${XDG_STATE_HOME:-$HOME/.local/state}/rhysis"
-              mkdir -p "$state/local-catalog"
-              catalog="$state/local-catalog/catalog.json"
-              python3 "$root/scripts/local-catalog.py" ${packages.catalog} "$state/local-catalog" \
-                ${packages.schemas} "$root"/local-nodes/*/ > "$catalog.tmp"
-              mv "$catalog.tmp" "$catalog"
-              cmd=''${1:?usage: rhysis-local run|check|serve|catalog [args]}; shift
+              umask 077
+              cmd=''${1:?$usage}; shift
+              snapshot=$(mktemp -d -t rhysis-local.XXXXXX)
+              trap 'rm -rf "$snapshot"' EXIT
+              shopt -s nullglob
+              node_dirs=("$root"/local-nodes/*/)
+              catalog="$snapshot/catalog.json"
+              python3 "$root/scripts/local-catalog.py" ${packages.catalog} "$snapshot/nodes" \
+                ${packages.schemas} "''${node_dirs[@]}" > "$catalog"
+              # Not exec: the snapshot must outlive the child and be removed after it.
+              # Background children of a script ignore SIGINT, so forward signals.
+              child_status=0
+              spawn() {
+                "$@" &
+                child=$!
+                trap 'kill "$child" 2>/dev/null' INT TERM
+                wait "$child" || child_status=$?
+                # A forwarded signal interrupts the first wait; wait for the exit.
+                wait "$child" 2>/dev/null || true
+              }
               case "$cmd" in
-                run) exec ${packages.engine}/bin/rhysis run "$@" --catalog "$catalog" ;;
-                check) exec ${packages.engine}/bin/rhysis check "$@" --catalog "$catalog" ;;
-                serve) exec ${packages.server}/bin/rhysis-server --catalog "$catalog" --ui ${packages.ui} "$@" ;;
+                run) spawn ${packages.engine}/bin/rhysis run "$@" --catalog "$catalog" ;;
+                check) spawn ${packages.engine}/bin/rhysis check "$@" --catalog "$catalog" ;;
+                serve)
+                  # The server has no authentication and runs local nodes with this
+                  # user's environment, so it may only listen on loopback.
+                  args=("$@")
+                  for i in "''${!args[@]}"; do
+                    if [ "''${args[$i]}" = --listen ]; then
+                      case "''${args[$((i + 1))]:-}" in
+                        127.*:* | localhost:* | "[::1]":*) ;;
+                        *) echo "rhysis-local serve listens on loopback only" >&2; exit 1 ;;
+                      esac
+                    fi
+                  done
+                  state="''${XDG_STATE_HOME:-$HOME/.local/state}/rhysis/local"
+                  spawn ${packages.engine}/bin/rhysis-server --catalog "$catalog" --ui ${packages.ui} \
+                    --state-dir "$state" "$@" ;;
                 catalog) cat "$catalog" ;;
-                *) echo "unknown command $cmd" >&2; exit 1 ;;
+                *) echo "$usage" >&2; exit 1 ;;
               esac
+              exit "$child_status"
             '';
           };
           issues = pkgs.writeShellApplication {
@@ -305,6 +335,16 @@
               --engine ${packages.engine}/bin/rhysis \
               --catalog ${packages.catalog} \
               --parallel ${./graphs/parallel.json} -v
+            touch "$out"
+          '';
+          local = pkgs.runCommand "rhysis-local-check" { nativeBuildInputs = [ pkgs.git ]; } ''
+            ${pkgs.python3}/bin/python3 ${./tests/test_local.py} \
+              --engine ${packages.engine}/bin/rhysis \
+              --catalog ${packages.catalog} \
+              --schemas ${packages.schemas} \
+              --script ${./scripts/local-catalog.py} \
+              --nodes ${./local-nodes} \
+              --graph ${./graphs/local-toy.json} -v
             touch "$out"
           '';
           demo = pkgs.runCommand "rhysis-demo-check" {} ''

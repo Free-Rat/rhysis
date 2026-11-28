@@ -5,7 +5,7 @@ import sys
 
 inputs = {m["port"]: m["data"] for m in map(json.loads, sys.stdin)}
 repo = inputs["repo"]
-command = ["git", "-C", repo, "log", "--oneline", "-n", "5"]
+command = ["git", "-C", repo, "log", "--no-show-signature", "--oneline", "-n", "5"]
 print("running: " + " ".join(command), file=sys.stderr, flush=True)
 result = subprocess.run(command, stdout=subprocess.PIPE, text=True)
 if result.returncode:
