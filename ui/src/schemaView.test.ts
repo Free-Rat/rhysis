@@ -154,3 +154,15 @@ describe('outline budget', () => {
     expect(describeSchema({ type: 'object', patternProperties: { '^x-': {} }, additionalProperties: false }).patterns).toEqual(['^x-'])
   })
 })
+
+describe('outline budget, every row', () => {
+  it('counts boolean schemas and required-only fields', () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => `f${i}`)
+    const bools = describeSchema({ type: 'object', properties: Object.fromEntries(many(2500).map((k) => [k, true])) })
+    expect(bools.properties!.length).toBeLessThanOrEqual(2001)
+    expect(bools.truncated).toBe(true)
+    const required = describeSchema({ type: 'object', required: many(2500) })
+    expect(required.properties!.length).toBeLessThanOrEqual(2001)
+    expect(required.truncated).toBe(true)
+  })
+})

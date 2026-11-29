@@ -237,3 +237,39 @@ describe('references inside an embedded $id', () => {
     expect(r.unchecked).toContain('reference #/$defs/inner')
   })
 })
+
+describe('round 3: resources, unknown patterns, rounded integers', () => {
+  it('does not follow a pointer into an embedded resource or an anchor inside one', () => {
+    const pointer = validateAgainst(
+      {
+        $defs: { inner: { type: 'string' }, res: { $id: 'https://e.com/r', $defs: { inner: { type: 'integer' } }, properties: { n: { $ref: '#/$defs/inner' } } } },
+        $ref: '#/$defs/res/properties/n',
+      },
+      'text',
+    )
+    expect(pointer.problems).toEqual([])
+    expect(pointer.unchecked).toContain('reference #/$defs/res/properties/n')
+    const anchor = validateAgainst({ $defs: { res: { $id: 'https://e.com/r', $defs: { a: { $anchor: 'a', type: 'integer' } } } }, $ref: '#a' }, 'x')
+    expect(anchor.problems).toEqual([])
+    expect(anchor.unchecked).toContain('reference #a')
+  })
+
+  it('leaves additionalProperties unchecked next to a pattern it cannot compile', () => {
+    for (const additional of [false, { type: 'string' }]) {
+      const r = validateAgainst({ patternProperties: { '(?<': true }, additionalProperties: additional }, { α: 1 })
+      expect(r.problems).toEqual([])
+      expect(r.unchecked).toContain('additionalProperties next to a pattern this browser cannot compile')
+    }
+  })
+
+  it('does not decide equality or bounds with integers beyond 2^53', () => {
+    const big = JSON.parse('[9007199254740992, 9007199254740993]') as number[]
+    const unique = validateAgainst({ uniqueItems: true }, big)
+    expect(unique.problems).toEqual([])
+    expect(unique.unchecked).toContain('comparisons with integers beyond 2^53, which the browser rounds')
+    const same = validateAgainst({ const: 9007199254740992 }, JSON.parse('9007199254740993') as number)
+    expect(same.ok && same.unchecked.length > 0).toBe(true)
+    expect(validateAgainst({ maximum: 10 }, 9007199254740993).unchecked.length).toBe(1)
+    expect(validateAgainst({ const: 3 }, 4).problems).toHaveLength(1)
+  })
+})

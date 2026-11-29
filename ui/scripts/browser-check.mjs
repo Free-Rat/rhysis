@@ -1058,9 +1058,25 @@ try {
       wrapperSpace['.react-flow__edge[tabindex]'].selected.includes('"edge"'),
     JSON.stringify(wrapperSpace),
   )
-  // Select before shrinking: after a resize the canvas re-lays out and a
-  // coordinate click can land where the node head used to be.
-  await openNode(page, 'gather')
+  // Enter does the same, from a closed panel.
+  await page.click('.inspector [aria-label="Close details"]')
+  await page.waitForFunction(() => !document.querySelector('.inspector'))
+  await page.$eval('.react-flow__node[data-id="gather"]', (el) => el.focus())
+  await page.keyboard.press('Enter')
+  await page.waitForSelector('.inspector [role="tab"]')
+  const enterOpen = {
+    selected: await selection(),
+    heading: await page.$eval('.inspector .panel-head strong', (el) => el.textContent),
+    cursor: (await state(page)).cursor,
+  }
+  check(
+    'Enter on a focused node opens it in a closed details panel',
+    enterOpen.selected.includes('"gather"') && enterOpen.cursor === 0 && Boolean(enterOpen.heading),
+    JSON.stringify(enterOpen),
+  )
+  // gather stays selected from Enter. Shrink only now: after a resize the
+  // canvas re-lays out and a coordinate click can land where the node head
+  // used to be.
   await page.waitForSelector('.inspector .panel-body')
   await page.setViewport({ width: 1680, height: 420 })
   // Open the collapsed "Details" so the short panel has something to scroll.
@@ -1606,21 +1622,32 @@ try {
   // A server build whose hash differs from the graph's, or has no hash, is
   // not shown: the package answer is rewritten on its way to the page.
   const mismatch = {}
-  for (const [label, hash] of [['other', 'f'.repeat(64)], ['empty', ''], ['missing', undefined]]) {
+  const rewrites = [
+    ['other', (body) => ({ ...body, hash: 'f'.repeat(64) })],
+    ['empty', (body) => ({ ...body, hash: '' })],
+    ['missing', ({ hash: _hash, ...body }) => body],
+    ['another name', (body) => ({ ...body, name: 'not-this-package' })],
+  ]
+  for (const [label, rewriteBody] of rewrites) {
     await page.setRequestInterception(true)
     const rewrite = async (request) => {
       if (!/^\/catalog\/[^/]+$/.test(new URL(request.url()).pathname)) return request.continue()
       const original = await (await fetch(request.url())).json()
-      const body = { ...original, hash }
-      if (hash === undefined) delete body.hash
-      return request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+      return request.respond({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(rewriteBody(original)),
+      })
     }
     page.on('request', rewrite)
     try {
       await page.goto(`${base}/graphs/demo/view`, { waitUntil: 'networkidle0' })
       await page.waitForSelector('.node-card[data-node-id="condition"]')
       await openNode(page, 'condition')
-      await new Promise((resolve) => setTimeout(resolve, 300))
+      // Wait for the rewritten answer to be read: Overview stops saying "Loading".
+      await page.waitForFunction(
+        () => !document.querySelector('.inspector .tab-body')?.textContent?.includes('Loading the package'),
+      )
       mismatch[label] = {
         tabs: await tabLabels(page),
         text: await page.$eval('.inspector .tab-body', (el) => el.innerText),
@@ -1631,7 +1658,7 @@ try {
     }
   }
   check(
-    'a server build with another, an empty or no hash shows no Source or Definition, and Overview says why',
+    'a server build with another, an empty or no hash, or another name, shows no Source or Definition, and Overview says why',
     Object.values(mismatch).every(
       ({ tabs, text }) =>
         JSON.stringify(tabs) === JSON.stringify(['Overview', 'Interface', 'Run']) &&

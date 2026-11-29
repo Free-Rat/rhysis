@@ -145,6 +145,10 @@ function Overview({
         <h4>Command</h4>
         {info ? (
           <>
+            <p className="muted small">
+              From the server's current catalog. A run started with an older build of this
+              package is not told apart here (TODO #39).
+            </p>
             <CopyLine text={info.executable} label="command" />
             <dl className="facts">
               <dt>protocol</dt>

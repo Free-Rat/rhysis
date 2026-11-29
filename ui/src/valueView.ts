@@ -62,11 +62,31 @@ export const LIMITS = {
  * which throws for one whose `toString` is not a function.
  */
 const pretty = (value: JsonValue): string => {
+  // A very deep value goes straight to the preview: letting JSON.stringify
+  // overflow the stack first is slow, and it would happen at every level.
+  if (deeperThan(value, PRETTY_DEPTH)) return safePreview(value)
   try {
     return JSON.stringify(value, null, 2) ?? 'null'
   } catch {
     return safePreview(value)
   }
+}
+
+/** JSON.stringify nests this deep without trouble in every browser. */
+const PRETTY_DEPTH = 1000
+
+/** Is any container nested more than `limit` levels deep? Iterative, stops at the first. */
+function deeperThan(value: unknown, limit: number): boolean {
+  const stack: [unknown, number][] = [[value, 0]]
+  while (stack.length > 0) {
+    const [node, depth] = stack.pop()!
+    if (typeof node !== 'object' || node === null) continue
+    if (depth >= limit) return true
+    for (const child of Array.isArray(node) ? node : Object.values(node)) {
+      if (typeof child === 'object' && child !== null) stack.push([child, depth + 1])
+    }
+  }
+  return false
 }
 
 function safePreview(value: unknown): string {

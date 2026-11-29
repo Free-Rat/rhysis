@@ -88,6 +88,13 @@ export function Viewer({
     if (selection) setPanelOpen(true)
   }, [selection])
 
+  // The wide panel belongs to the item that asked for it (its Source or
+  // Definition tab); another item starts narrow again.
+  const selectionKey = JSON.stringify(selection)
+  useEffect(() => {
+    setPanelWide(false)
+  }, [selectionKey])
+
   const run: RunState = useMemo(() => replay(bundle.graph, events, cursor), [bundle, events, cursor])
   const elements = useMemo(
     () => buildFlowElements(bundle, run, positions, selection, flash),

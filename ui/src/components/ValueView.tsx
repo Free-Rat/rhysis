@@ -72,7 +72,7 @@ function Table({ node }: { node: ValueNode }) {
           <tr>
             {(node.columns ?? []).map((column) => (
               <th key={column} scope="col">
-                {column}
+                {showBidi(column)}
               </th>
             ))}
           </tr>
@@ -125,7 +125,8 @@ function objectEntries(node: ValueNode, sn: SchemaNode | undefined): { entries: 
       byKey.delete(p.name)
     } else if (p.required && !node.more) missing.push(p) // with keys cut off, absence is not known here
   }
-  const forbidden = sn?.additional === 'forbidden'
+  // With fields left out of the outline, an unlisted key may still be declared.
+  const forbidden = sn?.additional === 'forbidden' && !sn.truncated
   // patternProperties cover a field before additionalProperties applies.
   const patterns = (sn?.patterns ?? []).flatMap((p) => {
     try {
@@ -199,7 +200,7 @@ function Row({ entry, depth, path }: { entry: Entry; depth: number; path: string
     return (
       <details className="vv-nest" open={depth < OPEN_DEPTH}>
         <summary title={entry.description}>
-          <span className="vv-key">{entry.key}</span>
+          <span className="vv-key">{showBidi(entry.key)}</span>
           <span className="vv-count">{summaryText(node)}</span>
           {marks}
         </summary>
@@ -213,7 +214,7 @@ function Row({ entry, depth, path }: { entry: Entry; depth: number; path: string
   return (
     <div className="vv-row">
       <span className="vv-key" title={entry.description}>
-        {entry.key}
+        {showBidi(entry.key)}
       </span>
       <div className="vv-val">
         <Inline node={node} depth={depth} path={path} />
@@ -276,7 +277,7 @@ function Validation({ result }: { result: Result }) {
       <ul className="vv-problems">
         {result.problems.map((p, i) => (
           <li key={i}>
-            <code>{p.path}</code> {p.message}
+            <code>{showBidi(p.path)}</code> {p.message}
           </li>
         ))}
       </ul>

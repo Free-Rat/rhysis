@@ -51,6 +51,24 @@ const own = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, 
 const fmt = (n: number) => n.toLocaleString('en-US')
 const plural = (n: number, word: string) => `${fmt(n)} ${n === 1 ? word : `${word}s`}`
 
+const ROUNDED = 'comparisons with integers beyond 2^53, which the browser rounds'
+
+/** An integer JSON.parse may have rounded: the engine keeps its exact digits. */
+const roundedInteger = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && !Number.isSafeInteger(n)
+
+/** Does the value hold such an integer anywhere? Iterative and bounded; past the bound, assume it may. */
+function holdsRounded(value: unknown): boolean {
+  const stack: unknown[] = [value]
+  for (let seen = 0; stack.length > 0; seen++) {
+    if (seen > 10_000) return true
+    const node = stack.pop()
+    if (roundedInteger(node)) return true
+    if (Array.isArray(node)) stack.push(...node)
+    else if (isObj(node)) stack.push(...Object.values(node))
+  }
+  return false
+}
+
 /** A stable encoding: object keys sorted, so equal JSON values encode equally. */
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
@@ -263,17 +281,28 @@ function checkObject(
     add(`expected ${types.map(typeLabel).join(' or ')}, got ${typeName(value)}`)
   }
 
+  // Equality with an integer beyond 2^53 cannot be decided after JSON.parse.
+  const rounded = (other: unknown) => holdsRounded(value) || holdsRounded(other)
   if (Array.isArray(schema.enum)) {
-    const encoded = canonical(value)
-    if (!schema.enum.some((option) => canonical(option) === encoded)) {
-      add(`must be one of ${schema.enum.map((o) => JSON.stringify(o)).join(', ')}`)
+    if (rounded(schema.enum)) ctx.unchecked.add(ROUNDED)
+    else {
+      const encoded = canonical(value)
+      if (!schema.enum.some((option) => canonical(option) === encoded)) {
+        add(`must be one of ${schema.enum.map((o) => JSON.stringify(o)).join(', ')}`)
+      }
     }
   }
-  if (own(schema, 'const') && canonical(schema.const) !== canonical(value)) {
-    add(`must be ${JSON.stringify(schema.const)}`)
+  if (own(schema, 'const')) {
+    if (rounded(schema.const)) ctx.unchecked.add(ROUNDED)
+    else if (canonical(schema.const) !== canonical(value)) add(`must be ${JSON.stringify(schema.const)}`)
   }
 
-  if (typeof value === 'number') {
+  const boundsRounded = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'].some((k) =>
+    roundedInteger(schema[k]),
+  )
+  if (typeof value === 'number' && (roundedInteger(value) || boundsRounded)) {
+    ctx.unchecked.add(ROUNDED)
+  } else if (typeof value === 'number') {
     if (isNum(schema.minimum) && value < schema.minimum) add(`must be at least ${fmt(schema.minimum)}`)
     if (isNum(schema.maximum) && value > schema.maximum) add(`must be at most ${fmt(schema.maximum)}`)
     if (isNum(schema.exclusiveMinimum) && value <= schema.exclusiveMinimum) add(`must be greater than ${fmt(schema.exclusiveMinimum)}`)
@@ -298,7 +327,8 @@ function checkObject(
   if (Array.isArray(value)) {
     if (isNum(schema.minItems) && value.length < schema.minItems) add(`must have at least ${plural(schema.minItems, 'item')}`)
     if (isNum(schema.maxItems) && value.length > schema.maxItems) add(`must have at most ${plural(schema.maxItems, 'item')}`)
-    if (schema.uniqueItems === true) {
+    if (schema.uniqueItems === true && holdsRounded(value)) ctx.unchecked.add(ROUNDED)
+    else if (schema.uniqueItems === true) {
       const seen = new Set<string>()
       for (const item of value) {
         const key = canonical(item)
@@ -355,11 +385,16 @@ function checkObject(
     }
     const props = isObj(schema.properties) ? schema.properties : {}
     const patterns: [RegExp, unknown][] = []
+    // A pattern this browser cannot compile might cover any field.
+    let unknownPattern = false
     if (isObj(schema.patternProperties)) {
       for (const [p, s] of Object.entries(schema.patternProperties)) {
         const re = compile(p)
         if (re) patterns.push([re, s])
-        else ctx.unchecked.add(`pattern ${p}`)
+        else {
+          unknownPattern = true
+          ctx.unchecked.add(`pattern ${p}`)
+        }
       }
     }
     for (const name of keys) {
@@ -380,6 +415,10 @@ function checkObject(
         }
       }
       if (covered) continue
+      if (unknownPattern && own(schema, 'additionalProperties')) {
+        ctx.unchecked.add('additionalProperties next to a pattern this browser cannot compile')
+        continue
+      }
       if (schema.additionalProperties === false) add('is not allowed here', at)
       else if (isObj(schema.additionalProperties)) sub(schema.additionalProperties, value[name], at)
     }

@@ -323,7 +323,8 @@ from `nix-store` and `nix` on the server's PATH, run side by side within one
 empty or `null` when those fail (`references` then falls back to store paths
 found in the executable's text and says so in `references_note`). The viewer
 shows a package's command and source only when the server gives a hash and it
-matches the graph's.
+matches the graph's. Run views are built from the current catalog too, so an older
+run is shown with the current packages and schemas (TODO #39).
 
 Graph links open `/graphs/{id}/view`, with schema-derived run input forms. Run
 links open `/runs/{id}/view`, using the same event reducer as recorded replay.

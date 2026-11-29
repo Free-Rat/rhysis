@@ -3,6 +3,11 @@
  * `#`, any JSON Pointer inside the document (`#/$defs/a/properties/b`, with
  * `~0`, `~1` and percent-encoding decoded) and plain-name anchors (`#name`,
  * matched against `$anchor`). Remote references resolve to undefined.
+ *
+ * A subschema with its own `$id` is a separate schema resource, whose
+ * references and anchors resolve against it. This resolver works on the
+ * root resource only: a pointer into an embedded resource, and an anchor
+ * found only inside one, resolve to undefined (reported as unchecked).
  */
 
 type Obj = Record<string, unknown>
@@ -17,6 +22,8 @@ function findAnchor(root: unknown, name: string): unknown {
     const node = stack.pop()
     if (Array.isArray(node)) stack.push(...node)
     else if (isObj(node)) {
+      // Another resource's anchors are not this one's.
+      if (node !== root && typeof node.$id === 'string') continue
       if (node.$anchor === name) return node
       // `const`, `enum` and `default` hold values, not schemas.
       for (const [key, child] of Object.entries(node)) {
@@ -48,6 +55,7 @@ export function resolveRef(root: unknown, ref: string): unknown {
     } else {
       return undefined
     }
+    if (isObj(node) && typeof node.$id === 'string') return undefined
   }
   return node
 }

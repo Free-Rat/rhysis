@@ -37,6 +37,8 @@ export interface SchemaNode {
   additional?: 'allowed' | 'forbidden' | SchemaNode
   /** patternProperties: field names matching one of these are covered. */
   patterns?: string[]
+  /** Some declared fields were left out of the outline (its size limit). */
+  truncated?: boolean
   items?: SchemaNode
   options?: SchemaNode[]
   enum?: unknown[]
@@ -121,14 +123,14 @@ export function describeSchema(schema: unknown): SchemaNode {
 }
 
 function walk(schema: unknown, root: unknown, depth: number, refStack: string[]): SchemaNode {
+  // Every row counts, boolean schemas included.
+  if (--nodesLeft < 0) return notShown()
   if (schema === true || schema === undefined) return base('any', 'any value')
   if (schema === false) return base('unresolved', 'nothing is allowed', { note: 'schema is false' })
   if (!isObj(schema)) return base('any', 'any value', { note: 'schema is not an object' })
   if (depth > MAX_DEPTH) {
     return base('unresolved', 'nested too deeply', { note: 'depth limit reached', recursive: true })
   }
-  if (--nodesLeft < 0) return notShown()
-
   const title = str(schema.title)
   const description = str(schema.description)
   const id = str(schema.$id)
@@ -263,12 +265,21 @@ function describeObject(s: Obj, meta: Partial<SchemaNode>, next: (x: unknown) =>
     (name) => ({ name, required: required.has(name), node: next(props[name]) }),
     (left) => ({ name: `… ${left} more`, required: false, node: notShown() }),
   )
-  // Required names with no declared schema still matter.
-  for (const name of required) {
-    if (!Object.prototype.hasOwnProperty.call(props, name)) properties.push({ name, required: true, node: base('any', 'any value') })
-  }
+  // Required names with no declared schema still matter; they count against the budget too.
+  const undeclared = [...required].filter((name) => !Object.prototype.hasOwnProperty.call(props, name))
+  properties.push(
+    ...mapBudget(
+      undeclared,
+      (name) => {
+        nodesLeft--
+        return { name, required: true, node: base('any', 'any value') }
+      },
+      (left) => ({ name: `… ${left} more`, required: false, node: notShown() }),
+    ),
+  )
+  const truncated = properties.some((p) => p.name.startsWith('… ') && p.node.summary === 'not shown')
   properties.sort((a, b) => Number(b.required) - Number(a.required)) // stable: keeps declared order
-  const node = base('object', 'object', { ...meta, properties })
+  const node = base('object', 'object', { ...meta, properties, ...(truncated ? { truncated } : {}) })
   if (isObj(s.patternProperties)) node.patterns = Object.keys(s.patternProperties)
   const ap = s.additionalProperties
   if (ap === false) node.additional = 'forbidden'
