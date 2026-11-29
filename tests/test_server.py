@@ -132,6 +132,14 @@ class Server(unittest.TestCase):
         status, package = self.request('GET', '/catalog/double')
         self.assertEqual(status, 200, package)
         self.assertIsNone(package['definition'], 'a symlink out of the root must not be read')
+        # A definition over the 256 KiB review limit is not returned.
+        (repo / 'nodes/generator').mkdir()
+        (repo / 'nodes/generator/default.nix').write_text('#' * (256 * 1024 + 1))
+        status, package = self.request('GET', '/catalog/generator')
+        self.assertEqual(status, 200, package)
+        self.assertIsNone(package['definition'], 'an oversized definition must not be read')
+        (repo / 'nodes/generator/default.nix').write_text('#' * (256 * 1024))
+        self.assertEqual(self.request('GET', '/catalog/generator')[1]['definition']['path'], 'nodes/generator/default.nix')
         self.assertEqual(self.request('GET', '/catalog/missing')[0], 404)
         self.assertEqual(self.request('GET', '/catalog/..%2F..%2Fetc%2Fpasswd')[0], 404)
 

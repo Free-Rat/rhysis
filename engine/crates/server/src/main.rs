@@ -129,8 +129,11 @@ async fn get_catalog(State(app): State<Arc<App>>) -> ApiResult<Json<Value>> {
 
 /// Source files up to this size are returned for review.
 const SOURCE_LIMIT: u64 = 256 * 1024;
-/// Every Nix query made for a package review finishes within this time.
+/// The Nix queries of one package review (run side by side) finish within
+/// this time, together.
 const NIX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+/// A Nix query printing more than this is stopped and treated as failed.
+const NIX_OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
 
 /// A file read for review: at most `SOURCE_LIMIT` bytes of a regular file.
 enum Bounded {
@@ -167,21 +170,61 @@ async fn read_bounded(path: &std::path::Path) -> Bounded {
     Bounded::Bytes(bytes)
 }
 
-/// Runs a Nix command with a deadline; the child is killed when the deadline
-/// passes or the request goes away. Stdout on success, else the reason.
-async fn nix_query(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
-    let child = Command::new(program)
+/// Runs a Nix command until `deadline`, keeping at most `NIX_OUTPUT_LIMIT`
+/// bytes of its stdout (stderr is discarded). The child is killed when the
+/// deadline passes, its output is too large, or the request goes away.
+/// Stdout on success, else the reason.
+async fn nix_query(
+    program: &str,
+    args: &[&str],
+    deadline: tokio::time::Instant,
+) -> Result<Vec<u8>, String> {
+    bounded_output(program, args, deadline, NIX_OUTPUT_LIMIT).await
+}
+
+async fn bounded_output(
+    program: &str,
+    args: &[&str],
+    deadline: tokio::time::Instant,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
+    use tokio::io::AsyncReadExt;
+    let mut child = Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
-        .output();
-    match tokio::time::timeout(NIX_TIMEOUT, child).await {
-        Ok(Ok(out)) if out.status.success() => Ok(out.stdout),
-        Ok(Ok(out)) => Err(format!("{program} exited with {}", out.status)),
-        Ok(Err(e)) => Err(format!("{program} unavailable: {e}")),
+        .spawn()
+        .map_err(|e| format!("{program} unavailable: {e}"))?;
+    let Some(pipe) = child.stdout.take() else {
+        return Err(format!("{program}: no stdout"));
+    };
+    let run = async {
+        let mut stdout = Vec::new();
+        pipe.take(limit + 1)
+            .read_to_end(&mut stdout)
+            .await
+            .map_err(|e| format!("{program}: {e}"))?;
+        if stdout.len() as u64 > limit {
+            return Err(format!("{program} printed more than {limit} bytes"));
+        }
+        let status = child.wait().await.map_err(|e| format!("{program}: {e}"))?;
+        if status.success() {
+            Ok(stdout)
+        } else {
+            Err(format!("{program} exited with {status}"))
+        }
+    };
+    let result = match tokio::time::timeout_at(deadline, run).await {
+        Ok(result) => result,
         Err(_) => Err(format!("{program} timed out")),
+    };
+    if result.is_err() {
+        // Stop it now and reap it, rather than leave it to kill_on_drop.
+        let _ = child.kill().await;
     }
+    result
 }
 
 /// `/nix/store/<hash>-<name>` for any path inside that store entry.
@@ -203,8 +246,12 @@ fn full_store_path(path: &str) -> String {
 /// The direct references of a store entry (what it needs at run time), by
 /// `nix-store --query --references`. Without nix on the PATH the scan falls
 /// back to the store paths that appear in the executable's own text.
-async fn store_references(root: &str, fallback_text: Option<&str>) -> (Vec<String>, Option<String>) {
-    match nix_query("nix-store", &["--query", "--references", root]).await {
+async fn store_references(
+    root: &str,
+    fallback_text: Option<&str>,
+    deadline: tokio::time::Instant,
+) -> (Vec<String>, Option<String>) {
+    match nix_query("nix-store", &["--query", "--references", root], deadline).await {
         Ok(stdout) => {
             let mut refs: Vec<String> = String::from_utf8_lossy(&stdout)
                 .lines()
@@ -281,16 +328,23 @@ async fn definition_source(name: &str) -> Option<Value> {
 /// `nix derivation show` of the package's deriver, trimmed to what a reviewer
 /// reads: the builder, its arguments, the input derivations and sources (as
 /// full store paths) and the environment names.
-async fn derivation_summary(store_root: &str) -> Option<Value> {
-    let deriver = nix_query("nix-store", &["--query", "--deriver", store_root]).await.ok()?;
+async fn derivation_summary(store_root: &str, deadline: tokio::time::Instant) -> Option<Value> {
+    let deriver = nix_query("nix-store", &["--query", "--deriver", store_root], deadline)
+        .await
+        .ok()?;
     let drv = String::from_utf8_lossy(&deriver).trim().to_string();
     if !drv.starts_with("/nix/store/") || !drv.ends_with(".drv") {
         return None;
     }
-    let raw = nix_query("nix", &["derivation", "show", &drv]).await.ok()?;
+    let raw = nix_query("nix", &["derivation", "show", &drv], deadline).await.ok()?;
     let parsed: Value = serde_json::from_slice(&raw).ok()?;
+    summarize_derivation(&drv, &parsed)
+}
+
+/// The reviewer's view of `nix derivation show` output, old and new formats.
+fn summarize_derivation(drv: &str, parsed: &Value) -> Option<Value> {
     // Newer nix nests the derivations under "derivations"; older puts them at the top.
-    let table = parsed.get("derivations").unwrap_or(&parsed);
+    let table = parsed.get("derivations").unwrap_or(parsed);
     let entry = table.as_object()?.values().next()?;
     let env_names: Vec<&String> = entry.get("env").and_then(Value::as_object)?.keys().collect();
     // Nix 2.33 and later: `inputs: {drvs: {name: ...}, srcs: [name]}`;
@@ -322,8 +376,10 @@ async fn derivation_summary(store_root: &str) -> Option<Value> {
 
 /// Size and signatures of a store path, from `nix path-info --json`: whether
 /// anyone but this machine vouches for it.
-async fn path_info(store_root: &str) -> Option<Value> {
-    let stdout = nix_query("nix", &["path-info", "--json", store_root]).await.ok()?;
+async fn path_info(store_root: &str, deadline: tokio::time::Instant) -> Option<Value> {
+    let stdout = nix_query("nix", &["path-info", "--json", store_root], deadline)
+        .await
+        .ok()?;
     let parsed: Value = serde_json::from_slice(&stdout).ok()?;
     // Older nix prints a list, newer an object keyed by store path.
     let entry = match &parsed {
@@ -366,9 +422,17 @@ async fn get_package(
         .and_then(|line| line.strip_prefix("#!"))
         .map(|line| line.trim().to_string());
     let root = store_root(&package.executable);
-    let (references, references_note) = match &root {
-        Some(root) => store_references(root, text.as_deref()).await,
-        None => (Vec::new(), None),
+    // The Nix queries run side by side under one deadline for the request.
+    let deadline = tokio::time::Instant::now() + NIX_TIMEOUT;
+    let ((references, references_note), derivation, path_info) = match &root {
+        Some(root) => {
+            tokio::join!(
+                store_references(root, text.as_deref(), deadline),
+                derivation_summary(root, deadline),
+                path_info(root, deadline),
+            )
+        }
+        None => ((Vec::new(), None), None, None),
     };
     Ok(Json(json!({
         "name": name,
@@ -381,8 +445,8 @@ async fn get_package(
         "references": references,
         "references_note": references_note,
         "definition": definition_source(&name).await,
-        "derivation": match &root { Some(root) => derivation_summary(root).await, None => None },
-        "path_info": match &root { Some(root) => path_info(root).await, None => None },
+        "derivation": derivation,
+        "path_info": path_info,
     })))
 }
 async fn push_graph(
@@ -708,4 +772,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn soon(seconds: u64) -> tokio::time::Instant {
+        tokio::time::Instant::now() + std::time::Duration::from_secs(seconds)
+    }
+
+    #[tokio::test]
+    async fn bounded_output_stops_a_flood_and_a_slow_child() {
+        let flood = bounded_output("sh", &["-c", "while :; do echo yyyyyyyy; done"], soon(10), 1024).await;
+        assert_eq!(flood, Err("sh printed more than 1024 bytes".to_string()));
+        let started = std::time::Instant::now();
+        let slow = bounded_output("sh", &["-c", "sleep 30"], soon(1), 1024).await;
+        assert_eq!(slow, Err("sh timed out".to_string()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let ok = bounded_output("sh", &["-c", "printf ok"], soon(10), 1024).await;
+        assert_eq!(ok, Ok(b"ok".to_vec()));
+        let failed = bounded_output("sh", &["-c", "exit 3"], soon(10), 1024).await;
+        assert!(failed.unwrap_err().starts_with("sh exited with"));
+    }
+
+    #[test]
+    fn derivation_inputs_in_both_formats() {
+        let old = json!({"/nix/store/aaa-x.drv": {
+            "system": "x86_64-linux", "builder": "/nix/store/bbb-bash/bin/bash", "args": ["-e"],
+            "inputDrvs": {"/nix/store/ccc-dep.drv": {}}, "inputSrcs": ["/nix/store/ddd-src"],
+            "env": {"out": "", "name": ""}
+        }});
+        let new = json!({"version": 4, "derivations": {"aaa-x.drv": {
+            "system": "x86_64-linux", "builder": "/nix/store/bbb-bash/bin/bash", "args": ["-e"],
+            "inputs": {"drvs": {"ccc-dep.drv": {}}, "srcs": ["ddd-src"]},
+            "env": {"out": "", "name": ""}
+        }}});
+        for parsed in [old, new] {
+            let summary = summarize_derivation("/nix/store/aaa-x.drv", &parsed).unwrap();
+            assert_eq!(summary["inputs"], json!(["/nix/store/ccc-dep.drv"]));
+            assert_eq!(summary["sources"], json!(["/nix/store/ddd-src"]));
+            assert_eq!(summary["builder"], json!("/nix/store/bbb-bash/bin/bash"));
+        }
+    }
 }
