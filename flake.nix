@@ -233,15 +233,28 @@
               # started by a node cannot keep it after the launcher exits.
               "''${command[@]}" < /dev/null 9>&- &
               group=$!
-              stop() { kill -TERM -- "-$group" 2>/dev/null || true; }
+              term() { kill -TERM -- "-$group" 2>/dev/null || true; }
+              # The first signal sends TERM to the group and starts a timer: an
+              # engine or server that ignores TERM gets KILL 5 s later, so the
+              # launcher never waits forever.
+              killer=
+              stop() {
+                term
+                if [ -z "$killer" ]; then
+                  { sleep 5; kill -KILL -- "-$group" 2>/dev/null; } < /dev/null > /dev/null 2>&1 9>&- &
+                  killer=$!
+                fi
+              }
               trap stop INT TERM HUP
               status=0
               wait "$group" || status=$?
               # A trapped signal interrupts wait; wait again for the real exit.
               while kill -0 "$group" 2>/dev/null; do wait "$group" || status=$?; done
-              stop
+              term
               for _ in $(seq 50); do kill -0 -- "-$group" 2>/dev/null || break; sleep 0.1; done
               kill -KILL -- "-$group" 2>/dev/null || true
+              # The timer is its own process group (job control); stop it with its sleep.
+              if [ -n "$killer" ]; then kill -- "-$killer" 2>/dev/null || true; fi
               exit "$status"
             '';
           };
