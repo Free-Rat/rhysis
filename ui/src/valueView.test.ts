@@ -124,3 +124,14 @@ describe('describeValue', () => {
     }
   })
 })
+
+describe('values JSON.stringify cannot print', () => {
+  it('falls back to a bounded preview without calling toString', () => {
+    const deep = JSON.parse(`{"toString":null,"a":${'['.repeat(20000)}0${']'.repeat(20000)}}`) as JsonValue
+    expect(() => JSON.stringify(deep)).toThrow()
+    const node = describeValue(deep)
+    expect(node.kind).toBe('object')
+    expect(node.raw).toContain('"toString": null')
+    expect(node.raw).toContain('[…]')
+  })
+})

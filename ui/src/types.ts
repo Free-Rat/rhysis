@@ -369,7 +369,12 @@ const BIDI_CONTROL = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g
  * escaped (`\u202E`), so what is shown is in the order of the actual value.
  */
 export function quoteForDisplay(text: string): string {
-  return JSON.stringify(text).replace(
+  return showBidi(JSON.stringify(text))
+}
+
+/** Text for display with bidirectional controls shown as `\u202E` escapes; copy the original. */
+export function showBidi(text: string): string {
+  return text.replace(
     BIDI_CONTROL,
     (char) => `\\u${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`,
   )

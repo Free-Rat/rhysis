@@ -10,6 +10,12 @@
  * exclusiveMinimum, exclusiveMaximum, multipleOf, min/maxLength, pattern,
  * oneOf, anyOf, allOf, not, if/then/else, boolean schemas and local $ref.
  *
+ * A branch (oneOf, anyOf, not, if, contains, propertyNames) has three
+ * outcomes: it fails (a problem was found), passes (no problem and every rule
+ * in it checked), or is unknown (no problem, but some rule not checked). An
+ * unknown branch never turns into a definite problem: if it could change the
+ * verdict, the result is left to `unchecked`.
+ *
  * Anything that could change the verdict but is not checked (format,
  * unevaluated*, $dynamicRef, a reference that does not resolve, a pattern
  * this browser cannot compile, the evaluation limits) is listed in
@@ -104,13 +110,46 @@ interface Ctx {
   unchecked: Set<string>
   /** `$ref` at an instance path currently being evaluated; a repeat adds nothing. */
   active: Set<string>
+  /** How many subschemas with their own `$id` enclose the current one. */
+  embedded: number
 }
 
-/** Evaluate in isolation (for oneOf, anyOf, not, if, contains): true when no problems. */
-function passes(ctx: Ctx, schema: unknown, value: unknown, path: string, depth: number): boolean {
-  const trial: Problem[] = []
-  check(ctx, schema, value, path, depth, trial, 1)
-  return trial.length === 0
+type Outcome = 'pass' | 'fail' | 'unknown'
+
+/** Evaluate a branch in isolation (oneOf, anyOf, not, if, contains, propertyNames). */
+function trial(ctx: Ctx, schema: unknown, value: unknown, path: string, depth: number): Outcome {
+  const outer = ctx.unchecked
+  const inner = new Set<string>()
+  const problems: Problem[] = []
+  ctx.unchecked = inner
+  try {
+    check(ctx, schema, value, path, depth, problems, 1)
+  } finally {
+    ctx.unchecked = outer
+  }
+  for (const rule of inner) outer.add(rule)
+  if (problems.length > 0) return 'fail'
+  return inner.size > 0 ? 'unknown' : 'pass'
+}
+
+/** Is `value` a multiple of `step`, in exact decimal arithmetic on the numbers as written? */
+export function isMultipleOf(value: number, step: number): boolean {
+  const a = decimal(value)
+  const b = decimal(step)
+  if (!a || !b || b.digits === 0n) return true
+  const exponent = Math.min(a.exponent, b.exponent)
+  const scaledA = a.digits * 10n ** BigInt(a.exponent - exponent)
+  const scaledB = b.digits * 10n ** BigInt(b.exponent - exponent)
+  return scaledA % scaledB === 0n
+}
+
+/** A finite number as digits × 10^exponent, from its shortest round-trip spelling. */
+function decimal(n: number): { digits: bigint; exponent: number } | undefined {
+  const m = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(n))
+  if (!m) return undefined
+  const fraction = m[3] ?? ''
+  const digits = BigInt(`${m[1]}${m[2]}${fraction}`)
+  return { digits: digits < 0n ? -digits : digits, exponent: Number(m[4] ?? 0) - fraction.length }
 }
 
 function check(
@@ -139,13 +178,37 @@ function check(
     return
   }
   if (!isObj(schema)) return
+  // A subschema with its own `$id` is a separate resource: its `$ref`s
+  // resolve against it, which this validator does not do.
+  const embedded = schema !== ctx.root && typeof schema.$id === 'string'
+  if (embedded) ctx.embedded++
+  try {
+    checkObject(ctx, schema, value, path, depth, out, limit)
+  } finally {
+    if (embedded) ctx.embedded--
+  }
+}
+
+function checkObject(
+  ctx: Ctx,
+  schema: Obj,
+  value: unknown,
+  path: string,
+  depth: number,
+  out: Problem[],
+  limit: number,
+): void {
+  const add = (message: string, at = path) => {
+    if (out.length < limit) out.push({ path: at, message })
+  }
   const sub = (s: unknown, v: unknown, p: string) => check(ctx, s, v, p, depth + 1, out, limit)
+  const branch = (s: unknown, v: unknown = value, p: string = path) => trial(ctx, s, v, p, depth + 1)
 
   for (const key of UNSUPPORTED) if (own(schema, key)) ctx.unchecked.add(key)
 
   if (typeof schema.$ref === 'string') {
     const ref = schema.$ref
-    const target = resolveRef(ctx.root, ref)
+    const target = ctx.embedded > 0 ? undefined : resolveRef(ctx.root, ref)
     if (target === undefined) ctx.unchecked.add(`reference ${ref}`)
     else {
       const marker = `${ref}\u0000${path}`
@@ -159,20 +222,38 @@ function check(
 
   if (Array.isArray(schema.allOf)) for (const s of schema.allOf) sub(s, value, path)
   if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
-    if (!schema.anyOf.some((s) => passes(ctx, s, value, path, depth + 1))) add('matches none of the options')
+    let unknown = false
+    let matched = false
+    for (const s of schema.anyOf) {
+      const outcome = branch(s)
+      if (outcome === 'pass') {
+        matched = true
+        break
+      }
+      if (outcome === 'unknown') unknown = true
+    }
+    if (!matched && !unknown) add('matches none of the options')
   }
   if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
     let matched = 0
+    let unknown = 0
     for (const s of schema.oneOf) {
-      if (passes(ctx, s, value, path, depth + 1) && ++matched > 1) break
+      const outcome = branch(s)
+      if (outcome === 'pass' && ++matched > 1) break
+      if (outcome === 'unknown') unknown++
     }
-    if (matched === 0) add('matches none of the options')
-    else if (matched > 1) add('matches more than one of the options, but must match exactly one')
+    if (matched > 1) add('matches more than one of the options, but must match exactly one')
+    else if (matched === 0 && unknown === 0) add('matches none of the options')
   }
-  if (own(schema, 'not') && passes(ctx, schema.not, value, path, depth + 1)) add('matches a schema it must not match')
+  if (own(schema, 'not') && branch(schema.not) === 'pass') add('matches a schema it must not match')
   if (own(schema, 'if')) {
-    const branch = passes(ctx, schema.if, value, path, depth + 1) ? 'then' : 'else'
-    if (own(schema, branch)) sub(schema[branch], value, path)
+    const outcome = branch(schema.if)
+    // An unknown condition leaves both then and else unchecked.
+    if (outcome === 'unknown') ctx.unchecked.add('if/then/else with a condition not fully checked')
+    else {
+      const chosen = outcome === 'pass' ? 'then' : 'else'
+      if (own(schema, chosen)) sub(schema[chosen], value, path)
+    }
   }
 
   const types = typeof schema.type === 'string' ? [schema.type] : Array.isArray(schema.type) ? schema.type.filter((t): t is string => typeof t === 'string') : []
@@ -197,9 +278,8 @@ function check(
     if (isNum(schema.maximum) && value > schema.maximum) add(`must be at most ${fmt(schema.maximum)}`)
     if (isNum(schema.exclusiveMinimum) && value <= schema.exclusiveMinimum) add(`must be greater than ${fmt(schema.exclusiveMinimum)}`)
     if (isNum(schema.exclusiveMaximum) && value >= schema.exclusiveMaximum) add(`must be less than ${fmt(schema.exclusiveMaximum)}`)
-    if (isNum(schema.multipleOf) && schema.multipleOf > 0) {
-      const q = value / schema.multipleOf
-      if (Math.abs(q - Math.round(q)) > 1e-9 * Math.max(1, Math.abs(q))) add(`must be a multiple of ${fmt(schema.multipleOf)}`)
+    if (isNum(schema.multipleOf) && schema.multipleOf > 0 && isNum(value) && !isMultipleOf(value, schema.multipleOf)) {
+      add(`must be a multiple of ${schema.multipleOf}`)
     }
   }
 
@@ -240,9 +320,15 @@ function check(
     }
     if (own(schema, 'contains')) {
       let count = 0
-      for (let i = 0; i < value.length; i++) if (passes(ctx, schema.contains, value[i], `${path}[${i}]`, depth + 1)) count++
+      let unknown = 0
+      for (let i = 0; i < value.length; i++) {
+        const outcome = branch(schema.contains, value[i], `${path}[${i}]`)
+        if (outcome === 'pass') count++
+        else if (outcome === 'unknown') unknown++
+      }
       const min = isNum(schema.minContains) ? schema.minContains : 1
-      if (count < min) add(min === 1 ? 'must contain a matching item' : `must contain at least ${plural(min, 'matching item')}`)
+      // Unknown items could go either way: a problem only when they cannot change it.
+      if (count + unknown < min) add(min === 1 ? 'must contain a matching item' : `must contain at least ${plural(min, 'matching item')}`)
       if (isNum(schema.maxContains) && count > schema.maxContains) add(`must contain at most ${plural(schema.maxContains, 'matching item')}`)
     }
   }
@@ -279,7 +365,7 @@ function check(
     for (const name of keys) {
       if (out.length >= limit) break
       const at = keyPath(path, name)
-      if (own(schema, 'propertyNames') && !passes(ctx, schema.propertyNames, name, at, depth + 1)) {
+      if (own(schema, 'propertyNames') && branch(schema.propertyNames, name, at) === 'fail') {
         add('is not an allowed field name', at)
       }
       let covered = false
@@ -302,7 +388,7 @@ function check(
 
 export function validateAgainst(schema: unknown, value: JsonValue): Validation {
   const problems: Problem[] = []
-  const ctx: Ctx = { root: schema, steps: 0, unchecked: new Set(), active: new Set() }
+  const ctx: Ctx = { root: schema, steps: 0, unchecked: new Set(), active: new Set(), embedded: 0 }
   try {
     check(ctx, schema, value, 'value', 0, problems)
   } catch (error) {

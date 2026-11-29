@@ -142,3 +142,15 @@ describe('describeSchema', () => {
     expect(describeSchema({ type: 'wat' }).note).toContain('wat')
   })
 })
+
+describe('outline budget', () => {
+  it('stands one row for the options left over when the budget runs out', () => {
+    const node = describeSchema({ anyOf: Array.from({ length: 100_000 }, () => ({ type: 'string' })) })
+    expect(node.options!.length).toBeLessThanOrEqual(2001)
+    expect(node.options!.at(-1)?.summary).toBe('not shown')
+  })
+
+  it('keeps pattern property names for the value view', () => {
+    expect(describeSchema({ type: 'object', patternProperties: { '^x-': {} }, additionalProperties: false }).patterns).toEqual(['^x-'])
+  })
+})

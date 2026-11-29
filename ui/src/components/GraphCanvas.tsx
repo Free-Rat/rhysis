@@ -8,7 +8,7 @@ import {
   type Node,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { type FlowElements, type Selection } from '../flow'
 import { FlowCallbacksProvider, nodeTypes } from './NodeCard'
 
@@ -29,6 +29,27 @@ type Props = {
 
 const isNarrow = () => window.innerWidth <= 900
 const px = (n: number): `${number}px` => `${Math.round(n)}px`
+
+type Padding = NonNullable<Parameters<ReturnType<typeof useReactFlow>['fitView']>[0]>['padding']
+
+/**
+ * Refits the view when the details panel opens or closes, on the same canvas:
+ * remounting it would drop keyboard focus and an ongoing drag.
+ */
+function RefitOnPanel({ panelOpen, padding }: { panelOpen: boolean; padding: Padding }) {
+  const { fitView } = useReactFlow()
+  const first = useRef(true)
+  const latest = useRef(padding)
+  latest.current = padding
+  useEffect(() => {
+    if (first.current) {
+      first.current = false
+      return
+    }
+    void fitView({ padding: latest.current, maxZoom: 1.1, duration: 200 })
+  }, [panelOpen, fitView])
+  return null
+}
 
 /** Pans the selected node into the free area left of a wide panel. */
 function FocusSelected({ nodeId, wide }: { nodeId: string | null; wide: boolean }) {
@@ -72,11 +93,39 @@ export function GraphCanvas({ elements, onSelect, layoutEpoch, panelOpen, wide, 
         onEdgeClick={(_, edge) => onSelect({ kind: 'edge', edgeId: edge.id })}
         onPaneClick={() => onSelect(null)}
         onNodeDragStart={(_, node) => onSelect({ kind: 'node', nodeId: node.id })}
+        // Keyboard route into the details: Enter or Space on a focused node or
+        // edge wrapper (React Flow's own selection does not reach the panel).
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          const target = event.target as Element
+          const id = target.getAttribute('data-id')
+          if (!id) return
+          const kind = target.classList.contains('react-flow__node')
+            ? 'node'
+            : target.classList.contains('react-flow__edge')
+              ? 'edge'
+              : null
+          if (!kind) return
+          onSelect(kind === 'node' ? { kind, nodeId: id } : { kind, edgeId: id })
+          // Selecting an edge reorders the edges, and moving a focused DOM
+          // node drops its focus: put it back for the next few frames, until
+          // React Flow's store has caught up.
+          let frames = 8
+          const keepFocus = () => {
+            const again = document.querySelector<HTMLElement | SVGElement>(
+              `.react-flow__${kind}[data-id="${CSS.escape(id)}"]`,
+            )
+            if (again && document.activeElement === document.body) again.focus()
+            if (--frames > 0) requestAnimationFrame(keepFocus)
+          }
+          requestAnimationFrame(keepFocus)
+        }}
         proOptions={{ hideAttribution: false }}
       >
         <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#1d1d20" />
         <Controls showInteractive={false} />
         <FocusSelected nodeId={selectedNodeId} wide={wide} />
+        <RefitOnPanel panelOpen={panelOpen} padding={padding} />
       </ReactFlow>
     </FlowCallbacksProvider>
   )

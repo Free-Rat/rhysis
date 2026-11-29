@@ -187,3 +187,53 @@ describe('validateAgainst', () => {
     expect(r.unchecked).toContain('parts beyond the evaluation limit')
   })
 })
+
+describe('branches with unchecked rules', () => {
+  it('never turns an unchecked branch into a definite problem', () => {
+    const notFormat = validateAgainst({ not: { format: 'email' } }, 'not an email')
+    expect(notFormat.problems).toEqual([])
+    expect(notFormat.unchecked).toContain('format')
+    const one = validateAgainst({ oneOf: [true, { unevaluatedProperties: false }] }, { extra: 1 })
+    expect(one.problems).toEqual([])
+    expect(one.unchecked).toContain('unevaluatedProperties')
+    const anyUnknown = validateAgainst({ anyOf: [{ format: 'uri', type: 'string' }, { type: 'integer' }] }, 'x')
+    expect(anyUnknown.problems).toEqual([])
+    const cond = validateAgainst({ if: { format: 'date' }, then: { minLength: 99 }, else: false }, 'x')
+    expect(cond.problems).toEqual([])
+    expect(cond.unchecked).toContain('if/then/else with a condition not fully checked')
+    const contains = validateAgainst({ contains: { format: 'email' } }, ['x'])
+    expect(contains.problems).toEqual([])
+  })
+
+  it('still reports what is certain', () => {
+    expect(validateAgainst({ anyOf: [{ format: 'uri', type: 'string' }, { type: 'integer' }] }, true).problems).toHaveLength(1)
+    expect(validateAgainst({ oneOf: [true, { type: 'integer' }, { format: 'x' }] }, 1).problems).toHaveLength(1)
+    expect(validateAgainst({ contains: { type: 'string' }, maxContains: 1 }, ['a', 'b']).problems).toHaveLength(1)
+  })
+})
+
+describe('multipleOf in exact decimal arithmetic', () => {
+  it('refuses large and tiny non-multiples and accepts decimal multiples', () => {
+    expect(validateAgainst({ multipleOf: 3 }, 3_000_000_001).ok).toBe(false)
+    expect(validateAgainst({ multipleOf: 2 }, 2_000_000_001).ok).toBe(false)
+    expect(validateAgainst({ multipleOf: 1 }, 1e-10).ok).toBe(false)
+    expect(validateAgainst({ multipleOf: 0.1 }, 0.3).ok).toBe(true)
+    expect(validateAgainst({ multipleOf: 0.01 }, 19.99).ok).toBe(true)
+    expect(validateAgainst({ multipleOf: 1e-10 }, 3e-10).ok).toBe(true)
+    expect(validateAgainst({ multipleOf: 3 }, 3_000_000_000).ok).toBe(true)
+  })
+})
+
+describe('references inside an embedded $id', () => {
+  it('leaves them unchecked instead of resolving against the outer document', () => {
+    const schema = {
+      $defs: { inner: { type: 'string' } },
+      properties: {
+        n: { $id: 'https://example.com/n', $defs: { inner: { type: 'integer' } }, $ref: '#/$defs/inner' },
+      },
+    }
+    const r = validateAgainst(schema, { n: 'text' })
+    expect(r.problems).toEqual([])
+    expect(r.unchecked).toContain('reference #/$defs/inner')
+  })
+})

@@ -45,6 +45,8 @@ function GraphPage({ graphId }: { graphId: string }) {
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [runError, setRunError] = useState<string | undefined>(undefined)
+  // Run inputs typed so far, per graph version; survives the form unmounting.
+  const [draft, setDraft] = useState<{ hash: string; raws: Record<string, string> } | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -82,7 +84,14 @@ function GraphPage({ graphId }: { graphId: string }) {
       title={`graph ${graphId}`}
       subtitle={bundle.hash}
       runForm={
-        <RunForm bundle={bundle} onSubmit={run} submitting={submitting} error={runError} />
+        <RunForm
+          bundle={bundle}
+          onSubmit={run}
+          submitting={submitting}
+          error={runError}
+          draft={draft?.hash === bundle.hash ? draft.raws : undefined}
+          onDraft={(raws) => setDraft({ hash: bundle.hash, raws })}
+        />
       }
       onOpenOther={() => navigate('/')}
     />

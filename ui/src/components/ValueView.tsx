@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { highlight } from '../highlight'
 import { type Validation as Result, validateAgainst } from '../schemaValidate'
 import { type SchemaNode, type SchemaProperty, describeSchema } from '../schemaView'
-import type { JsonValue } from '../types'
+import { type JsonValue, showBidi } from '../types'
 import { type ValueNode, describeValue } from '../valueView'
 import { SchemaView } from './SchemaView'
 import './ValueView.css'
@@ -22,7 +22,7 @@ function Scalar({ node }: { node: ValueNode }) {
   }
   const text = node.text ?? ''
   const quoted = text === '' || text !== text.trim()
-  return <span className="vv-text">{quoted ? JSON.stringify(text) : text}</span>
+  return <span className="vv-text">{showBidi(quoted ? JSON.stringify(text) : text)}</span>
 }
 
 function Chips({ node }: { node: ValueNode }) {
@@ -53,13 +53,13 @@ function RawBlock({ node, text }: { node: ValueNode; text: string }) {
             <span key={i}>
               {tokens.map((t, k) => (
                 <span key={k} className={`code-${t.kind}`}>
-                  {t.text}
+                  {showBidi(t.text)}
                 </span>
               ))}
               {i < lines.length - 1 ? '\n' : ''}
             </span>
           ))
-        : text}
+        : showBidi(text)}
     </pre>
   )
 }
@@ -126,12 +126,22 @@ function objectEntries(node: ValueNode, sn: SchemaNode | undefined): { entries: 
     } else if (p.required && !node.more) missing.push(p) // with keys cut off, absence is not known here
   }
   const forbidden = sn?.additional === 'forbidden'
+  // patternProperties cover a field before additionalProperties applies.
+  const patterns = (sn?.patterns ?? []).flatMap((p) => {
+    try {
+      return [new RegExp(p, 'u')]
+    } catch {
+      return []
+    }
+  })
   for (const [key, child] of byKey) {
+    const byPattern = patterns.some((re) => re.test(key))
     entries.push({
       key,
       node: child,
-      extra: forbidden,
-      schema: typeof sn?.additional === 'object' ? sn.additional : undefined,
+      // A pattern this browser cannot compile might cover it: no badge then.
+      extra: forbidden && !byPattern && patterns.length === (sn?.patterns ?? []).length,
+      schema: !byPattern && typeof sn?.additional === 'object' ? sn.additional : undefined,
     })
   }
   return { entries, missing }

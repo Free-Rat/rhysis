@@ -583,6 +583,13 @@ try {
     el.dispatchEvent(new Event('input', { bubbles: true }))
   })
   await page.type('[id="run-input-generator.value"]', '17')
+  // The draft survives inspecting a node and closing the panel.
+  await openNode(page, 'square')
+  await page.click('.inspector [aria-label="Close details"]')
+  await openPanel(page)
+  await page.waitForSelector('.run-form')
+  const kept = await page.$eval('[id="run-input-generator.value"]', (el) => el.value)
+  check('typed run inputs survive inspecting a node and closing the panel', kept === '17', kept)
   await shot(page, '07-graph-page.png')
   await page.click('.run-form .tool-button.primary')
   await page.waitForFunction(() => window.location.pathname.startsWith('/runs/'), {
@@ -1022,21 +1029,33 @@ try {
       wrapperSpace[selector] = 'missing'
       continue
     }
-    const focused = await page.$eval(selector, (el) => {
+    const focusedId = await page.$eval(selector, (el) => {
       el.focus()
-      return document.activeElement === el
+      return document.activeElement === el ? el.getAttribute('data-id') : null
     })
+    const focused = focusedId !== null
     if (!focused) {
       wrapperSpace[selector] = 'not focused'
       continue
     }
     await page.keyboard.press('Space')
     await sleep(500)
-    wrapperSpace[selector] = (await state(page)).cursor
+    wrapperSpace[selector] = {
+      cursor: (await state(page)).cursor,
+      selected: await selection(),
+      // A selected edge moves to another layer, so match by id, not position.
+      stillFocused: await page.evaluate(
+        (sel, id) => document.activeElement?.matches(sel) === true && document.activeElement.getAttribute('data-id') === id,
+        selector,
+        focusedId,
+      ),
+    }
   }
   check(
-    'Space on a focused React Flow node or edge wrapper leaves the replay alone',
-    Object.values(wrapperSpace).every((cursor) => cursor === 0),
+    'Space on a focused React Flow node or edge wrapper opens it in the details, keeps focus and leaves the replay alone',
+    Object.values(wrapperSpace).every((entry) => entry.cursor === 0 && entry.stillFocused) &&
+      wrapperSpace['.react-flow__node[tabindex]'].selected.includes('"node"') &&
+      wrapperSpace['.react-flow__edge[tabindex]'].selected.includes('"edge"'),
     JSON.stringify(wrapperSpace),
   )
   // Select before shrinking: after a resize the canvas re-lays out and a
@@ -1296,6 +1315,19 @@ try {
           header.badges.every((badge) => badge.inside && badge.whole),
       ),
     JSON.stringify({ wideHeader, narrowHeader }),
+  )
+  // Below 900 px the chip drops the size but keeps "graph VM" (a plain one has nothing else).
+  await page.setViewport({ width: 860, height: 900 })
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  const tinyChip = await page.$eval('.graph-vm-chip .vm-size', (el) => ({
+    shown: el.getBoundingClientRect().width > 0 ? el.innerText.trim() : '',
+  }))
+  await page.setViewport({ width: 1680, height: 1000 })
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  check(
+    'at 860 px the graph VM chip still reads "graph VM", without its size',
+    tinyChip.shown === 'graph VM',
+    JSON.stringify(tinyChip),
   )
   const brokenFooter = await page.$eval('.node-card[data-node-id="broken"] .node-vm', (el) => el.textContent)
   check(
@@ -1569,6 +1601,43 @@ try {
       vmOverview.includes('Command, source and definition need the rhysis server') &&
       !(await page.$eval('.inspector', (el) => el.classList.contains('wide'))),
     `${JSON.stringify(vmTabs)} ${vmOverview.slice(0, 200)}`,
+  )
+
+  // A server build whose hash differs from the graph's, or has no hash, is
+  // not shown: the package answer is rewritten on its way to the page.
+  const mismatch = {}
+  for (const [label, hash] of [['other', 'f'.repeat(64)], ['empty', ''], ['missing', undefined]]) {
+    await page.setRequestInterception(true)
+    const rewrite = async (request) => {
+      if (!/^\/catalog\/[^/]+$/.test(new URL(request.url()).pathname)) return request.continue()
+      const original = await (await fetch(request.url())).json()
+      const body = { ...original, hash }
+      if (hash === undefined) delete body.hash
+      return request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+    }
+    page.on('request', rewrite)
+    try {
+      await page.goto(`${base}/graphs/demo/view`, { waitUntil: 'networkidle0' })
+      await page.waitForSelector('.node-card[data-node-id="condition"]')
+      await openNode(page, 'condition')
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      mismatch[label] = {
+        tabs: await tabLabels(page),
+        text: await page.$eval('.inspector .tab-body', (el) => el.innerText),
+      }
+    } finally {
+      page.off('request', rewrite)
+      await page.setRequestInterception(false)
+    }
+  }
+  check(
+    'a server build with another, an empty or no hash shows no Source or Definition, and Overview says why',
+    Object.values(mismatch).every(
+      ({ tabs, text }) =>
+        JSON.stringify(tabs) === JSON.stringify(['Overview', 'Interface', 'Run']) &&
+        text.includes('different build'),
+    ),
+    JSON.stringify(mismatch).slice(0, 600),
   )
 
   // Wide panel at 820 px stays inside the viewport.

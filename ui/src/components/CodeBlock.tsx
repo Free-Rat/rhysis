@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { type Language, detectLanguage, highlight } from '../highlight'
+import { showBidi } from '../types'
 import './CodeBlock.css'
 
 export function CodeBlock({
@@ -72,7 +73,7 @@ export function CodeBlock({
                 <span className="code-text">
                   {tokens.map((t, k) => (
                     <span key={k} className={`code-${t.kind}`}>
-                      {t.text}
+                      {showBidi(t.text)}
                     </span>
                   ))}
                   {'\n'}

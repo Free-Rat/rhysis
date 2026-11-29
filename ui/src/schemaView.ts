@@ -35,6 +35,8 @@ export interface SchemaNode {
   recursive?: boolean
   properties?: SchemaProperty[]
   additional?: 'allowed' | 'forbidden' | SchemaNode
+  /** patternProperties: field names matching one of these are covered. */
+  patterns?: string[]
   items?: SchemaNode
   options?: SchemaNode[]
   enum?: unknown[]
@@ -92,6 +94,23 @@ const base = (kind: SchemaKind, summary: string, extra: Partial<SchemaNode> = {}
   ...extra,
 })
 
+const notShown = () => base('unresolved', 'not shown', { note: 'the schema is too large to outline in full' })
+
+/** Outline a list of subschemas until the node budget runs out; then one row stands for the rest. */
+function mapBudget<T, R>(list: T[], each: (item: T) => R, rest: (left: number) => R): R[] {
+  const out: R[] = []
+  for (let i = 0; i < list.length; i++) {
+    if (nodesLeft <= 0) {
+      out.push(rest(list.length - i))
+      break
+    }
+    out.push(each(list[i]))
+  }
+  return out
+}
+
+const optionsOf = (list: unknown[], next: (s: unknown) => SchemaNode) => mapBudget(list, next, notShown)
+
 export function describeSchema(schema: unknown): SchemaNode {
   nodesLeft = MAX_NODES
   try {
@@ -108,9 +127,7 @@ function walk(schema: unknown, root: unknown, depth: number, refStack: string[])
   if (depth > MAX_DEPTH) {
     return base('unresolved', 'nested too deeply', { note: 'depth limit reached', recursive: true })
   }
-  if (--nodesLeft < 0) {
-    return base('unresolved', 'not shown', { note: 'the schema is too large to outline in full' })
-  }
+  if (--nodesLeft < 0) return notShown()
 
   const title = str(schema.title)
   const description = str(schema.description)
@@ -155,7 +172,7 @@ function walk(schema: unknown, root: unknown, depth: number, refStack: string[])
 
   const combos = (['oneOf', 'anyOf'] as const).find((k) => Array.isArray(schema[k]))
   if (combos) {
-    const options = (schema[combos] as unknown[]).map(next)
+    const options = optionsOf(schema[combos] as unknown[], next)
     return base('union', `one of ${options.length} options`, {
       ...meta,
       options,
@@ -163,7 +180,7 @@ function walk(schema: unknown, root: unknown, depth: number, refStack: string[])
     })
   }
   if (Array.isArray(schema.type)) {
-    const options = schema.type.map((t) => next({ ...schema, type: t }))
+    const options = optionsOf(schema.type.map((t) => ({ ...schema, type: t })), next)
     return base('union', `one of ${options.length} types`, { ...meta, options })
   }
 
@@ -189,7 +206,7 @@ function walk(schema: unknown, root: unknown, depth: number, refStack: string[])
       return describeArray(schema, meta, next)
     default:
       if (Array.isArray(schema.allOf)) {
-        const parts = schema.allOf.map(next)
+        const parts = optionsOf(schema.allOf, next)
         if (parts.length === 1) return { ...parts[0], ...meta }
         return base('any', 'all of several schemas', { ...meta, options: parts })
       }
@@ -232,7 +249,7 @@ function describeArray(s: Obj, meta: Partial<SchemaNode>, next: (x: unknown) => 
   const node = base('array', summary, { ...meta })
   if (itemsSchema !== undefined && itemsSchema !== false) node.items = next(itemsSchema)
   else if (Array.isArray(s.prefixItems)) {
-    node.options = s.prefixItems.map(next)
+    node.options = optionsOf(s.prefixItems, next)
     node.note = 'fixed positions'
   }
   return node
@@ -241,17 +258,18 @@ function describeArray(s: Obj, meta: Partial<SchemaNode>, next: (x: unknown) => 
 function describeObject(s: Obj, meta: Partial<SchemaNode>, next: (x: unknown) => SchemaNode): SchemaNode {
   const required = new Set(Array.isArray(s.required) ? s.required.filter((r): r is string => typeof r === 'string') : [])
   const props = isObj(s.properties) ? s.properties : {}
-  const properties: SchemaProperty[] = Object.keys(props).map((name) => ({
-    name,
-    required: required.has(name),
-    node: next(props[name]),
-  }))
+  const properties: SchemaProperty[] = mapBudget(
+    Object.keys(props),
+    (name) => ({ name, required: required.has(name), node: next(props[name]) }),
+    (left) => ({ name: `… ${left} more`, required: false, node: notShown() }),
+  )
   // Required names with no declared schema still matter.
   for (const name of required) {
     if (!Object.prototype.hasOwnProperty.call(props, name)) properties.push({ name, required: true, node: base('any', 'any value') })
   }
   properties.sort((a, b) => Number(b.required) - Number(a.required)) // stable: keeps declared order
   const node = base('object', 'object', { ...meta, properties })
+  if (isObj(s.patternProperties)) node.patterns = Object.keys(s.patternProperties)
   const ap = s.additionalProperties
   if (ap === false) node.additional = 'forbidden'
   else if (isObj(ap)) node.additional = next(ap)

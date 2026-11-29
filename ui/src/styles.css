@@ -1806,8 +1806,9 @@ textarea:focus {
     border-radius: 14px;
   }
 
+  /* Keep "graph VM" visible on a narrow header; only its size goes. */
   .top-title > .mono,
-  .graph-vm-chip .vm-size {
+  .graph-vm-chip .vm-size-detail {
     display: none;
   }
 

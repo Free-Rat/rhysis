@@ -296,7 +296,9 @@ export function Viewer({
               {isInvalidVm(graphVm) ? (
                 <InvalidVmBadge />
               ) : (
-                <span className="vm-size">graph VM · {vmSize(graphVm)}</span>
+                <span className="vm-size">
+                  graph VM<span className="vm-size-detail"> · {vmSize(graphVm)}</span>
+                </span>
               )}
             </button>
           ) : null}
@@ -372,7 +374,7 @@ export function Viewer({
             <GraphCanvas
               elements={elements}
               onSelect={setSelection}
-              layoutEpoch={layoutEpoch * 2 + (panelOpen ? 1 : 0)}
+              layoutEpoch={layoutEpoch}
               panelOpen={panelOpen}
               wide={panelWide}
               selectedNodeId={selection?.kind === "node" ? selection.nodeId : null}

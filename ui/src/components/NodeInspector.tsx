@@ -176,7 +176,7 @@ function Overview({
             {loading
               ? 'Loading the package…'
               : otherBuild
-                ? `The server has a different build of ${node.package} (hash ${otherBuild.slice(0, 12)}) than this graph was recorded with, so its command, source and definition are not shown.`
+                ? `The server has a different build of ${node.package} (hash ${otherBuild === 'none' ? 'not given' : otherBuild.slice(0, 12)}) than this graph was recorded with, so its command, source and definition are not shown.`
                 : 'Command, source and definition need the rhysis server.'}
           </p>
         )}
@@ -553,8 +553,15 @@ export function NodeInspector({
   const fetched = loaded.status === 'ready' ? loaded.info : null
   // The server serves its current build of the package; a graph recorded against
   // another build must not be shown that build's command and source.
-  const otherBuild = fetched && node && fetched.hash !== node.hash ? fetched.hash : null
-  const info = otherBuild ? null : fetched
+  // Only an explicit match of name and a non-empty hash shows the server's build.
+  const sameBuild =
+    fetched !== null &&
+    node !== undefined &&
+    fetched.name === node.package &&
+    fetched.hash !== '' &&
+    fetched.hash === node.hash
+  const otherBuild = fetched && !sameBuild ? fetched.hash || 'none' : null
+  const info = sameBuild ? fetched : null
   const [chosen, setChosen] = useState<Tab>('overview')
 
   const available: Tab[] = ['overview', 'interface']

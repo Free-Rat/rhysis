@@ -318,10 +318,12 @@ at most 256 KiB (otherwise `source.kind` is `binary`, `too-large` or `missing`);
 `local-nodes/<name>/interface.json`) exists under `RHYSIS_ROOT`, else the working
 directory, without leaving it through a symlink, and it is read from that
 checkout, not from the build (TODO #36); `references`, `derivation` and `path_info` come
-from `nix-store` and `nix` on the server's PATH, each bounded by a timeout, and
-are empty or `null` when those fail (`references` then falls back to store paths
+from `nix-store` and `nix` on the server's PATH, run side by side within one
+8-second deadline per request and with their output capped at 4 MiB, and are
+empty or `null` when those fail (`references` then falls back to store paths
 found in the executable's text and says so in `references_note`). The viewer
-shows a package's command and source only when its hash matches the graph's.
+shows a package's command and source only when the server gives a hash and it
+matches the graph's.
 
 Graph links open `/graphs/{id}/view`, with schema-derived run input forms. Run
 links open `/runs/{id}/view`, using the same event reducer as recorded replay.

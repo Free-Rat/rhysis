@@ -2,6 +2,7 @@
  * Pure model behind the value viewer: turns a payload into a small tree that
  * the UI renders as parsed fields, tables, chips or a raw block.
  */
+import { previewJson } from './vm'
 import { type Language, detectLanguage } from './highlight'
 import type { JsonValue } from './types'
 
@@ -55,11 +56,24 @@ export const LIMITS = {
   chipText: 40,
 }
 
+/**
+ * Pretty JSON of a value. JSON.stringify throws on very deep nesting; then the
+ * bounded preview is shown instead. Never coerces an object with String(),
+ * which throws for one whose `toString` is not a function.
+ */
 const pretty = (value: JsonValue): string => {
   try {
     return JSON.stringify(value, null, 2) ?? 'null'
   } catch {
-    return String(value)
+    return safePreview(value)
+  }
+}
+
+function safePreview(value: unknown): string {
+  try {
+    return previewJson(value)
+  } catch {
+    return '(this value cannot be shown)'
   }
 }
 
@@ -193,7 +207,7 @@ function describeAt(value: JsonValue, depth: number): ValueNode {
     }
     return { kind: 'text', raw: String(value), text: String(value) }
   } catch {
-    const text = String(value)
+    const text = safePreview(value)
     return { kind: 'raw', raw: text, text, language: 'text', note: 'text' }
   }
 }
