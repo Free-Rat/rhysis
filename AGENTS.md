@@ -6,7 +6,7 @@
 
 ### Issue tracker
 
-Issues live in Forgejo at `https://git.free-rat.dev` (`Free-Rat/paipes`), driven by the `tea` CLI through `scripts/tea.sh`; issue dependencies go through `scripts/forgejo-api.sh`. See `docs/agents/issue-tracker.md`.
+Issues live in Forgejo at `https://git.free-rat.dev` (`Free-Rat/rhysis`), driven by the `tea` CLI through `scripts/tea.sh`; issue dependencies go through `scripts/forgejo-api.sh`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

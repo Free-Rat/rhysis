@@ -355,7 +355,7 @@ otherwise), push it, and open the request against `main`:
 git push -u origin <branch>
 scripts/tea.sh pulls create --base main --head <branch> --title "..."
 # Or open it in the web UI:
-# https://git.free-rat.dev/Free-Rat/paipes/compare/main...<branch>
+# https://git.free-rat.dev/Free-Rat/rhysis/compare/main...<branch>
 ```
 
 Run `nix flake check path:.` before asking for review.
