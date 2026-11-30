@@ -16,7 +16,7 @@ set -euo pipefail
 
 CFG="${TEA_CONFIG:-$HOME/.config/tea/config.yml}"
 HOST="${FORGEJO_HOST:-https://git.free-rat.dev}"
-SLUG="${FORGEJO_REPO:-Free-Rat/paipes}"
+SLUG="${FORGEJO_REPO:-Free-Rat/rhysis}"
 
 [ -f "$CFG" ] || { echo "no tea config at $CFG; run: nix run .#login -- <token>" >&2; exit 1; }
 

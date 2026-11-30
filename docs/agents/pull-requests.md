@@ -40,7 +40,7 @@ Opening a PR through `tea` needs a stored login (see the Auth section of
 the human the compare link instead; the PR is then one click:
 
 ```text
-https://git.free-rat.dev/Free-Rat/paipes/compare/main...<branch>
+https://git.free-rat.dev/Free-Rat/rhysis/compare/main...<branch>
 ```
 
 ## Reviewing and merging

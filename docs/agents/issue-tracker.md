@@ -1,7 +1,7 @@
 # Issue tracker
 
 Issues live in **Forgejo**, self-hosted at `https://git.free-rat.dev`, repo
-`Free-Rat/paipes` (remote: `ssh://forgejo@git.free-rat.dev:2223/Free-Rat/paipes.git`).
+`Free-Rat/rhysis` (remote: `ssh://forgejo@git.free-rat.dev:2223/Free-Rat/rhysis.git`).
 Every call needs an authenticated login.
 
 Forgejo is API-compatible with Gitea, so the official CLI [`tea`](https://gitea.com/gitea/tea)
@@ -45,12 +45,12 @@ scripts/forgejo-api.sh GET  issues/12/dependencies
 scripts/forgejo-api.sh POST issues/12/dependencies '{"index":7,"owner":"Free-Rat","repo":"rhysis"}'
 ```
 
-Paths are relative to `/api/v1/repos/Free-Rat/paipes/`; a leading `/` means
+Paths are relative to `/api/v1/repos/Free-Rat/rhysis/`; a leading `/` means
 an absolute API path.
 
 ## Blocking edges between tickets
 
-Forgejo has **native issue dependencies**, and `Free-Rat/paipes` has them enabled
+Forgejo has **native issue dependencies**, and `Free-Rat/rhysis` has them enabled
 (`enable_issue_dependencies: true`, confirmed 2026-10-07), so use them rather than a
 body convention: they render in the Forgejo UI, which is what makes a frontier
 readable without opening every issue.
