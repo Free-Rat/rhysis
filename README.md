@@ -357,8 +357,8 @@ removed or renamed node no longer opens; use a separate `--state-dir` for
 experiments you want to keep.
 
 `graphs/local-toy.json` reads a Forgejo issue through `scripts/forgejo-api.sh`
-(the local tea login; `FORGEJO_HOST`, `FORGEJO_REPO` and `TEA_CONFIG` select
-another instance, repository or credential file), runs `git log` in `log.repo`
+(the local tea login; its header lists the overrides for another instance,
+repository or credential file), runs `git log` in `log.repo`
 (a trusted local repository), and asks a harness to answer from both. The
 harness is `RHYSIS_HARNESS`: `claude` (default), `codex`, or any command that
 reads the prompt on stdin; the presets and their restrictions are in
