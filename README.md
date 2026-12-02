@@ -324,11 +324,11 @@ For local, supervised use, a node can be a directory with an executable `node`
 and an `interface.json` whose port schemas are names (`text`). `nix run
 path:.#local` merges every `local-nodes/*/` into the built catalog and runs the
 engine or the server against the result, so editing a node needs no Nix build.
-A directory may not shadow a built package. Each invocation copies the nodes
-into a private snapshot (removed on exit), so edits take effect on the next
-`run`, or after restarting `serve`. The overlay hash is the SHA-256 of the copied
-executable and interface. This is a dev path: ADR 0002 still holds for anything
-that is not local.
+Each invocation copies the nodes into a private snapshot, so edits take effect
+on the next `run`, or after restarting `serve`. Only `node` and `interface.json`
+are copied: a node cannot load sibling files from its directory. The merge rules
+are in `scripts/local-catalog.py`. This is a dev path: ADR 0002 still holds for
+anything that is not local.
 
 ```sh
 nix run path:.#local -- check graphs/local-toy.json
@@ -347,25 +347,23 @@ curl -s -H 'content-type: application/json' --data @graphs/local-toy.json \
   http://127.0.0.1:3000/graphs       # {"id": ..., "link": "/graphs/<id>/view"}
 ```
 
-`serve` accepts only a literal loopback IP in `--listen` (`127.0.0.1:PORT` or
-`[::1]:PORT`): the server has no authentication and nodes run with the caller's
-environment, so do not forward or proxy its port either. It keeps its state in
-`$XDG_STATE_HOME/rhysis/local`, apart from the ordinary server, and holds a lock
-on its state directory, so a second `serve` needs another `--state-dir`. Run
-views are rebuilt from the current catalog, so after a restart an edited node
-shows its new interface in old runs, and a run of a removed or renamed node no
-longer opens; use a separate `--state-dir` for experiments you want to keep.
+The server has no authentication and nodes run unsandboxed with the caller's
+environment: `serve` listens on loopback only, so do not forward or proxy its
+port either. The launcher's rules (listen address, state directory and its
+lock, cleanup) are in the `local` app in `flake.nix`; a second `serve` needs
+another `--state-dir`. Run views are rebuilt from the current catalog, so after
+a restart an edited node shows its new interface in old runs, and a run of a
+removed or renamed node no longer opens; use a separate `--state-dir` for
+experiments you want to keep.
 
 `graphs/local-toy.json` reads a Forgejo issue through `scripts/forgejo-api.sh`
 (the local tea login; `FORGEJO_HOST`, `FORGEJO_REPO` and `TEA_CONFIG` select
 another instance, repository or credential file), runs `git log` in `log.repo`
 (a trusted local repository), and asks a harness to answer from both. The
 harness is `RHYSIS_HARNESS`: `claude` (default), `codex`, or any command that
-reads the prompt on stdin. The claude preset runs with no tools (built-in or
-MCP) and no hooks; codex runs with `--sandbox read-only` and without the user
-config (no MCP servers), so it cannot write but can still read local files; a
-custom command is trusted and not restricted. The issue and commits reach the
-harness marked as untrusted data.
+reads the prompt on stdin; the presets and their restrictions are in
+`local-nodes/harness/node`. The codex preset can still read local files, and a
+custom command is trusted and not restricted.
 
 The checked-in agent workflow is `.claude/skills/rhysis/SKILL.md`. It discovers
 nodes from `GET /catalog`, pushes graphs, corrects structured errors and gives

@@ -20,6 +20,7 @@ parser.add_argument("--schemas", required=True)
 parser.add_argument("--script", required=True)
 parser.add_argument("--nodes", required=True)
 parser.add_argument("--graph", required=True)
+parser.add_argument("--launcher", required=True)
 args, unittest_args = parser.parse_known_args()
 sys.argv = [sys.argv[0], *unittest_args]
 
@@ -146,6 +147,30 @@ class Local(unittest.TestCase):
             "outputs": {"out": {"schema": "text", "description": None}}})
         catalog, _ = self.merged(directory)
         self.assertIn("quiet", catalog)
+
+    def launch(self, *argv):
+        """The packaged launcher, run from a checkout holding the copied nodes."""
+        (self.root / "scripts").mkdir(exist_ok=True)
+        shutil.copyfile(args.script, self.root / "scripts" / "local-catalog.py")
+        env = {**os.environ, "XDG_STATE_HOME": str(self.root / "state"), "HOME": str(self.root)}
+        return subprocess.run([args.launcher, *argv], cwd=self.root, env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_launcher_checks_the_toy_graph(self):
+        result = self.launch("check", args.graph)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"errors": []})
+
+    def test_launcher_refuses_a_non_loopback_listen(self):
+        for address in ("0.0.0.0:1", "localhost:1", "[::]:1"):
+            result = self.launch("serve", "--listen", address)
+            self.assertNotEqual(result.returncode, 0, address)
+            self.assertIn("loopback IP only", result.stderr)
+
+    def test_launcher_refuses_a_catalog(self):
+        result = self.launch("run", args.graph, "--catalog", "x")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("drop --catalog", result.stderr)
 
     def toy(self):
         """A merged catalog and an environment with stubbed Forgejo, git and harness."""

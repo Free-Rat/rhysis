@@ -238,6 +238,8 @@
               # engine or server that ignores TERM gets KILL 5 s later, so the
               # launcher never waits forever.
               killer=
+              # Called only from the trap below, which shellcheck does not follow.
+              # shellcheck disable=SC2329
               stop() {
                 term
                 if [ -z "$killer" ]; then
@@ -379,7 +381,8 @@
               --schemas ${packages.schemas} \
               --script ${./scripts/local-catalog.py} \
               --nodes ${./local-nodes} \
-              --graph ${./graphs/local-toy.json} -v
+              --graph ${./graphs/local-toy.json} \
+              --launcher ${self.apps.${system}.local.program} -v
             touch "$out"
           '';
           demo = pkgs.runCommand "rhysis-demo-check" {} ''

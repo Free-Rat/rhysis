@@ -9,7 +9,7 @@ import sys
 
 inputs = {m["port"]: m["data"] for m in map(json.loads, sys.stdin)}
 number = inputs["number"].strip()
-if not number.isdigit():
+if not (number.isascii() and number.isdigit()):
     sys.exit(f"issue number must be digits, got {number!r}")
 
 root = os.environ["RHYSIS_ROOT"]
