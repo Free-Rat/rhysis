@@ -312,19 +312,20 @@ the content hash. Storage is `graphs/<hash>.json` with optional `.meta.json`
 ancestry, and `runs/<id>/{run.json,inputs.json,events.jsonl,outputs.jsonl,engine.log}`.
 
 `GET /catalog/{name}` returns 404 for a name that is not in the catalog. Its
-fields are filled when they can be: `source.text` only for a UTF-8 executable of
-at most 256 KiB (otherwise `source.kind` is `binary`, `too-large` or `missing`);
+fields are filled when they can be: `source.text` only for a UTF-8 executable
+within `SOURCE_LIMIT` (otherwise `source.kind` is `binary`, `too-large` or `missing`);
 `definition` only when `nodes/<name>/default.nix` (or a local node's
 `local-nodes/<name>/interface.json`) exists under `RHYSIS_ROOT`, else the working
 directory, without leaving it through a symlink, and it is read from that
 checkout, not from the build (TODO #36); `references`, `derivation` and `path_info` come
 from `nix-store` and `nix` on the server's PATH, run side by side within one
-8-second deadline per request and with their output capped at 4 MiB, and are
-empty or `null` when those fail (`references` then falls back to store paths
+deadline per request (`NIX_TIMEOUT`) and with their output capped
+(`NIX_OUTPUT_LIMIT`), and are empty or `null` when those fail (`references` then falls back to store paths
 found in the executable's text and says so in `references_note`). The viewer
 shows a package's command and source only when the server gives a hash and it
 matches the graph's. Run views are built from the current catalog too, so an older
-run is shown with the current packages and schemas (TODO #39).
+run is shown with the current packages and schemas (TODO #39). The limits are
+in `engine/crates/server/src/main.rs`.
 
 Graph links open `/graphs/{id}/view`, with schema-derived run input forms. Run
 links open `/runs/{id}/view`, using the same event reducer as recorded replay.
