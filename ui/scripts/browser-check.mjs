@@ -877,9 +877,11 @@ try {
     Object.values(wrapperSpace).every((cursor) => cursor === 0),
     JSON.stringify(wrapperSpace),
   )
-  await page.setViewport({ width: 1680, height: 420 })
+  // Select before shrinking: after a resize the canvas re-lays out and a
+  // coordinate click can land where the node head used to be.
   await page.click('.node-card[data-node-id="gather"] .node-head')
   await page.waitForSelector('.inspector .port-chip')
+  await page.setViewport({ width: 1680, height: 420 })
   const inspectorFocus = await page.$eval('.inspector', (el) => {
     el.scrollTop = 0
     // The shipped inspector is in the tab order; no tabindex added here.
