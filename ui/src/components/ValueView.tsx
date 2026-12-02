@@ -142,7 +142,8 @@ function objectEntries(node: ValueNode, sn: SchemaNode | undefined): { entries: 
       node: child,
       // A pattern this browser cannot compile might cover it: no badge then.
       extra: forbidden && !byPattern && patterns.length === (sn?.patterns ?? []).length,
-      schema: !byPattern && typeof sn?.additional === 'object' ? sn.additional : undefined,
+      // A cut outline may have left this field out: no additionalProperties schema then.
+      schema: !byPattern && !sn?.truncated && typeof sn?.additional === 'object' ? sn.additional : undefined,
     })
   }
   return { entries, missing }
@@ -170,7 +171,7 @@ function Body({ node, depth, path, sn }: { node: ValueNode; depth: number; path:
       ))}
       {missing.map((p) => (
         <div className="vv-row vv-missing" key={`missing-${p.name}`}>
-          <span className="vv-key">{p.name}</span>
+          <span className="vv-key">{showBidi(p.name)}</span>
           <div className="vv-val">
             <span className="vv-flag">missing</span>
             {p.node.description ? <span className="vv-desc">{p.node.description}</span> : null}

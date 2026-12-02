@@ -72,8 +72,8 @@ const pretty = (value: JsonValue): string => {
   }
 }
 
-/** JSON.stringify nests this deep without trouble in every browser. */
-const PRETTY_DEPTH = 1000
+/** Deeper than this, the bounded preview; indentation alone grows with depth squared. */
+const PRETTY_DEPTH = 100
 
 /** Is any container nested more than `limit` levels deep? Iterative, stops at the first. */
 function deeperThan(value: unknown, limit: number): boolean {

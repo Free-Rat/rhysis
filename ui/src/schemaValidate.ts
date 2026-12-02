@@ -56,17 +56,25 @@ const ROUNDED = 'comparisons with integers beyond 2^53, which the browser rounds
 /** An integer JSON.parse may have rounded: the engine keeps its exact digits. */
 const roundedInteger = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && !Number.isSafeInteger(n)
 
-/** Does the value hold such an integer anywhere? Iterative and bounded; past the bound, assume it may. */
-function holdsRounded(value: unknown): boolean {
+const TOO_LARGE = 'equality checks (enum, const, uniqueItems) on a value too large to scan'
+/** Values scanned for rounded integers before an equality check gives up. */
+const MAX_SCAN = 1_000_000
+
+/**
+ * Does the value hold such an integer anywhere: 'yes', 'no', or 'too-large'
+ * past MAX_SCAN values. Iterative, without spreading big arrays.
+ */
+function holdsRounded(value: unknown): 'yes' | 'no' | 'too-large' {
   const stack: unknown[] = [value]
-  for (let seen = 0; stack.length > 0; seen++) {
-    if (seen > 10_000) return true
+  let seen = 0
+  while (stack.length > 0) {
     const node = stack.pop()
-    if (roundedInteger(node)) return true
-    if (Array.isArray(node)) stack.push(...node)
-    else if (isObj(node)) stack.push(...Object.values(node))
+    if (++seen > MAX_SCAN) return 'too-large'
+    if (roundedInteger(node)) return 'yes'
+    if (Array.isArray(node)) for (const child of node) stack.push(child)
+    else if (isObj(node)) for (const key in node) if (own(node, key)) stack.push(node[key])
   }
-  return false
+  return 'no'
 }
 
 /** A stable encoding: object keys sorted, so equal JSON values encode equally. */
@@ -282,9 +290,19 @@ function checkObject(
   }
 
   // Equality with an integer beyond 2^53 cannot be decided after JSON.parse.
-  const rounded = (other: unknown) => holdsRounded(value) || holdsRounded(other)
+  // Returns the reason it cannot be decided, or null when it can.
+  const undecidable = (...values: unknown[]): string | null => {
+    let tooLarge = false
+    for (const v of values) {
+      const found = holdsRounded(v)
+      if (found === 'yes') return ROUNDED
+      if (found === 'too-large') tooLarge = true
+    }
+    return tooLarge ? TOO_LARGE : null
+  }
   if (Array.isArray(schema.enum)) {
-    if (rounded(schema.enum)) ctx.unchecked.add(ROUNDED)
+    const reason = undecidable(value, schema.enum)
+    if (reason) ctx.unchecked.add(reason)
     else {
       const encoded = canonical(value)
       if (!schema.enum.some((option) => canonical(option) === encoded)) {
@@ -293,22 +311,36 @@ function checkObject(
     }
   }
   if (own(schema, 'const')) {
-    if (rounded(schema.const)) ctx.unchecked.add(ROUNDED)
+    const reason = undecidable(value, schema.const)
+    if (reason) ctx.unchecked.add(reason)
     else if (canonical(schema.const) !== canonical(value)) add(`must be ${JSON.stringify(schema.const)}`)
   }
 
-  const boundsRounded = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'].some((k) =>
-    roundedInteger(schema[k]),
-  )
-  if (typeof value === 'number' && (roundedInteger(value) || boundsRounded)) {
-    ctx.unchecked.add(ROUNDED)
-  } else if (typeof value === 'number') {
-    if (isNum(schema.minimum) && value < schema.minimum) add(`must be at least ${fmt(schema.minimum)}`)
-    if (isNum(schema.maximum) && value > schema.maximum) add(`must be at most ${fmt(schema.maximum)}`)
-    if (isNum(schema.exclusiveMinimum) && value <= schema.exclusiveMinimum) add(`must be greater than ${fmt(schema.exclusiveMinimum)}`)
-    if (isNum(schema.exclusiveMaximum) && value >= schema.exclusiveMaximum) add(`must be less than ${fmt(schema.exclusiveMaximum)}`)
-    if (isNum(schema.multipleOf) && schema.multipleOf > 0 && isNum(value) && !isMultipleOf(value, schema.multipleOf)) {
-      add(`must be a multiple of ${schema.multipleOf}`)
+  if (typeof value === 'number') {
+    // Rounding keeps order, so a rounded value still compares correctly with
+    // an exact bound; only a rounded bound, or multipleOf on a rounded value,
+    // cannot be decided.
+    const bound = (key: string): number | undefined => {
+      const b = schema[key]
+      if (!isNum(b)) return undefined
+      if (roundedInteger(b)) {
+        ctx.unchecked.add(ROUNDED)
+        return undefined
+      }
+      return b
+    }
+    const min = bound('minimum')
+    const max = bound('maximum')
+    const exMin = bound('exclusiveMinimum')
+    const exMax = bound('exclusiveMaximum')
+    if (min !== undefined && value < min) add(`must be at least ${fmt(min)}`)
+    if (max !== undefined && value > max) add(`must be at most ${fmt(max)}`)
+    if (exMin !== undefined && value <= exMin) add(`must be greater than ${fmt(exMin)}`)
+    if (exMax !== undefined && value >= exMax) add(`must be less than ${fmt(exMax)}`)
+    const step = bound('multipleOf')
+    if (step !== undefined && step > 0 && isNum(value)) {
+      if (roundedInteger(value)) ctx.unchecked.add(ROUNDED)
+      else if (!isMultipleOf(value, step)) add(`must be a multiple of ${step}`)
     }
   }
 
@@ -327,7 +359,8 @@ function checkObject(
   if (Array.isArray(value)) {
     if (isNum(schema.minItems) && value.length < schema.minItems) add(`must have at least ${plural(schema.minItems, 'item')}`)
     if (isNum(schema.maxItems) && value.length > schema.maxItems) add(`must have at most ${plural(schema.maxItems, 'item')}`)
-    if (schema.uniqueItems === true && holdsRounded(value)) ctx.unchecked.add(ROUNDED)
+    const uniqueReason = schema.uniqueItems === true ? undecidable(value) : null
+    if (uniqueReason) ctx.unchecked.add(uniqueReason)
     else if (schema.uniqueItems === true) {
       const seen = new Set<string>()
       for (const item of value) {
@@ -415,7 +448,7 @@ function checkObject(
         }
       }
       if (covered) continue
-      if (unknownPattern && own(schema, 'additionalProperties')) {
+      if (unknownPattern && (schema.additionalProperties === false || isObj(schema.additionalProperties))) {
         ctx.unchecked.add('additionalProperties next to a pattern this browser cannot compile')
         continue
       }

@@ -116,13 +116,18 @@ const optionsOf = (list: unknown[], next: (s: unknown) => SchemaNode) => mapBudg
 export function describeSchema(schema: unknown): SchemaNode {
   nodesLeft = MAX_NODES
   try {
-    return walk(schema, schema, 0, [])
+    return walk(schema, schema, 0, [], false)
   } catch (error) {
     return base('any', 'any value', { note: `could not parse schema: ${String(error)}` })
   }
 }
 
-function walk(schema: unknown, root: unknown, depth: number, refStack: string[]): SchemaNode {
+/**
+ * `embedded`: inside a subschema with its own `$id` (another schema
+ * resource), whose references this outline does not resolve, like the
+ * validator.
+ */
+function walk(schema: unknown, root: unknown, depth: number, refStack: string[], embedded: boolean): SchemaNode {
   // Every row counts, boolean schemas included.
   if (--nodesLeft < 0) return notShown()
   if (schema === true || schema === undefined) return base('any', 'any value')
@@ -131,6 +136,7 @@ function walk(schema: unknown, root: unknown, depth: number, refStack: string[])
   if (depth > MAX_DEPTH) {
     return base('unresolved', 'nested too deeply', { note: 'depth limit reached', recursive: true })
   }
+  const inResource = embedded || (schema !== root && typeof schema.$id === 'string')
   const title = str(schema.title)
   const description = str(schema.description)
   const id = str(schema.$id)
@@ -150,7 +156,7 @@ function walk(schema: unknown, root: unknown, depth: number, refStack: string[])
         note: `${ref} refers back to itself`,
       })
     }
-    const target = resolveRef(root, ref)
+    const target = inResource ? undefined : resolveRef(root, ref)
     if (target === undefined) {
       return base('unresolved', `unresolved reference ${ref}`, {
         ...meta,
@@ -158,11 +164,11 @@ function walk(schema: unknown, root: unknown, depth: number, refStack: string[])
         note: `cannot resolve ${ref}`,
       })
     }
-    const inner = walk(target, root, depth + 1, [...refStack, ref])
+    const inner = walk(target, root, depth + 1, [...refStack, ref], inResource)
     return { ...inner, ...meta, refName, description: description ?? inner.description, title: title ?? inner.title }
   }
 
-  const next = (s: unknown) => walk(s, root, depth + 1, refStack)
+  const next = (s: unknown) => walk(s, root, depth + 1, refStack, inResource)
 
   if ('const' in schema) {
     return base('const', `exactly ${formatValue(schema.const)}`, { ...meta, const: schema.const })

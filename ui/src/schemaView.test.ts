@@ -155,6 +155,17 @@ describe('outline budget', () => {
   })
 })
 
+describe('outline in an embedded resource', () => {
+  it('leaves a $ref inside a subschema with its own $id unresolved, like the validator', () => {
+    const node = describeSchema({
+      $defs: { item: { type: 'object', required: ['a', 'b'] } },
+      properties: { sub: { $id: 'https://x/sub', $defs: { item: { type: 'string' } }, $ref: '#/$defs/item' } },
+    })
+    const sub = node.properties!.find((p) => p.name === 'sub')!.node
+    expect(sub.kind).toBe('unresolved')
+  })
+})
+
 describe('outline budget, every row', () => {
   it('counts boolean schemas and required-only fields', () => {
     const many = (n: number) => Array.from({ length: n }, (_, i) => `f${i}`)

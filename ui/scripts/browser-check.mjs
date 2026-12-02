@@ -1547,6 +1547,33 @@ try {
   await page.click('.inspector .code-header button[aria-pressed]')
   await shot(page, '13-node-source.png')
 
+  // Source on condition, then generator, then condition again: each item
+  // starts narrow on Overview, also the one that had widened the panel.
+  const backAndForth = []
+  for (const id of ['generator', 'condition']) {
+    await page.$eval(`.react-flow__node[data-id="${id}"]`, (el) => el.focus())
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(
+      (nodeId) =>
+        document.getElementById('rhysis-state')?.getAttribute('data-selected')?.includes(`"${nodeId}"`) &&
+        document.querySelector('.inspector [role="tab"][aria-selected="true"]'),
+      {},
+      id,
+    )
+    backAndForth.push(
+      await page.$eval('.inspector', (el) => ({
+        tab: el.querySelector('[role="tab"][aria-selected="true"]')?.textContent,
+        wide: el.classList.contains('wide'),
+        toggle: el.querySelector('.panel-head [aria-label$="the panel"]')?.textContent,
+      })),
+    )
+  }
+  check(
+    'going from a widened Source to another node and back starts narrow on Overview each time',
+    backAndForth.every((s) => s.tab === 'Overview' && !s.wide && s.toggle === 'Widen'),
+    JSON.stringify(backAndForth),
+  )
+
   // Definition: the Nix file and its imported builder.
   await openTab(page, 'Definition')
   await page.waitForSelector('.inspector .code-block')

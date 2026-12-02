@@ -238,6 +238,22 @@ describe('references inside an embedded $id', () => {
   })
 })
 
+describe('round 4: big values', () => {
+  it('scans a very long list without spreading it, and says when it is too large', () => {
+    const long = Array.from({ length: 150_000 }, (_, i) => i)
+    const r = validateAgainst({ type: 'array', uniqueItems: true }, long)
+    expect(r).toEqual({ ok: true, problems: [], unchecked: [] })
+    const plain = validateAgainst({ uniqueItems: true }, Array.from({ length: 20_000 }, (_, i) => i % 10))
+    expect(plain.problems).toHaveLength(1)
+    expect(plain.unchecked).toEqual([])
+  })
+
+  it('does not report additionalProperties: true next to an uncompilable pattern', () => {
+    const r = validateAgainst({ additionalProperties: true, patternProperties: { '(?<': {} } }, { a: 1 })
+    expect(r.unchecked).toEqual(['pattern (?<'])
+  })
+})
+
 describe('round 3: resources, unknown patterns, rounded integers', () => {
   it('does not follow a pointer into an embedded resource or an anchor inside one', () => {
     const pointer = validateAgainst(
@@ -269,7 +285,15 @@ describe('round 3: resources, unknown patterns, rounded integers', () => {
     expect(unique.unchecked).toContain('comparisons with integers beyond 2^53, which the browser rounds')
     const same = validateAgainst({ const: 9007199254740992 }, JSON.parse('9007199254740993') as number)
     expect(same.ok && same.unchecked.length > 0).toBe(true)
-    expect(validateAgainst({ maximum: 10 }, 9007199254740993).unchecked.length).toBe(1)
+    // A rounded value still compares correctly with an exact bound.
+    expect(validateAgainst({ maximum: 10 }, 9007199254740993).problems).toHaveLength(1)
+    expect(validateAgainst({ type: 'number', maximum: 100 }, 1e20).problems).toHaveLength(1)
+    expect(validateAgainst({ maximum: 9007199254740993 }, 1).unchecked).toContain(
+      'comparisons with integers beyond 2^53, which the browser rounds',
+    )
+    expect(validateAgainst({ multipleOf: 3 }, 9007199254740993).unchecked).toContain(
+      'comparisons with integers beyond 2^53, which the browser rounds',
+    )
     expect(validateAgainst({ const: 3 }, 4).problems).toHaveLength(1)
   })
 })

@@ -89,11 +89,16 @@ export function Viewer({
   }, [selection])
 
   // The wide panel belongs to the item that asked for it (its Source or
-  // Definition tab); another item starts narrow again.
+  // Definition tab). Any selection change narrows it during render, so no
+  // commit (and no effect, such as the canvas making room for a wide panel)
+  // sees another item with a wide panel, and going back to an item starts
+  // narrow on its Overview tab.
   const selectionKey = JSON.stringify(selection)
-  useEffect(() => {
+  const [wideKey, setWideKey] = useState(selectionKey)
+  if (wideKey !== selectionKey) {
+    setWideKey(selectionKey)
     setPanelWide(false)
-  }, [selectionKey])
+  }
 
   const run: RunState = useMemo(() => replay(bundle.graph, events, cursor), [bundle, events, cursor])
   const elements = useMemo(

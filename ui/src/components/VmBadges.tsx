@@ -1,5 +1,5 @@
 /**
- * The one privileged sign used everywhere (card, node list, header, inspector,
+ * The one privileged sign used everywhere (card, header, inspector,
  * legend): the word "privileged" with a warning glyph. Containers add the
  * hatched edge with the `privileged-edge` class.
  */
