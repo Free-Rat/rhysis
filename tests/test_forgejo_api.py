@@ -3,7 +3,6 @@ import argparse
 import http.server
 import os
 from pathlib import Path
-import signal
 import subprocess
 import sys
 import tempfile
@@ -49,7 +48,6 @@ class Stub(http.server.BaseHTTPRequestHandler):
             'body': self.rfile.read(length).decode(),
         })
         server.leaks.extend(processes_holding(TOKEN))
-        server.in_request.set()
         if server.delay:
             time.sleep(server.delay)
         status, body = server.reply
@@ -66,7 +64,6 @@ class ForgejoApi(unittest.TestCase):
     def setUp(self):
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Stub)
         self.server.requests, self.server.leaks = [], []
-        self.server.in_request = threading.Event()
         self.server.delay = 0
         self.server.reply = (200, b'[{"number": 7}]\n')
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -119,6 +116,15 @@ class ForgejoApi(unittest.TestCase):
                          ('POST', body, 'application/json'))
         self.assertEqual(request['auth'], f'token {TOKEN}')
 
+    def test_body_starting_with_at_is_sent_literally(self):
+        # `-d @-` would read curl's stdin, which carries the Authorization header.
+        for body in ('@-', f'@{self.config}'):
+            self.server.requests.clear()
+            result = self.run_script('POST', 'issues/1/comments', body)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            [request] = self.server.requests
+            self.assertEqual(request['body'], body)
+
     def test_absolute_path(self):
         result = self.run_script('GET', '/user')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -132,9 +138,21 @@ class ForgejoApi(unittest.TestCase):
 
     def test_token_not_in_any_argv_or_environment(self):
         self.server.delay = 1
-        result = self.run_script('POST', 'issues/1/comments', '{"body":"x"}')
+        # An exported TOKEN inherited from the caller must not carry the export
+        # attribute over to the real token.
+        for extra in ({}, {'TOKEN': 'placeholder'}):
+            with self.subTest(env=extra):
+                self.server.leaks.clear()
+                self.env.update(extra)
+                result = self.run_script('POST', 'issues/1/comments', '{"body":"x"}')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.server.leaks, [])
+
+    def test_inherited_xtrace_does_not_print_token(self):
+        self.env['SHELLOPTS'] = 'xtrace'
+        result = self.run_script('GET', 'issues/1')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.server.leaks, [])
+        self.assertNotIn(TOKEN.encode(), result.stderr)
 
     def test_curlrc_is_ignored(self):
         trace = self.root / 'trace'
@@ -143,18 +161,15 @@ class ForgejoApi(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(trace.exists())
 
-    def test_no_token_file_left_after_sigint(self):
-        self.server.delay = 5
-        process = subprocess.Popen(['bash', args.script, 'GET', 'issues/1'], env=self.env,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   start_new_session=True)
-        self.assertTrue(self.server.in_request.wait(10))
-        os.killpg(process.pid, signal.SIGINT)  # Ctrl-C reaches the whole group
-        self.assertNotEqual(process.wait(10), 0)
-        self.assertEqual(list(self.tmp.iterdir()), [])
+    def test_url_globs_are_not_expanded(self):
+        result = self.run_script('GET', 'issues/{7,8}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [request] = self.server.requests
+        self.assertEqual(request['path'], '/api/v1/repos/Owner/repo/issues/{7,8}')
 
     def test_no_matching_login_fails(self):
-        self.env['FORGEJO_HOST'] = 'https://missing.example'
+        # Reachable, so a request sent with any token would show up at the stub.
+        self.env['FORGEJO_HOST'] = f'{self.host}/other'
         result = self.run_script('GET', 'issues/1')
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(TOKEN.encode(), result.stderr)

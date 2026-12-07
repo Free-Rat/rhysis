@@ -20,6 +20,8 @@
 # stdout is the response body. Exit status is non-zero on a transport error or
 # an HTTP status >= 400 (the error body is still printed).
 set -euo pipefail
+set +x  # an inherited SHELLOPTS=xtrace would print the token
+export -n TOKEN  # an inherited export would hand it to curl
 
 CFG="${TEA_CONFIG:-$HOME/.config/tea/config.yml}"
 HOST="${FORGEJO_HOST:-https://git.free-rat.dev}"
@@ -53,7 +55,10 @@ esac
 # The Authorization header goes to curl on stdin (`-H @-`), never in argv or
 # the environment, so `ps` cannot show the token; there is no temp file to clean
 # up. `-q` (first) skips ~/.curlrc, which could enable tracing. On HTTP >= 400
-# curl exits non-zero but still prints the server's error body.
-set -- -q -sS --fail-with-body -X "$METHOD" -H @- -H "Accept: application/json"
-[ -n "$BODY" ] && set -- "$@" -H "Content-Type: application/json" -d "$BODY"
+# curl exits non-zero but still prints the server's error body. `--data-raw`
+# sends a body starting with `@` as is, instead of reading a file (or stdin);
+# `-g` keeps `{}`/`[]` in the path literal instead of expanding them into
+# several requests.
+set -- -q -sS -g --fail-with-body -X "$METHOD" -H @- -H "Accept: application/json"
+[ -n "$BODY" ] && set -- "$@" -H "Content-Type: application/json" --data-raw "$BODY"
 printf 'Authorization: token %s\n' "$TOKEN" | curl "$@" "$URL"

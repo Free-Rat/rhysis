@@ -282,6 +282,8 @@
               --parallel ${./graphs/parallel.json} -v
             touch "$out"
           '';
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+          # The test reads /proc to find the token in other processes.
           forgejo-api = pkgs.runCommand "rhysis-forgejo-api-check" {
             nativeBuildInputs = [ pkgs.bash pkgs.curl pkgs.gawk ];
           } ''
