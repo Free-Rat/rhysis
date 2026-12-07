@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -171,6 +172,80 @@ class Local(unittest.TestCase):
         result = self.launch("run", args.graph, "--catalog", "x")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("drop --catalog", result.stderr)
+
+    def test_launcher_stops_its_group_on_a_signal(self):
+        # A node that ignores TERM: the launcher must still end it and remove
+        # its snapshot.
+        stubborn = self.nodes / "stubborn"
+        stubborn.mkdir()
+        pid_file = self.root / "stubborn.pid"
+        (stubborn / "node").write_text(
+            PY + "import os, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+            "time.sleep(60)\n")
+        (stubborn / "node").chmod(0o755)
+        (stubborn / "interface.json").write_text(json.dumps({
+            "protocol": 1, "execution": "one-shot", "inputs": {},
+            "outputs": {"out": {"schema": "text"}}}))
+        graph = self.root / "stubborn.json"
+        graph.write_text(json.dumps({"version": 1, "nodes": {"s": {"package": "stubborn"}},
+                                     "edges": []}))
+        (self.root / "scripts").mkdir(exist_ok=True)
+        shutil.copyfile(args.script, self.root / "scripts" / "local-catalog.py")
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        env = {**os.environ, "TMPDIR": str(tmp), "HOME": str(self.root)}
+        launcher = subprocess.Popen([args.launcher, "run", str(graph)], cwd=self.root, env=env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(launcher.kill)
+        for _ in range(300):
+            if pid_file.exists() and pid_file.read_text():
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the node did not start")
+        pid = int(pid_file.read_text())
+        launcher.send_signal(signal.SIGTERM)
+        self.assertNotEqual(launcher.wait(timeout=20), 0)
+        self.assertEqual(list(tmp.iterdir()), [], "snapshot left behind")
+        stat = Path(f"/proc/{pid}/stat")
+        alive = stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        self.assertFalse(alive, "the node survived the launcher")
+
+    def test_local_hash_keeps_executable_and_interface_apart(self):
+        # Same bytes when concatenated: "x" + " {...}" and "x " + "{...}".
+        interface = {"protocol": 1, "execution": "one-shot", "inputs": {},
+                     "outputs": {"out": {"schema": "text"}}}
+        first = self.add_node("first", "x", interface)
+        (first / "interface.json").write_text(" " + json.dumps(interface))
+        second = self.add_node("second", "x ", interface)
+        catalog, _ = self.merged(first, second)
+        self.assertNotEqual(catalog["first"]["hash"], catalog["second"]["hash"])
+
+    def run_node(self, name, inputs, env):
+        messages = "".join(json.dumps({"port": p, "data": d}) + "\n" for p, d in inputs.items())
+        return subprocess.run([str(self.nodes / name / "node")], input=messages,
+                              capture_output=True, text=True, env={**os.environ, **env},
+                              timeout=30)
+
+    def test_forgejo_issue_shows_the_error_answer(self):
+        checkout = self.root / "checkout"
+        (checkout / "scripts").mkdir(parents=True)
+        api = checkout / "scripts" / "forgejo-api.sh"
+        api.write_text(PY + "import sys\nprint('{\"message\": \"issue does not exist\"}')\n"
+                       "sys.exit(22)\n")
+        api.chmod(0o755)
+        result = self.run_node("forgejo-issue", {"number": "7"}, {"RHYSIS_ROOT": str(checkout)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("issue does not exist", result.stderr)
+
+    def test_harness_refuses_an_empty_command(self):
+        result = self.run_node("harness", {"instruction": "i", "issue": "x", "log": "y"},
+                               {"RHYSIS_HARNESS": " "})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("RHYSIS_HARNESS", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def toy(self):
         """A merged catalog and an environment with stubbed Forgejo, git and harness."""

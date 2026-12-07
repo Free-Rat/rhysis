@@ -19,7 +19,8 @@ result = subprocess.run(
     stdout=subprocess.PIPE, text=True,
 )
 if result.returncode:
-    sys.exit(f"forgejo-api.sh failed with {result.returncode}")
+    # On an HTTP error the helper prints the server's answer; it says why.
+    sys.exit(f"forgejo-api.sh failed with {result.returncode}: {result.stdout[:500]}")
 try:
     issue = json.loads(result.stdout)
 except ValueError:

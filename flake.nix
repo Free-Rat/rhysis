@@ -218,7 +218,7 @@
               node_dirs=("$root"/local-nodes/*/)
               catalog="$snapshot/catalog.json"
               python3 "$root/scripts/local-catalog.py" ${packages.catalog} "$snapshot/nodes" \
-                ${packages.schemas} "''${node_dirs[@]}" > "$catalog"
+                ${packages.schemas} "''${node_dirs[@]}" > "$catalog" 9>&-
               case "$cmd" in
                 run) command=(${packages.engine}/bin/rhysis run "''${args[@]}" --catalog "$catalog") ;;
                 check) command=(${packages.engine}/bin/rhysis check "''${args[@]}" --catalog "$catalog") ;;
@@ -229,18 +229,19 @@
               # The command runs in its own process group (job control); a signal
               # stops the whole group, and the snapshot goes only once it is empty.
               set -m
-              # fd 9 is the serve lock: the launcher holds it, so a detached process
-              # started by a node cannot keep it after the launcher exits.
-              "''${command[@]}" < /dev/null 9>&- &
-              group=$!
-              term() { kill -TERM -- "-$group" 2>/dev/null || true; }
+              group=
+              term() { [ -z "$group" ] || kill -TERM -- "-$group" 2>/dev/null || true; }
               # The first signal sends TERM to the group and starts a timer: an
               # engine or server that ignores TERM gets KILL 5 s later, so the
-              # launcher never waits forever.
+              # launcher never waits forever. A signal that comes before the group
+              # exists is kept in `stopping` and acted on once it does.
               killer=
+              stopping=
               # Called only from the trap below, which shellcheck does not follow.
               # shellcheck disable=SC2329
               stop() {
+                stopping=1
+                [ -n "$group" ] || return 0
                 term
                 if [ -z "$killer" ]; then
                   { sleep 5; kill -KILL -- "-$group" 2>/dev/null; } < /dev/null > /dev/null 2>&1 9>&- &
@@ -248,10 +249,16 @@
                 fi
               }
               trap stop INT TERM HUP
+              # fd 9 is the serve lock: the launcher holds it, so a detached process
+              # started by a node cannot keep it after the launcher exits.
+              "''${command[@]}" < /dev/null 9>&- &
+              group=$!
+              if [ -n "$stopping" ]; then stop; fi
               status=0
-              wait "$group" || status=$?
+              # -f: wait for the exit; under job control a plain wait also returns on a stop.
+              wait -f "$group" || status=$?
               # A trapped signal interrupts wait; wait again for the real exit.
-              while kill -0 "$group" 2>/dev/null; do wait "$group" || status=$?; done
+              while kill -0 "$group" 2>/dev/null; do wait -f "$group" || status=$?; done
               term
               for _ in $(seq 50); do kill -0 -- "-$group" 2>/dev/null || break; sleep 0.1; done
               kill -KILL -- "-$group" 2>/dev/null || true

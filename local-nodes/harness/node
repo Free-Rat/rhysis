@@ -20,6 +20,8 @@ presets = {
 choice = os.environ.get("RHYSIS_HARNESS", "claude")
 preset = choice in presets
 command = presets[choice] if preset else shlex.split(choice)
+if not command:
+    sys.exit("RHYSIS_HARNESS is empty: use claude, codex or a command")
 # JSON-encoded, so no text in the issue or the commits can end the data early
 # and pose as part of the prompt.
 context = json.dumps({"issue": inputs["issue"], "commits": inputs["log"]},

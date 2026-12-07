@@ -120,7 +120,9 @@ def main():
         if len(encoded) > MAX_BYTES:
             fail(f"{name}: the resolved interface is over {MAX_BYTES} bytes")
         resolved.write_bytes(encoded)
-        digest = hashlib.sha256(executable.read_bytes() + raw).hexdigest()
+        code = executable.read_bytes()
+        # Length-prefixed, so no bytes can move between executable and interface.
+        digest = hashlib.sha256(len(code).to_bytes(8, "big") + code + raw).hexdigest()
         catalog[name] = {
             "executable": str(executable.resolve()),
             "interface": str(resolved.resolve()),

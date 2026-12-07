@@ -349,12 +349,14 @@ curl -s -H 'content-type: application/json' --data @graphs/local-toy.json \
 
 The server has no authentication and nodes run unsandboxed with the caller's
 environment: `serve` listens on loopback only, so do not forward or proxy its
-port either. The launcher's rules (listen address, state directory and its
+port either. Every user of the machine can reach loopback, so use `serve` on a
+single-user machine only: anyone who can reach it runs nodes with your
+credentials. The launcher's rules (listen address, state directory and its
 lock, cleanup) are in the `local` app in `flake.nix`; a second `serve` needs
 another `--state-dir`. Run views are rebuilt from the current catalog, so after
-a restart an edited node shows its new interface in old runs, and a run of a
-removed or renamed node no longer opens; use a separate `--state-dir` for
-experiments you want to keep.
+a restart an edited node shows its new interface in old runs, and a run no
+longer opens once one of its nodes is removed or renamed, or a connected port
+changes.
 
 `graphs/local-toy.json` reads a Forgejo issue through `scripts/forgejo-api.sh`
 (the local tea login; its header lists the overrides for another instance,
