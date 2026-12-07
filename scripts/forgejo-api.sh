@@ -20,7 +20,7 @@
 # stdout is the response body. Exit status is non-zero on a transport error or
 # an HTTP status >= 400 (the error body is still printed).
 set -euo pipefail
-set +x  # an inherited SHELLOPTS=xtrace would print the token
+set +xa  # an inherited SHELLOPTS xtrace would print the token, allexport export it
 export -n TOKEN  # an inherited export would hand it to curl
 
 CFG="${TEA_CONFIG:-$HOME/.config/tea/config.yml}"

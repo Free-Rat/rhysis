@@ -139,8 +139,8 @@ class ForgejoApi(unittest.TestCase):
     def test_token_not_in_any_argv_or_environment(self):
         self.server.delay = 1
         # An exported TOKEN inherited from the caller must not carry the export
-        # attribute over to the real token.
-        for extra in ({}, {'TOKEN': 'placeholder'}):
+        # attribute over to the real token, nor must an inherited allexport.
+        for extra in ({}, {'TOKEN': 'placeholder'}, {'SHELLOPTS': 'allexport'}):
             with self.subTest(env=extra):
                 self.server.leaks.clear()
                 self.env.update(extra)
