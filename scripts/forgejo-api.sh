@@ -12,6 +12,13 @@
 # with TEA_CONFIG. The token is picked by matching HOST against each login's
 # `url:`, not by position, so a login for another Forgejo instance in the same
 # config cannot be used against this one by accident.
+#
+# Read-only callers should not hold the read/write login: point TEA_CONFIG at a
+# separate tea-format config (mode 0600) whose login for HOST carries a token
+# with read-only scopes.
+#
+# stdout is the response body. Exit status is non-zero on a transport error or
+# an HTTP status >= 400 (the error body is still printed).
 set -euo pipefail
 
 CFG="${TEA_CONFIG:-$HOME/.config/tea/config.yml}"
@@ -43,6 +50,10 @@ case "$PATH_ARG" in
   *)  URL="$HOST/api/v1/repos/$SLUG/$PATH_ARG" ;;
 esac
 
-set -- -sS -X "$METHOD" -H "Authorization: token $TOKEN" -H "Accept: application/json"
+# The Authorization header goes to curl on stdin (`-H @-`), never in argv or
+# the environment, so `ps` cannot show the token; there is no temp file to clean
+# up. `-q` (first) skips ~/.curlrc, which could enable tracing. On HTTP >= 400
+# curl exits non-zero but still prints the server's error body.
+set -- -q -sS --fail-with-body -X "$METHOD" -H @- -H "Accept: application/json"
 [ -n "$BODY" ] && set -- "$@" -H "Content-Type: application/json" -d "$BODY"
-curl "$@" "$URL"
+printf 'Authorization: token %s\n' "$TOKEN" | curl "$@" "$URL"

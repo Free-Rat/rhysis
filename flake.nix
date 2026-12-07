@@ -282,6 +282,13 @@
               --parallel ${./graphs/parallel.json} -v
             touch "$out"
           '';
+          forgejo-api = pkgs.runCommand "rhysis-forgejo-api-check" {
+            nativeBuildInputs = [ pkgs.bash pkgs.curl pkgs.gawk ];
+          } ''
+            ${pkgs.python3}/bin/python3 ${./tests/test_forgejo_api.py} \
+              --script ${./scripts/forgejo-api.sh} -v
+            touch "$out"
+          '';
         });
     };
 }
