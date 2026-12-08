@@ -297,9 +297,9 @@ The state directory defaults to `$XDG_STATE_HOME/rhysis` (or
 | Request | Result |
 | --- | --- |
 | `GET /catalog` | Live package interfaces, hashes and schemas |
-| `POST /graphs` | Validate and store a graph; return `{id, link}` |
+| `POST /graphs` | Validate and store a graph; return `{id, link, policy}` |
 | `GET /graphs/{id}` | Self-contained bundle |
-| `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess |
+| `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess (403 `policy-denied` for a graph with a VM spec) |
 | `GET /runs/{id}` | Run inputs, status, outputs and error |
 | `GET /runs/{id}/events` | Live or recorded SSE events |
 
@@ -315,6 +315,24 @@ links open `/runs/{id}/view`, using the same event reducer as recorded replay.
 SSE IDs are zero-based event line offsets; `Last-Event-ID` resumes after the last
 received event. Each concurrent run gets its own engine subprocess. The server
 is intended for local use and has no authentication. There is no storage GC yet.
+
+`--policy FILE` loads the server policy of ADR 0011; the server refuses to start
+on any error and prints the JSON path of each bad field. Without it the server
+uses the empty policy. `rhysis-server policy check FILE` runs the same
+validation without starting a server. Types, bounds and evaluation are in
+`engine/crates/core/src/policy/`.
+
+`POST /graphs` and `GET /graphs/{id}` add `policy`, the registration check
+(`Registration` in that module) against the policy loaded at start:
+
+```json
+{"runnable": false,
+ "reasons": [{"field": "network", "node": "build", "asked": "internet", "limit": null}],
+ "triggers": {"matrix-ops": [{"field": "network", "node": "build", "asked": "internet", "limit": null}]}}
+```
+
+A version that is not runnable is still stored. The local run API carries no
+trigger or sender, so it runs only graphs without a VM spec.
 
 The checked-in agent workflow is `.claude/skills/rhysis/SKILL.md`. It discovers
 nodes from `GET /catalog`, pushes graphs, corrects structured errors and gives

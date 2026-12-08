@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub mod policy;
 pub mod vm;
+pub use policy::Policy;
 pub use vm::VmSpec;
 
 /// A node's package reference. Only a catalog name today; an object form
@@ -102,6 +104,17 @@ pub struct Graph {
 }
 
 impl Document {
+    /// The graph's own VM spec (node `None`) followed by every node's, in
+    /// node order.
+    pub fn vm_specs(&self) -> impl Iterator<Item = (Option<&str>, &VmSpec)> {
+        let own = self.vm.iter().map(|vm| (None, vm));
+        let nodes = self
+            .nodes
+            .iter()
+            .filter_map(|(id, node)| node.vm.as_ref().map(|vm| (Some(id.as_str()), vm)));
+        own.chain(nodes)
+    }
+
     pub fn resolve(&self, catalog: &Catalog) -> Result<Graph, String> {
         if self.version != 1 {
             return Err(format!(

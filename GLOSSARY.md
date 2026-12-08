@@ -90,6 +90,18 @@ _Avoid_: image, flavour
 Data in a node (a package default, overridden in the graph), copied into the graph document, that says what VM the node needs: entrypoint, packages, CPU, memory, disk, deadline, a network profile name and roles. It never names the hypervisor, kernel, shares or devices; the host owns those. The server's policy checks it; the capability a run gets lists the hashes of the specs it may start. See ADR 0010.
 _Avoid_: image, flavour
 
+**Policy**:
+The rules rhysis-server applies to decide which senders may start which graphs, and what the VM specs in those graphs may ask for. A Nix-built JSON file read once at start; default deny, allowlists and ceilings only. See ADR 0011.
+_Avoid_: rules, ACL
+
+**Trigger**:
+A named way a run starts (a Matrix room, a webhook, the API), with the senders and graphs it allows, the roles its VMs may carry and the limits of one run. The server's front ends identify the sender; the policy only says what each trigger may do.
+_Avoid_: source, entry point
+
+**Widening request**:
+A question to the captain on Matrix to let one run exceed its trigger's limits, roles or networks. One-shot: an approval applies to that run only and never changes the policy; no answer means no.
+_Avoid_: exception, override
+
 **Parent run**:
 The run whose node started a nested run with `rhysis run`; recorded so nested runs form a tree.
 _Avoid_: caller, super-run

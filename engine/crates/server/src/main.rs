@@ -9,7 +9,7 @@ use axum::{
     Json, Router,
 };
 use rhysis::validation;
-use rhysis_core::{Catalog, Document, ValidationError};
+use rhysis_core::{policy, Catalog, Document, Policy, ValidationError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, convert::Infallible, path::PathBuf, sync::Arc};
@@ -23,6 +23,8 @@ struct App {
     root: PathBuf,
     catalog_path: String,
     catalog: Catalog,
+    /// Read once at start (ADR 0011); the empty policy without `--policy`.
+    policy: Policy,
     engine: String,
     graph_lock: tokio::sync::Mutex<()>,
 }
@@ -175,7 +177,10 @@ async fn push_graph(
         }
         write_value(&path, &rhysis_core::normalized_document(&document)).await?;
     }
-    Ok(Json(json!({"id":id,"link":format!("/graphs/{id}/view")})))
+    let policy = policy::register(&app.policy, &document);
+    Ok(Json(
+        json!({"id":id,"link":format!("/graphs/{id}/view"),"policy":policy}),
+    ))
 }
 async fn graph_bundle(
     State(app): State<Arc<App>>,
@@ -192,6 +197,7 @@ async fn graph_bundle(
     if let Ok(meta) = read_value(path.with_extension("meta.json")).await {
         value["parent"] = meta["parent"].clone();
     }
+    value["policy"] = json!(policy::register(&app.policy, &document));
     Ok(Json(value))
 }
 #[derive(Deserialize)]
@@ -217,7 +223,15 @@ async fn start_run(
     Json(request): Json<RunRequest>,
 ) -> ApiResult<Json<Value>> {
     let graph_path = resource(&app, "graphs", &graph)?.with_extension("json");
-    read_value(graph_path.clone()).await?;
+    let document: Document =
+        serde_json::from_value(read_value(graph_path.clone()).await?).map_err(internal)?;
+    // A VM run needs a trigger and sender (ADR 0011); this API carries neither.
+    if document.vm_specs().next().is_some() {
+        let message =
+            "the graph asks for a VM, and the local API carries no trigger or sender for policy";
+        eprintln!("policy-denied: graph {graph}: {message}");
+        return Err(failure(StatusCode::FORBIDDEN, "policy-denied", message));
+    }
     check_process(&app, &graph_path, Some(&request.inputs)).await?;
     let id = uuid::Uuid::new_v4().to_string();
     let dir = app.root.join("runs").join(&id);
@@ -374,11 +388,49 @@ async fn run_events(
     };
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
+/// Reads and validates a policy file; on failure, one line per error.
+fn load_policy(path: &str) -> Result<Policy, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    Policy::from_json(&bytes).map_err(|errors| {
+        let lines: Vec<String> = errors.iter().map(|e| format!("{path}: {e}")).collect();
+        lines.join("\n")
+    })
+}
+/// `rhysis-server policy check FILE`: the start-up validation, without a server.
+fn policy_command(args: &[String]) -> ! {
+    let [check, path] = args else {
+        eprintln!("usage: rhysis-server policy check FILE");
+        std::process::exit(2);
+    };
+    if check != "check" {
+        eprintln!("unknown policy command {check:?}; usage: rhysis-server policy check FILE");
+        std::process::exit(2);
+    }
+    match load_policy(path) {
+        Ok(policy) => {
+            println!(
+                "{path}: policy OK ({} roles, {} triggers)",
+                policy.roles.len(),
+                policy.triggers.len()
+            );
+            std::process::exit(0);
+        }
+        Err(errors) => {
+            eprintln!("{errors}");
+            std::process::exit(1);
+        }
+    }
+}
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().is_some_and(|a| a == "policy") {
+        policy_command(&argv[1..]);
+    }
+    let mut args = argv.into_iter();
     let mut root = None;
     let mut catalog_path = None;
+    let mut policy_path = None;
     let mut listen = "127.0.0.1:3000".to_string();
     let mut engine = std::env::current_exe()?
         .with_file_name("rhysis")
@@ -393,6 +445,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--listen" => listen = value,
             "--engine" => engine = value,
             "--ui" => ui = value,
+            "--policy" => policy_path = Some(value),
             _ => return Err(format!("unknown option {arg}").into()),
         }
     }
@@ -404,6 +457,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .join("rhysis")
     });
+    // Refuse to start on any policy error, naming the path to each bad field.
+    let policy = match policy_path {
+        Some(path) => load_policy(&path).unwrap_or_else(|errors| {
+            eprintln!("{errors}");
+            std::process::exit(1);
+        }),
+        None => Policy::default(),
+    };
     let catalog_path = catalog_path.ok_or("--catalog is required")?;
     let catalog: Catalog = validation::read_json(&catalog_path).map_err(|e| e.message)?;
     for kind in ["graphs", "runs"] {
@@ -425,6 +486,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         root,
         catalog_path,
         catalog,
+        policy,
         engine,
         graph_lock: tokio::sync::Mutex::new(()),
     });

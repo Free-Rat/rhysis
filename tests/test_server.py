@@ -20,7 +20,6 @@ parser.add_argument('--parallel', required=True)
 args, rest = parser.parse_known_args()
 sys.argv = [sys.argv[0], *rest]
 
-
 class Server(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='rhysis-server-test-')
@@ -36,7 +35,7 @@ class Server(unittest.TestCase):
         self.process = subprocess.Popen([
             args.server, '--catalog', args.catalog, '--engine', args.engine,
             '--state-dir', str(self.root / 'state'), '--listen', f'127.0.0.1:{self.port}',
-            '--ui', str(self.root / 'ui'),
+            '--ui', str(self.root / 'ui'), *getattr(self, 'extra', []),
         ], stdout=self.log, stderr=self.log)
         self.addCleanup(self.stop)
         deadline = time.monotonic() + 10
@@ -231,6 +230,107 @@ class Server(unittest.TestCase):
         node=next(e for e in events if e['type']=='node.finished')
         self.assertEqual(node['exit_code'],7)
         self.assertTrue(node['error'])
+
+    def test_without_policy_a_vm_graph_is_stored_not_runnable(self):
+        self.graph['nodes']['square']['vm'] = dict(SPEC, network='none')
+        status, pushed = self.request('POST', '/graphs', self.graph)
+        self.assertEqual(status, 200, pushed)
+        self.assertEqual(pushed['policy'], {'runnable': False, 'reasons': [], 'triggers': {}})
+        status, refused = self.request('POST', f'/graphs/{pushed["id"]}/runs', {'inputs': {'generator.value': 2}})
+        self.assertEqual(status, 403, refused)
+
+# The example policy of ADR 0011, as builtins.toJSON writes it.
+POLICY = {
+    'version': 1,
+    'roles': {'majtek': {'networks': ['forgejo']}, 'deployer': {'networks': ['forgejo', 'internet']}},
+    'triggers': {
+        'matrix-ops': {'kind': 'matrix', 'senders': ['@tomasz:matrix.example'],
+                       'graphs': ['agent-task', 'deploy-site'], 'roles': ['majtek'],
+                       'limits': {'vcpu': 4, 'memMiB': 4096, 'diskMiB': 20480, 'deadlineS': 3600, 'maxVms': 3}},
+        'forgejo-push': {'kind': 'webhook', 'senders': ['forgejo-push'], 'graphs': ['agent-task'],
+                         'roles': ['majtek'],
+                         'limits': {'vcpu': 2, 'memMiB': 2048, 'diskMiB': 10240, 'deadlineS': 1800, 'maxVms': 1}},
+    },
+}
+SPEC = {
+    'version': 1, 'kind': 'worker',
+    'entrypoint': {'path': '/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-agent-1.0/bin/agent', 'args': []},
+    'packages': [], 'vcpu': 2, 'memMiB': 1024, 'diskMiB': 4096, 'deadlineS': 600,
+    'network': 'forgejo', 'roles': ['majtek'], 'workspace': True,
+}
+
+class Policy(unittest.TestCase):
+    """rhysis-server --policy and `rhysis-server policy check` (ADR 0011)."""
+    start = Server.setUp
+    stop = Server.stop
+    request = Server.request
+    wait_run = Server.wait_run
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='rhysis-policy-')
+        self.addCleanup(temp.cleanup)
+        self.policy = Path(temp.name) / 'policy.json'
+        self.policy.write_text(json.dumps(POLICY))
+        self.extra = ['--policy', str(self.policy)]
+        self.start()
+
+    def write_broken(self):
+        broken = copy.deepcopy(POLICY)
+        broken['triggers']['matrix-ops']['limits']['vcpu'] = 0
+        path = self.policy.with_name('broken.json')
+        path.write_text(json.dumps(broken))
+        return path
+
+    def test_policy_check(self):
+        ok = subprocess.run([args.server, 'policy', 'check', str(self.policy)], capture_output=True, text=True)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertIn('OK', ok.stdout)
+        bad = subprocess.run([args.server, 'policy', 'check', str(self.write_broken())], capture_output=True, text=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn('$.triggers.matrix-ops.limits.vcpu', bad.stderr)
+
+    def test_invalid_policy_refuses_to_start(self):
+        result = subprocess.run([args.server, '--catalog', args.catalog, '--engine', args.engine,
+                                 '--state-dir', str(self.root / 'other'), '--listen', '127.0.0.1:0',
+                                 '--policy', str(self.write_broken())],
+                                capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('$.triggers.matrix-ops.limits.vcpu', result.stderr)
+
+    def test_vm_graph_outside_policy_is_stored_but_not_runnable(self):
+        self.graph['nodes']['square']['vm'] = dict(SPEC, network='internet')
+        status, pushed = self.request('POST', '/graphs', self.graph)
+        self.assertEqual(status, 200, pushed)
+        self.assertFalse(pushed['policy']['runnable'])
+        self.assertEqual(pushed['policy']['reasons'],
+                         [{'field': 'network', 'node': 'square', 'asked': 'internet', 'limit': None}])
+        self.assertEqual(set(pushed['policy']['triggers']), {'matrix-ops', 'forgejo-push'})
+        status, bundle = self.request('GET', '/graphs/' + pushed['id'])
+        self.assertEqual(status, 200)
+        self.assertEqual(bundle['policy'], pushed['policy'])
+
+    def test_vm_graph_within_policy_reports_triggers_but_local_run_is_refused(self):
+        self.graph['nodes']['square']['vm'] = dict(SPEC, memMiB=4096)
+        status, pushed = self.request('POST', '/graphs', self.graph)
+        self.assertEqual(status, 200, pushed)
+        self.assertTrue(pushed['policy']['runnable'])
+        self.assertEqual(pushed['policy']['triggers']['matrix-ops'], [])
+        self.assertEqual(pushed['policy']['triggers']['forgejo-push'],
+                         [{'field': 'memMiB', 'node': 'square', 'asked': 4096, 'limit': 2048}])
+        status, refused = self.request('POST', f'/graphs/{pushed["id"]}/runs', {'inputs': {'generator.value': 2}})
+        self.assertEqual(status, 403, refused)
+        self.assertEqual(refused['errors'][0]['error'], 'policy-denied')
+        self.assertEqual(list((self.root/'state/runs').iterdir()), [])
+        self.assertIn('policy-denied', (self.root/'server.log').read_text())
+
+    def test_graph_without_vm_is_runnable_and_runs(self):
+        status, pushed = self.request('POST', '/graphs', self.graph)
+        self.assertEqual(status, 200, pushed)
+        self.assertEqual(pushed['policy'], {'runnable': True, 'reasons': [],
+                                            'triggers': {'matrix-ops': [], 'forgejo-push': []}})
+        status, run = self.request('POST', f'/graphs/{pushed["id"]}/runs', {'inputs': {'generator.value': 2}})
+        self.assertEqual(status, 200, run)
+        self.assertEqual(self.wait_run(run['id'])['status'], 'ok')
 
 if __name__ == '__main__':
     unittest.main()
