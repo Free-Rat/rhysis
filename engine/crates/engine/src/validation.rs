@@ -265,12 +265,21 @@ pub fn check(document: &Document, catalog: &Catalog) -> Result<Checked, Vec<Erro
         return Err(errors);
     }
     let topology = Topology::new(&graph, &interfaces);
-    let cycles = cycles(&graph);
-    // Each value on a port with several writers is one activation (a merge), and each
-    // loop round is one activation. Every other required input must then be sticky,
-    // or the second activation finds it empty.
+    let arcs: Vec<(String, String)> = graph
+        .edges
+        .iter()
+        .map(|e| (e.from.node.clone(), e.to.node.clone()))
+        .collect();
+    let cycles = cycles(&graph.nodes.keys().cloned().collect(), &arcs);
+    // Each value on a non-sticky port with several writers is one activation (a merge).
+    // Every other required input must then be sticky, or the second activation finds
+    // it empty. Sticky values do not trigger, so a sticky port may have several writers.
     for (name, node) in &topology.nodes {
-        let Some((merge, _)) = node.inputs.iter().find(|(_, p)| p.writers.len() > 1) else {
+        let merge = node
+            .inputs
+            .iter()
+            .find(|(_, p)| !p.sticky && p.writers.len() > 1);
+        let Some((merge, _)) = merge else {
             continue;
         };
         for (p, port) in &node.inputs {
@@ -286,23 +295,26 @@ pub fn check(document: &Document, catalog: &Catalog) -> Result<Checked, Vec<Erro
             }
         }
     }
+    // Each round of a loop is one activation of its nodes, so a required input must be
+    // written from inside the innermost loop around its node, or be sticky.
+    for (name, inner) in innermost_loops(&topology, &arcs, &cycles) {
+        let names = inner.iter().cloned().collect::<Vec<_>>().join(", ");
+        for (p, port) in &topology.nodes[&name].inputs {
+            if port.required && !port.sticky && !port.writers.iter().any(|w| inner.contains(w)) {
+                errors.push(
+                    Error::new(
+                        "loop-input-needs-sticky",
+                        format!("{name} is in loop {{{names}}} but its required input {name}.{p} is written only from outside it; mark it sticky so every round reuses it"),
+                    )
+                    .node(&name)
+                    .port(p),
+                );
+            }
+        }
+    }
     for cycle in &cycles {
         let names = cycle.iter().cloned().collect::<Vec<_>>().join(", ");
         let inside = |node: &str| cycle.contains(node);
-        for name in cycle {
-            for (p, port) in &topology.nodes[name].inputs {
-                if port.required && !port.sticky && !port.writers.iter().any(|w| inside(w)) {
-                    errors.push(
-                        Error::new(
-                            "loop-input-needs-sticky",
-                            format!("{name} is in cycle {{{names}}} but its required input {name}.{p} is written only from outside it; mark it sticky so every round reuses it"),
-                        )
-                        .node(name)
-                        .port(p),
-                    );
-                }
-            }
-        }
         // An exit is an edge leaving the cycle, or an unconnected output (a graph output).
         let exits = graph
             .edges
@@ -349,14 +361,17 @@ pub fn check(document: &Document, catalog: &Catalog) -> Result<Checked, Vec<Erro
             );
         }
     }
-    // Outside cycles, report only nodes that are dead by themselves, not their consumers.
+    // Report nodes that are dead by themselves, not their consumers (whose writers are
+    // dead too), and not the members of a cycle already reported as never starting.
     for (name, node) in &topology.nodes {
         let writers_live = node
             .inputs
             .values()
             .flat_map(|p| &p.writers)
             .all(|w| live.contains(w));
-        if !live.contains(name) && writers_live && !cycles.iter().any(|c| c.contains(name)) {
+        let unstarted =
+            |c: &&BTreeSet<String>| c.contains(name) && !c.iter().any(|n| live.contains(n));
+        if !live.contains(name) && writers_live && !cycles.iter().any(|c| unstarted(&c)) {
             errors.push(
                 Error::new(
                     "never-fires",
@@ -377,21 +392,21 @@ pub fn check(document: &Document, catalog: &Catalog) -> Result<Checked, Vec<Erro
         Err(errors)
     }
 }
-/// The graph's cycles: strongly connected components with an internal edge.
-fn cycles(graph: &Graph) -> Vec<BTreeSet<String>> {
+/// Strongly connected components of `nodes` under `arcs` that have an internal arc.
+fn cycles(nodes: &BTreeSet<String>, arcs: &[(String, String)]) -> Vec<BTreeSet<String>> {
     let reach = |start: &str| {
         let mut seen = BTreeSet::new();
         let mut stack = vec![start.to_string()];
         while let Some(n) = stack.pop() {
-            for e in graph.edges.iter().filter(|e| e.from.node == n) {
-                if seen.insert(e.to.node.clone()) {
-                    stack.push(e.to.node.clone());
+            for (_, to) in arcs.iter().filter(|(f, t)| *f == n && nodes.contains(t)) {
+                if seen.insert(to.clone()) {
+                    stack.push(to.clone());
                 }
             }
         }
         seen
     };
-    let reach: BTreeMap<_, _> = graph.nodes.keys().map(|n| (n.clone(), reach(n))).collect();
+    let reach: BTreeMap<_, _> = nodes.iter().map(|n| (n.clone(), reach(n))).collect();
     let mut cycles: Vec<BTreeSet<String>> = Vec::new();
     for (n, from_n) in &reach {
         if !from_n.contains(n) || cycles.iter().any(|c| c.contains(n)) {
@@ -406,6 +421,43 @@ fn cycles(graph: &Graph) -> Vec<BTreeSet<String>> {
         );
     }
     cycles
+}
+/// The innermost loop around each node that is in a cycle. Loops nest like natural
+/// loops: a loop's headers are its nodes that input can enter from outside it (an edge
+/// or a run input), and the cycles left after removing the arcs back into the headers
+/// are its inner loops.
+fn innermost_loops(
+    topology: &Topology,
+    arcs: &[(String, String)],
+    outer: &[BTreeSet<String>],
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut innermost = BTreeMap::new();
+    let mut work: Vec<_> = outer.iter().map(|c| (c.clone(), arcs.to_vec())).collect();
+    while let Some((cycle, arcs)) = work.pop() {
+        for n in &cycle {
+            innermost.insert(n.clone(), cycle.clone());
+        }
+        let entered = |n: &String| {
+            topology.nodes[n]
+                .inputs
+                .values()
+                .any(|p| p.writers.is_empty() || p.writers.iter().any(|w| !cycle.contains(w)))
+        };
+        let mut headers: BTreeSet<_> = cycle.iter().filter(|n| entered(n)).cloned().collect();
+        if headers.is_empty() {
+            headers.insert(cycle.first().unwrap().clone());
+        }
+        let inner: Vec<_> = arcs
+            .into_iter()
+            .filter(|(f, t)| cycle.contains(f) && cycle.contains(t) && !headers.contains(t))
+            .collect();
+        work.extend(
+            cycles(&cycle, &inner)
+                .into_iter()
+                .map(|c| (c, inner.clone())),
+        );
+    }
+    innermost
 }
 /// Required unconnected ports are run parameters. They are valid in a graph,
 /// and must be supplied when checking a concrete run.

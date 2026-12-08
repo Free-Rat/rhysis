@@ -377,6 +377,84 @@ print(json.dumps({'port': 'done' if r >= LIMIT else 'cont', 'data': inputs['v']}
         self.assertEqual(outputs, [{"port": "cond.done", "data": 10}])
         self.assertEqual(sorted(e["node"] for e in events if e["type"] == "node.skipped"), ["A", "B", "end"])
 
+    def test_inner_loop_input_from_the_outer_loop_needs_sticky(self):
+        # Z (outer loop) feeds J.c once per outer round, but J runs once per inner round.
+        nodes = {"start": ("add", {"x": True}, ["out"], None),
+                 "A": ("brk", {"v": True}, ["cont", "done"], 10),
+                 "Z": ("add", {"x": True}, ["out", "c"], None),
+                 "I": ("brk", {"v": True}, ["cont", "done"], 10),
+                 "J": ("add", {"x": True, "c": True}, ["out"], None),
+                 "K": ("add", {"x": True}, ["out"], None)}
+        edges = [("start.out", "A.v"), ("A.cont", "Z.x"), ("Z.out", "I.v"), ("Z.c", "J.c"),
+                 ("I.cont", "J.x"), ("J.out", "I.v"), ("I.done", "K.x"), ("K.out", "A.v")]
+        result, errors = self.spec_check(nodes, edges)
+        self.assertEqual([(e["error"], e["node"], e["port"]) for e in errors], [("loop-input-needs-sticky", "J", "c")])
+        self.assertIn("loop {I, J}", errors[0]["message"])
+        nodes["J"] = ("add", {"x": True, "c": "sticky"}, ["out"], None)
+        result, events, outputs = self.spec_run(nodes, edges, ("start.x", 0))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outputs, [{"port": "A.done", "data": 12}])
+
+    def test_diamond_inside_a_loop_needs_no_sticky(self):
+        # J's two inputs come from two paths of the same loop, so both arrive every round.
+        nodes = {"start": ("add", {"x": True}, ["out"], None),
+                 "A": ("brk", {"v": True}, ["cont", "done"], 40),
+                 "B1": ("add", {"x": True}, ["out"], None),
+                 "B2": ("add", {"x": True}, ["out"], None),
+                 "B3": ("add", {"x": True}, ["out"], None),
+                 "J": ("add", {"x": True, "y": True}, ["out"], None)}
+        edges = [("start.out", "A.v"), ("A.cont", "B1.x"), ("A.cont", "B2.x"), ("B2.out", "B3.x"),
+                 ("B1.out", "J.x"), ("B3.out", "J.y"), ("J.out", "A.v")]
+        result, errors = self.spec_check(nodes, edges)
+        self.assertEqual(errors, [])
+        result, events, outputs = self.spec_run(nodes, edges, ("start.x", 1))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outputs, [{"port": "A.done", "data": 44}])
+
+    def test_sticky_port_may_have_several_writers(self):
+        # B.k starts with start's value and is replaced by C inside the loop.
+        nodes = {"start": ("add", {"x": True}, ["out", "k"], None),
+                 "A": ("brk", {"v": True}, ["cont", "done"], 30),
+                 "B": ("add", {"x": True, "k": "sticky"}, ["out"], None),
+                 "C": ("add", {"x": True}, ["out"], None)}
+        edges = [("start.out", "A.v"), ("start.k", "B.k"), ("A.cont", "B.x"), ("A.cont", "C.x"),
+                 ("C.out", "B.k"), ("B.out", "A.v")]
+        result, errors = self.spec_check(nodes, edges)
+        self.assertEqual(errors, [])
+        result, events, outputs = self.spec_run(nodes, edges, ("start.x", 0))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(outputs), 1)
+
+    def test_sticky_written_inside_the_loop_is_fresh_in_round_one_then_one_round_old(self):
+        nodes = {"start": ("add", {"x": True}, ["out"], None),
+                 "A": ("brk", {"v": True}, ["cont", "done"], 30),
+                 "B": ("add", {"x": True, "k": "sticky"}, ["out"], None),
+                 "C": ("add", {"x": True}, ["out"], None)}
+        edges = [("start.out", "A.v"), ("A.cont", "B.x"), ("A.cont", "C.x"), ("C.out", "B.k"), ("B.out", "A.v")]
+        result, events, _ = self.spec_run(nodes, edges, ("start.x", 1))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        logs = [e["line"] for e in events if e["type"] == "node.log" and e["node"] == "B"]
+        # Round 1 waits for C; later rounds start beside C and read its previous value.
+        self.assertEqual(logs[:3], ['in={"k": 3, "x": 2}', 'in={"k": 3, "x": 6}', 'in={"k": 7, "x": 10}'])
+
+    def test_node_in_a_cycle_with_only_sticky_inputs_never_fires(self):
+        nodes = {"start": ("add", {"x": True}, ["out"], None),
+                 "H": ("brk", {"v": True}, ["cont", "done"], 5),
+                 "B": ("add", {"k": "sticky"}, ["out"], None)}
+        result, errors = self.spec_check(nodes, [("start.out", "H.v"), ("H.cont", "B.k"), ("B.out", "H.v")])
+        self.assertEqual([(e["error"], e["node"]) for e in errors], [("never-fires", "B")])
+
+    def test_graph_limit_boundary(self):
+        # gen once, A six times and B five times: 12 activations in all.
+        graph, catalog = self.loop('record["value"] * 2 + 1')
+        for limit, ok in ((12, True), (11, False)):
+            with self.subTest(limit=limit):
+                graph["limits"] = {"max_activations": limit}
+                result = self.engine(graph, catalog, "--input", "gen.value", "3")
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+                if not ok:
+                    self.assertIn("limits.max_activations is 11, 11 activations ran", result.stderr)
+
     def test_mutual_optional_wait_is_a_deadlock_without_skips(self):
         nodes = {"A": ("add", {"x": False, "y": False}, ["out", "o"], None),
                  "B": ("add", {"x": False, "y": False}, ["out", "o"], None)}
