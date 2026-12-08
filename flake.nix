@@ -176,14 +176,30 @@
           login = pkgs.writeShellApplication {
             name = "login";
             runtimeInputs = [ pkgs.tea ];
+            # The token comes from stdin (a no-echo prompt on a terminal) and
+            # reaches tea through its environment, never through any argv.
             text = ''
-              if [ $# -lt 1 ]; then
-                echo "usage: nix run .#login -- <forgejo-token>" >&2
-                echo "create one at https://git.free-rat.dev/user/settings/applications" >&2
+              host="''${FORGEJO_HOST:-https://git.free-rat.dev}"
+              usage() {
+                echo "usage: nix run .#login   (paste the token at the prompt, or pipe it on stdin)" >&2
+                echo "create one at $host/user/settings/applications" >&2
                 echo "scopes: read/write on 'issue' and 'repository'" >&2
                 exit 1
+              }
+              if [ $# -gt 0 ]; then
+                echo "the token is read from stdin, not from arguments" >&2
+                usage
               fi
-              tea login add --name free-rat --url https://git.free-rat.dev --token "$1"
+              token=
+              if [ -t 0 ]; then
+                IFS= read -rs -p "Forgejo token for $host: " token || true
+                echo >&2
+              else
+                IFS= read -r token || true
+              fi
+              [ -n "$token" ] || usage
+              umask 077
+              GITEA_SERVER_TOKEN="$token" tea login add --name free-rat --url "$host"
               tea login list
             '';
           };
@@ -242,7 +258,7 @@
             type = "app";
             program = "${issues}/bin/issues";
           };
-          # nix run .#login -- <token>
+          # nix run .#login   (token on stdin or at a no-echo prompt)
           login = {
             type = "app";
             program = "${login}/bin/login";
@@ -280,6 +296,16 @@
               --catalog ${packages.catalog} \
               --parity ${./graphs/parity.json} \
               --parallel ${./graphs/parallel.json} -v
+            touch "$out"
+          '';
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # The test reads /proc to look for the token in other processes' argv.
+          login = pkgs.runCommand "rhysis-login-check" {
+            nativeBuildInputs = [ pkgs.bash pkgs.curl pkgs.gawk ];
+          } ''
+            ${pkgs.python3}/bin/python3 ${./tests/test_login.py} \
+              --login ${self.apps.${system}.login.program} \
+              --forgejo-api ${./scripts/forgejo-api.sh} -v
             touch "$out"
           '';
         });

@@ -18,7 +18,7 @@ CFG="${TEA_CONFIG:-$HOME/.config/tea/config.yml}"
 HOST="${FORGEJO_HOST:-https://git.free-rat.dev}"
 SLUG="${FORGEJO_REPO:-Free-Rat/rhysis}"
 
-[ -f "$CFG" ] || { echo "no tea config at $CFG; run: nix run .#login -- <token>" >&2; exit 1; }
+[ -f "$CFG" ] || { echo "no tea config at $CFG; run: nix run .#login" >&2; exit 1; }
 
 # Walk the logins; inside the block whose url is HOST, take the token.
 TOKEN=$(awk -v host="$HOST" '
@@ -30,7 +30,7 @@ TOKEN=$(awk -v host="$HOST" '
 [ -n "$TOKEN" ] || {
   echo "no token for $HOST in $CFG" >&2
   echo "logins present: $(awk '/^[[:space:]]*url:[[:space:]]*/ { printf "%s ", $2 }' "$CFG")" >&2
-  echo "run: nix run .#login -- <token>" >&2
+  echo "run: nix run .#login" >&2
   exit 1
 }
 

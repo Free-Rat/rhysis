@@ -125,7 +125,11 @@ One-time, done by a human, not by an agent:
 
 1. Create a token at `https://git.free-rat.dev/user/settings/applications`
    with read/write scope on `issue` and `repository`.
-2. `nix run .#login -- <token>`
+2. `nix run .#login`, then paste the token at the prompt (it does not echo).
+   It also reads the token from a pipe, e.g. from a password manager. Never put
+   the token on a command line (`nix run .#login -- <token>`,
+   `tea login add --token ...`): argv is visible to other users in
+   `/proc/<pid>/cmdline` and lands in shell history.
 
 The login is stored in `~/.config/tea/config.yml`, outside this repo. Never
 commit a token. This machine already has a login named `free-rat` for
