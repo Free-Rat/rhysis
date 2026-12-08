@@ -13,7 +13,7 @@ Write a graph document:
 {"version":1,"nodes":{"source":{"package":"catalog-name"}},"edges":[]}
 ```
 
-Nodes are addressed by graph-local names; edges have `from` and `to` arrays of `[node, port]`. Inputs and layout are separate from this document. Each destination input has one writer. Required unconnected ports are run parameters. A join starts when every required input arrives; a branch may omit an output. Unconnected output ports become the run's outputs.
+Nodes are addressed by graph-local names; edges have `from` and `to` arrays of `[node, port]`. Inputs and layout are separate from this document. Required unconnected ports are run parameters. A join starts when every required input arrives; a branch may omit an output. Cycles are allowed (ADR 0013): an input port may have several writers, and each value is one activation, so the node's other required inputs must be `sticky` in its interface, as must a loop node's required input written only from outside the loop. Nodes stop their own loops; an optional `"limits": {"max_activations": N}` in the document caps the run. Unconnected output ports become the run's outputs.
 
 Push the document to `POST /graphs` as JSON. For a derived version, send `{"graph":DOCUMENT,"parent":"existing-graph-hash"}`. A valid push returns `{"id":"hash","link":"/graphs/hash/view"}`; identical normalized content returns the same ID. A rejected push returns HTTP 422 and `{"errors":[...]}`. Use each error's `error`, `node`, `port`, `edge`, `from`, `to` and `message` to correct the document, then push again. `GET /graphs/{id}` returns its self-contained bundle.
 

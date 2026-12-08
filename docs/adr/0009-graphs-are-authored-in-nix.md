@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, superseded in part by ADR 0013
 ---
 
 # Graphs are authored in Nix; the graph document is their compiled form
@@ -17,5 +17,5 @@ Nix is never evaluated on the server's request path (ADR 0002 stands). Static gr
 
 ## Consequences
 
-- Bounded loops need no engine change: unrolled rounds after an exit are skipped by the existing unselected-branch rule, and a node joining the rounds takes each round's result as an optional input. Real cycles stay deferred.
+- ~~Bounded loops need no engine change: unrolled rounds after an exit are skipped by the existing unselected-branch rule. Real cycles stay deferred.~~ Superseded by ADR 0013: the engine runs cycles natively, and nodes stop their own loops.
 - Each node in the compiled document should record the Nix source location it came from, so a reviewer can jump from the graph to its definition.

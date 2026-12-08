@@ -1,12 +1,12 @@
 ---
-status: accepted
+status: accepted, superseded in part by ADR 0013
 ---
 
 # Runtime events go to a separate JSON Lines stream
 
 The engine writes runtime **events** as JSON Lines to a path given by `--events <path>` (a file, or a FIFO for live viewing), separate from graph output on stdout. Node executables are unaware of it: they still exchange only `{port, data}` messages. A recorded event log is enough to replay a run without re-executing nodes.
 
-Protocol 1 vocabulary; every event carries `run` and a timestamp:
+Protocol 1 vocabulary; every event carries `run` and a timestamp. Protocol 2 (ADR 0013) replaces it for every run: it adds `activation` and changes edge IDs.
 
 - `run.started` {protocol, graph, inputs}
 - `node.started` {node}
@@ -19,12 +19,12 @@ Protocol 1 vocabulary; every event carries `run` and a timestamp:
 Decisions inside it:
 
 - **Node stderr is captured** and emitted as `node.log` (byte-capped like stdout). Without `--events`, lines are forwarded to the engine's stderr prefixed with `[node]`.
-- **Edge IDs are the destination endpoint** (`gather.square`). Each input port has exactly one writer, so this is unique, readable and order-independent.
+- ~~**Edge IDs are the destination endpoint** (`gather.square`).~~ Superseded by ADR 0013: an input port may have several writers, so edge IDs are `from->to`.
 - **Payloads are inline** in `edge.transferred`; existing 1 MiB caps bound them, and inline data keeps the log self-contained for replay.
 - **`node.skipped` is explicit**, so the UI can tell an unselected branch from a pending node.
-- **No `activation` field yet.** Each node runs at most once per invocation, so it would be constant. It arrives with multi-activation, under a new protocol number.
+- ~~**No `activation` field yet.**~~ Superseded by ADR 0013: protocol 2 tags node events and transfers with the activation number.
 
-The stream reflects the scheduler honestly: outputs are collected before routing and nodes run in topological waves, so transfers appear in bursts per wave.
+The stream reflects the scheduler honestly: outputs are collected before routing, so transfers appear in bursts. (ADR 0013 replaces topological waves with steps of enabled nodes.)
 
 ## Considered Options
 

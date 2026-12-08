@@ -25,11 +25,14 @@ A JSON Schema that a port's payload must satisfy. Two ports may be connected onl
 _Avoid_: type
 
 **Edge**:
-A connection from one node's output port to another node's input port. Identified by its destination endpoint (e.g. `gather.square`), since each input port has exactly one writer.
+A connection from one node's output port to another node's input port. Identified by both endpoints, `from->to` (e.g. `square.value->gather.square`), since an input port may have several writers.
 _Avoid_: link, wire, connection
 
 **Join**:
 A node with more than one required input; it starts only once all of them have arrived.
+
+**Merge**:
+An input port with several writers. Each value that arrives starts its own activation, so the node's other required inputs must be sticky.
 
 **Graph document**:
 The declarative JSON description of a graph: nodes named by catalog package, and edges. Says nothing about inputs or layout.
@@ -59,8 +62,16 @@ _Avoid_: export, snapshot
 ## Execution
 
 **Run**:
-One execution of a graph version with a given set of inputs, each node starting at most once.
+One execution of a graph version with a given set of inputs, until no node can fire. A node in a loop starts once per round.
 _Avoid_: job, execution, invocation
+
+**Activation**:
+One start of a node's process within a run, numbered from 1. It reads one value from each queued input port and every sticky value. A node in a loop has one activation per round.
+_Avoid_: invocation, iteration, execution
+
+**Sticky port**:
+An input port that keeps its last value across activations. A new value replaces it, and its arrival alone does not start the node. Used for a value fed once into a loop, such as a task or a threshold.
+_Avoid_: context port, constant
 
 **Run input**:
 A value supplied by a run for an input port that no edge feeds.
@@ -75,7 +86,7 @@ The ordered events of one run; enough to replay the run without executing any no
 _Avoid_: trace, history
 
 **Skipped node**:
-A node that never started because no branch selected it.
+A node that never started and can never start, e.g. because no branch selected it.
 _Avoid_: pruned, cancelled
 
 **Execution host**:

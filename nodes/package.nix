@@ -1,6 +1,8 @@
 { pkgs }:
 # label, description and category (and a port's description) are presentation
-# metadata for agents and the UI palette; the engine ignores them.
+# metadata for agents and the UI palette; the engine ignores them. An input port
+# may set `sticky = true;` (ADR 0013); `inputs` is serialised into interface.json
+# unchanged.
 { name, directory, inputs, outputs, replacements ? {}
 , label ? null, description ? null, category ? null }:
 let

@@ -169,15 +169,21 @@ nix run path:. -- --input generator.value 18 --json
 
 The result has the form `{"port":"cowsay.text","data":"..."}`.
 
-Each invocation runs one DAG activation, and each node starts at most once.
-All required inputs must be available before it starts; optional inputs are
-declared with `"required": false`. Processes receive only their input records.
-The invocation itself supplies the correlation context, so node messages need
-no IDs. A node may emit at most one value per declared output port; conditional
-nodes may omit outputs. Exit and stdout EOF complete the activation.
+A run executes the graph until nothing more can fire, and graphs may contain
+cycles (loops). Each start of a node process is one *activation*: it reads one
+value from each input port that has one queued, and it may emit at most one
+value per declared output port; conditional nodes may omit outputs. Exit and
+stdout EOF complete the activation. Processes receive only their input records;
+the invocation supplies the correlation context, so node messages need no IDs.
+Inputs are required unless declared `"required": false`. An input declared
+`"sticky": true` keeps its last value across activations, and its arrival alone
+does not trigger the node: use it for a task or a threshold that is fed once
+into a loop. The firing rules are in `engine/crates/engine/src/schedule.rs`;
+ADR 0013 explains them.
 
 Before spawning any nodes, the engine checks graph and protocol versions,
-port names, cycles, required-input wiring, and schema identities. Connected
+port names, cycle starts and exits, sticky inputs, required-input wiring, and
+schema identities. Connected
 ports must reference the exact same schema file path: the engine does not
 attempt to prove equivalence or subtyping between arbitrary schemas. Copying
 a schema to a different path does not establish compatibility.
@@ -196,16 +202,23 @@ A transformation producing an out-of-range value fails validation. Other
 JSON Schema types and constraints can be declared without engine changes;
 JSON parsing still uses serde_json's ordinary numeric representation.
 
-An unselected branch with no input is skipped. A join that receives only some
-of its required inputs fails. Each input port has one writer; multiple producers
-must use distinct ports. Graphs are limited to 64 nodes, 256 edges, and 16 ports
-in each direction per node. Graph/interface/schema files and each node's total stdin
-and stdout are capped at 1 MiB.
+A node that can never fire is reported as skipped (an unselected branch). A
+node that holds input but can never receive one of its required inputs fails
+the run with `incomplete join`. An input port may have several writers: each
+value that arrives is one activation (a merge). So every other required input of
+such a node must be sticky, and so must a required input of a node in a cycle
+that is written only from outside the cycle; `check` rejects both. A loop stops
+when its nodes stop feeding it, so a node counts its own rounds
+(`examples/while-loop`). A graph may set `"limits": {"max_activations": N}`, a
+total for the run: the step that would exceed it does not start, and the run
+fails with `activation limit reached`. Without it a run is unlimited. Graphs are
+limited to 64 nodes, 256 edges, and 16 ports in each direction per node.
+Graph/interface/schema files and each node's total stdin and stdout are capped
+at 1 MiB.
 
-This is a bounded, one-shot DAG runner: it collects outputs before routing them
-and schedules nodes in parallel topological waves. It does not implement a
-persistent streaming scheduler, cycles, retries, process timeouts, or cancellation
-of other workers on failure.
+The engine runs in steps: every enabled node starts once per step, in parallel,
+and the outputs are routed after the step. It does not implement streaming
+nodes, retries, process timeouts, or cancellation of other workers on failure.
 
 Build or invoke nodes independently:
 
@@ -247,8 +260,8 @@ nix run path:.#engine -- check graphs/parallel.json --catalog result-catalog \
 ```
 
 `check` prints `{"errors": [...]}` and exits nonzero on invalid graphs or inputs.
-Errors identify their kind and the affected node, port or edge (the destination
-endpoint). Required unconnected inputs are valid graph parameters; `run` and
+Errors identify their kind and the affected node, port or edge (its id is
+`from.port->to.port`). Required unconnected inputs are valid graph parameters; `run` and
 `check --require-inputs` require their values. The runner uses the same validation.
 
 Record a run as a live JSON Lines event stream:
@@ -261,12 +274,15 @@ nix run path:.#engine -- bundle graphs/parallel.json --catalog result-catalog \
 ```
 
 `--inputs INPUTS.json` accepts a JSON object of run input values, which also avoids
-command argument size limits for large payloads. `--events` accepts a file or FIFO. Every protocol 1 event has a run ID and a Unix
-millisecond timestamp. Node stderr becomes `node.log`; without events it is
-forwarded with the node name. Transfers include their payloads, and lifecycle
-events mark starts, finishes, failures and skipped branches. Streams flush as
-events happen; graph output on stdout still arrives at the end. Scheduling
-remains one-shot and proceeds in topological waves.
+command argument size limits for large payloads. `--events` accepts a file or FIFO.
+Every event (protocol 2, ADR 0003 and 0013) has a run ID and a Unix millisecond
+timestamp. Node stderr becomes `node.log`; without events it is forwarded with
+the node name. Transfers include their payloads, and lifecycle events mark
+starts, finishes, failures and skipped nodes. Node events and transfers carry
+the activation number, and edge ids are `from.port->to.port`. Within a step,
+`node.started` events and transfers come in node-name order; the logs and
+finishes of activations in the same step interleave as they happen. Streams
+flush as events happen; graph output on stdout still arrives at the end.
 
 Bundles include the graph, interfaces, package store hashes and inlined schemas,
 plus optional events and `<graph>.layout.json` positions. They can be viewed
