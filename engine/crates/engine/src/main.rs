@@ -8,7 +8,7 @@ fn error(kind: &str, message: impl Into<String>) -> Vec<ValidationError> {
     vec![ValidationError::new(kind, message)]
 }
 fn main_result() -> Result<()> {
-    const USAGE: &str = "usage: rhysis run|check|bundle GRAPH.json --catalog CATALOG.json [--input NODE.PORT JSON | --inputs INPUTS.json] [--events PATH] [--require-inputs] [--text|--json]";
+    const USAGE: &str = "usage: rhysis run|check|bundle GRAPH.json --catalog CATALOG.json [--input NODE.PORT JSON | --inputs INPUTS.json] [--events PATH] [--require-inputs] [--max-activations N] [--text|--json]";
     let mut args = std::env::args().skip(1);
     let command = args.next().ok_or_else(|| error("arguments", USAGE))?;
     if !["run", "check", "bundle"].contains(&command.as_str()) {
@@ -21,11 +21,21 @@ fn main_result() -> Result<()> {
     let mut event_path = None;
     let mut run_id = None;
     let mut require_inputs = false;
+    let mut max_activations = rhysis::DEFAULT_MAX_ACTIVATIONS;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--text" => text = true,
             "--json" => text = false,
             "--require-inputs" => require_inputs = true,
+            "--max-activations" => {
+                max_activations = args
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| {
+                        error("arguments", "--max-activations requires a positive integer")
+                    })?
+            }
             "--catalog" => {
                 catalog = Some(
                     args.next()
@@ -152,10 +162,10 @@ fn main_result() -> Result<()> {
     events
         .emit(
             "run.started",
-            json!({"protocol":1,"graph":rhysis_core::graph_hash(&document),"inputs":inputs}),
+            json!({"protocol":checked.protocol,"graph":rhysis_core::graph_hash(&document),"inputs":inputs}),
         )
         .map_err(|e| error("events", e))?;
-    let result = rhysis::run(&checked, seeds, &events);
+    let result = rhysis::run(&checked, seeds, &events, max_activations);
     events.emit("run.finished", json!({"status":if result.is_ok() {"ok"} else {"failed"},"outputs":result.as_ref().ok().cloned().unwrap_or_default(),"error":result.as_ref().err()})).map_err(|e| error("events", e))?;
     let messages = result.map_err(|e| error("run-failed", e))?;
     let stdout = std::io::stdout();

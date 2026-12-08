@@ -14,6 +14,8 @@ pub struct Checked {
     pub graph: Graph,
     pub interfaces: BTreeMap<String, Interface>,
     pub schemas: Schemas,
+    /// Event protocol for runs of this graph: 1 for DAGs with one writer per port, else 2.
+    pub protocol: u32,
 }
 pub fn read_json<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
     let mut bytes = Vec::new();
@@ -224,12 +226,14 @@ pub fn check(document: &Document, catalog: &Catalog) -> Result<Checked, Vec<Erro
         if ports.len() == 2 && ports[0].schema != ports[1].schema {
             errors.push(Error::new("schema-mismatch", format!("schema mismatch: {} -> {}; connected ports must reference the same schema file", edge.from.id(), edge.to.id())).edge(edge));
         }
-        if !targets.insert(edge.to.id()) {
+        let key = (edge.from.id(), edge.to.id());
+        if !targets.insert(key) {
             errors.push(
                 Error::new(
                     "multiple-writers",
                     format!(
-                        "multiple writers for {}; use separate join input ports",
+                        "multiple identical edges {} -> {}",
+                        edge.from.id(),
                         edge.to.id()
                     ),
                 )
@@ -239,43 +243,104 @@ pub fn check(document: &Document, catalog: &Catalog) -> Result<Checked, Vec<Erro
             );
         }
     }
-    let mut remaining: BTreeSet<_> = graph.nodes.keys().cloned().collect();
-    while !remaining.is_empty() {
-        let ready: Vec<_> = remaining
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let cycles = cycles(&graph);
+    for cycle in &cycles {
+        let names = cycle.iter().cloned().collect::<Vec<_>>().join(", ");
+        let inside = |node: &str| cycle.contains(node);
+        // An exit is an edge leaving the cycle, or an unconnected output (a graph output).
+        let exits = graph
+            .edges
             .iter()
-            .filter(|name| {
-                !graph
-                    .edges
-                    .iter()
-                    .any(|e| &e.to.node == *name && remaining.contains(&e.from.node))
-            })
-            .cloned()
-            .collect();
-        if ready.is_empty() {
-            for name in &remaining {
-                errors.push(
-                    Error::new(
-                        "cycles",
-                        "graph contains a cycle; this runner supports DAGs only",
-                    )
-                    .node(name),
-                );
-            }
-            break;
+            .any(|e| inside(&e.from.node) && !inside(&e.to.node))
+            || cycle.iter().any(|n| {
+                interfaces[n].outputs.keys().any(|p| {
+                    !graph
+                        .edges
+                        .iter()
+                        .any(|e| &e.from.node == n && &e.from.port == p)
+                })
+            });
+        if !exits {
+            errors.push(
+                Error::new(
+                    "cycles",
+                    format!("cycle {{{names}}} has no exit: no edge leaves it and it has no graph output"),
+                )
+                .node(cycle.iter().next().unwrap()),
+            );
         }
-        for name in ready {
-            remaining.remove(&name);
+        // An entry node can fire first: each required port has a writer outside the
+        // cycle or is a run parameter, and some input can come from outside.
+        let outside = |n: &str, p: &str| {
+            let writers: Vec<_> = graph
+                .edges
+                .iter()
+                .filter(|e| e.to.node == n && e.to.port == p)
+                .collect();
+            writers.is_empty() || writers.iter().any(|e| !inside(&e.from.node))
+        };
+        let entry = cycle.iter().any(|n| {
+            let inputs = &interfaces[n].inputs;
+            inputs.iter().all(|(p, def)| !def.required || outside(n, p))
+                && inputs.keys().any(|p| outside(n, p))
+        });
+        if !entry {
+            errors.push(
+                Error::new(
+                    "cycles",
+                    format!("cycle {{{names}}} can never start: every node needs an input that only the cycle writes"),
+                )
+                .node(cycle.iter().next().unwrap()),
+            );
         }
     }
+    // Event protocol 2 (activations, edge IDs `from->to`) only where protocol 1 is ambiguous.
+    let mut ports = BTreeSet::new();
+    let shared = graph.edges.iter().any(|e| !ports.insert(e.to.id()));
+    let protocol = if cycles.is_empty() && !shared { 1 } else { 2 };
     if errors.is_empty() {
         Ok(Checked {
             graph,
             interfaces,
             schemas,
+            protocol,
         })
     } else {
         Err(errors)
     }
+}
+/// The graph's cycles: strongly connected components with an internal edge.
+fn cycles(graph: &Graph) -> Vec<BTreeSet<String>> {
+    let reach = |start: &str| {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![start.to_string()];
+        while let Some(n) = stack.pop() {
+            for e in graph.edges.iter().filter(|e| e.from.node == n) {
+                if seen.insert(e.to.node.clone()) {
+                    stack.push(e.to.node.clone());
+                }
+            }
+        }
+        seen
+    };
+    let reach: BTreeMap<_, _> = graph.nodes.keys().map(|n| (n.clone(), reach(n))).collect();
+    let mut cycles: Vec<BTreeSet<String>> = Vec::new();
+    for (n, from_n) in &reach {
+        if !from_n.contains(n) || cycles.iter().any(|c| c.contains(n)) {
+            continue;
+        }
+        cycles.push(
+            from_n
+                .iter()
+                .filter(|m| reach[*m].contains(n))
+                .cloned()
+                .collect(),
+        );
+    }
+    cycles
 }
 /// Required unconnected ports are run parameters. They are valid in a graph,
 /// and must be supplied when checking a concrete run.

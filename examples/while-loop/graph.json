@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "nodes": {
+    "start": {"package": "pass"},
+    "A": {"package": "check"},
+    "B": {"package": "grow"},
+    "C": {"package": "nudge"},
+    "end": {"package": "pass"}
+  },
+  "edges": [
+    {"from": ["start", "value"], "to": ["A", "value"]},
+    {"from": ["A", "continue"], "to": ["B", "value"]},
+    {"from": ["B", "value"], "to": ["C", "value"]},
+    {"from": ["C", "value"], "to": ["A", "value"]},
+    {"from": ["A", "done"], "to": ["end", "value"]}
+  ]
+}

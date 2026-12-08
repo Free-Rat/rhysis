@@ -1,7 +1,7 @@
 pub mod validation;
 use rhysis_core::{Endpoint, Event, Interface, Message, Node};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -66,7 +66,15 @@ fn invoke(
     interface: &Interface,
     schemas: &Schemas,
     inputs: BTreeMap<String, Value>,
+    activation: Option<u32>,
 ) -> Result<Vec<Message>> {
+    // Protocol 2 tags node events with the activation number; protocol 1 is unchanged.
+    let tag = move |mut fields: Value| {
+        if let Some(a) = activation {
+            fields["activation"] = json!(a);
+        }
+        fields
+    };
     let mut input = Vec::new();
     for (port, data) in inputs {
         validate_payload(
@@ -81,7 +89,7 @@ fn invoke(
             return Err("node input exceeds 1 MiB".into());
         }
     }
-    events.emit("node.started", json!({"node":name}))?;
+    events.emit("node.started", tag(json!({"node":name})))?;
     let mut child = Command::new(&node.executable)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -91,7 +99,7 @@ fn invoke(
             let error = format!("cannot execute {}: {e}", node.executable);
             let _ = events.emit(
                 "node.finished",
-                json!({"node":name,"status":"failed","exit_code":null,"error":error}),
+                tag(json!({"node":name,"status":"failed","exit_code":null,"error":error})),
             );
             error
         })?;
@@ -125,7 +133,7 @@ fn invoke(
                     .trim_end_matches(['\r', '\n'])
                     .to_string();
                 if events.enabled() {
-                    events.emit("node.log", json!({"node":name,"line":line}))?;
+                    events.emit("node.log", tag(json!({"node":name,"line":line})))?;
                 } else {
                     eprintln!("[{name}] {line}");
                 }
@@ -201,23 +209,99 @@ fn invoke(
         })();
         events.emit(
             "node.finished",
-            json!({"node":name,
+            tag(json!({"node":name,
             "status":if result.is_ok() {"ok"} else {"failed"},
-            "exit_code":status.code(), "error":result.as_ref().err()}),
+            "exit_code":status.code(), "error":result.as_ref().err()})),
         )?;
         result
     });
     result
 }
 
+/// Default for `--max-activations`: how often any one node may run in one run.
+pub const DEFAULT_MAX_ACTIVATIONS: u32 = 100;
+
+/// Scheduler state: one FIFO per input port, and an activation counter per node.
+struct State<'a> {
+    checked: &'a validation::Checked,
+    queues: BTreeMap<String, BTreeMap<String, VecDeque<Value>>>,
+    activations: BTreeMap<String, u32>,
+    skipped: BTreeSet<String>,
+}
+
+impl State<'_> {
+    fn queued(&self, node: &str, port: &str) -> bool {
+        self.queues[node].get(port).is_some_and(|q| !q.is_empty())
+    }
+    fn any_queued(&self, node: &str) -> bool {
+        self.queues[node].values().any(|q| !q.is_empty())
+    }
+    /// Nodes that may still fire (a sound over-approximation), as a least fixpoint:
+    /// every empty required port has a live writer, and the node has queued input,
+    /// has never fired, or has any live writer. `without` pretends one node never fires.
+    fn live(&self, without: Option<&str>) -> BTreeSet<String> {
+        let edges = &self.checked.graph.edges;
+        let mut live = BTreeSet::new();
+        loop {
+            let mut added = Vec::new();
+            for (name, interface) in &self.checked.interfaces {
+                if live.contains(name) || without == Some(name) || self.skipped.contains(name) {
+                    continue;
+                }
+                let fed = |port: &str| {
+                    edges.iter().any(|e| {
+                        &e.to.node == name && e.to.port == port && live.contains(&e.from.node)
+                    })
+                };
+                let required = interface
+                    .inputs
+                    .iter()
+                    .all(|(p, def)| !def.required || self.queued(name, p) || fed(p));
+                let pending = self.any_queued(name)
+                    || self.activations[name] == 0
+                    || interface.inputs.keys().any(|p| fed(p));
+                if required && pending {
+                    added.push(name.clone());
+                }
+            }
+            if added.is_empty() {
+                return live;
+            }
+            live.extend(added);
+        }
+    }
+    /// Required inputs have arrived, and no empty port still waits on a writer that
+    /// can fire without this node firing first (protocol-1 join semantics).
+    fn enabled(&self, name: &str) -> bool {
+        let interface = &self.checked.interfaces[name];
+        if self.skipped.contains(name)
+            || !(self.any_queued(name) || self.activations[name] == 0)
+            || interface
+                .inputs
+                .iter()
+                .any(|(p, def)| def.required && !self.queued(name, p))
+        {
+            return false;
+        }
+        let live = self.live(Some(name));
+        !self.checked.graph.edges.iter().any(|e| {
+            e.to.node == name && !self.queued(name, &e.to.port) && live.contains(&e.from.node)
+        })
+    }
+}
+
+/// Runs until quiescence in wave-synchronous steps: every enabled node fires once per
+/// step, concurrently, and outputs are routed in node-name order, so replay is stable.
 pub fn run(
     checked: &validation::Checked,
     seeds: Vec<(Endpoint, Value)>,
     events: &Events,
+    max_activations: u32,
 ) -> Result<Vec<Message>> {
     let graph = &checked.graph;
     let interfaces = &checked.interfaces;
     let schemas = &checked.schemas;
+    let protocol2 = checked.protocol >= 2;
     validation::check_inputs(checked, &seeds, true).map_err(|errors| {
         errors
             .iter()
@@ -225,72 +309,102 @@ pub fn run(
             .collect::<Vec<_>>()
             .join("; ")
     })?;
-    let mut inputs: BTreeMap<String, BTreeMap<String, Value>> = graph
-        .nodes
-        .keys()
-        .map(|name| (name.clone(), BTreeMap::new()))
-        .collect();
-    for (ep, value) in seeds {
-        inputs.get_mut(&ep.node).unwrap().insert(ep.port, value);
-    }
-    let mut done = BTreeSet::new();
-    let mut result = Vec::new();
-    while done.len() < graph.nodes.len() {
-        let ready: Vec<_> = graph
+    let mut state = State {
+        checked,
+        queues: graph
             .nodes
             .keys()
-            .filter(|name| {
-                !done.contains(*name)
-                    && graph
-                        .edges
-                        .iter()
-                        .filter(|e| &e.to.node == *name)
-                        .all(|e| done.contains(&e.from.node))
-            })
+            .map(|name| (name.clone(), BTreeMap::new()))
+            .collect(),
+        activations: graph.nodes.keys().map(|name| (name.clone(), 0)).collect(),
+        skipped: BTreeSet::new(),
+    };
+    for (ep, value) in seeds {
+        state
+            .queues
+            .get_mut(&ep.node)
+            .unwrap()
+            .entry(ep.port)
+            .or_default()
+            .push_back(value);
+    }
+    let mut result = Vec::new();
+    loop {
+        // A node that can never fire again is settled now, not at the end: an
+        // unselected branch is skipped, and partial inputs are an incomplete join.
+        let live = state.live(None);
+        let dead: Vec<String> = graph
+            .nodes
+            .keys()
+            .filter(|n| !live.contains(*n) && !state.skipped.contains(*n))
             .cloned()
             .collect();
-        // Each topological wave runs concurrently. All join inputs are assembled first.
-        let results = std::thread::scope(|scope| {
-            let mut jobs = Vec::new();
-            for name in &ready {
-                let values = inputs.remove(name).unwrap();
-                let interface = &interfaces[name];
-                let missing = interface
-                    .inputs
-                    .iter()
-                    .any(|(p, def)| def.required && !values.contains_key(p));
-                if missing {
-                    if values.is_empty() {
-                        events.emit(
-                            "node.skipped",
-                            json!({"node":name,"reason":"unselected branch"}),
-                        )?;
-                        continue;
-                    } // Unselected conditional branch.
-                    return Err(format!(
-                        "{name}: incomplete join; some required inputs were not emitted"
-                    ));
-                }
-                let node = &graph.nodes[name];
-                eprintln!("[rhysis] start {name}");
-                jobs.push((
-                    name.clone(),
-                    scope.spawn(move || {
-                        let result = invoke(name, events, node, interface, schemas, values);
-                        // Spawn/input errors happen before invoke can emit a completion.
-                        result
-                    }),
+        for name in dead {
+            if state.any_queued(&name) {
+                return Err(format!(
+                    "{name}: incomplete join; some required inputs were not emitted"
                 ));
             }
+            if state.activations[&name] == 0 {
+                events.emit(
+                    "node.skipped",
+                    json!({"node":name,"reason":"unselected branch"}),
+                )?;
+                state.skipped.insert(name);
+            }
+        }
+        let ready: Vec<String> = graph
+            .nodes
+            .keys()
+            .filter(|n| state.enabled(n))
+            .cloned()
+            .collect();
+        if ready.is_empty() {
+            break;
+        }
+        // The budget is checked for the whole step before anything starts.
+        if let Some(name) = ready
+            .iter()
+            .find(|n| state.activations[*n] >= max_activations)
+        {
+            return Err(format!(
+                "{name}: activation budget exhausted ({max_activations} activations per node; raise --max-activations)"
+            ));
+        }
+        let mut batch = Vec::new();
+        for name in &ready {
+            let values: BTreeMap<String, Value> = state
+                .queues
+                .get_mut(name)
+                .unwrap()
+                .iter_mut()
+                .filter_map(|(p, q)| q.pop_front().map(|v| (p.clone(), v)))
+                .collect();
+            let activation = state.activations.get_mut(name).unwrap();
+            *activation += 1;
+            batch.push((name, *activation, values));
+        }
+        let results = std::thread::scope(|scope| {
+            let jobs: Vec<_> = batch
+                .into_iter()
+                .map(|(name, activation, values)| {
+                    eprintln!("[rhysis] start {name}");
+                    let (node, interface) = (&graph.nodes[name], &interfaces[name]);
+                    let tag = protocol2.then_some(activation);
+                    let job = scope
+                        .spawn(move || invoke(name, events, node, interface, schemas, values, tag));
+                    (name, activation, job)
+                })
+                .collect();
             let mut completed = Vec::new();
             let mut error = None;
-            for (name, job) in jobs {
+            for (name, activation, job) in jobs {
                 match job
                     .join()
                     .map_err(|_| format!("{name}: worker panicked"))
                     .and_then(|r| r.map_err(|e| format!("{name}: {e}")))
                 {
-                    Ok(messages) => completed.push((name, messages)),
+                    Ok(messages) => completed.push((name, activation, messages)),
                     Err(e) => {
                         error.get_or_insert(e);
                     }
@@ -301,23 +415,30 @@ pub fn run(
                 None => Ok(completed),
             }
         })?;
-        for (name, messages) in results {
+        for (name, activation, messages) in results {
             for message in messages {
                 let mut routed = false;
                 for edge in graph
                     .edges
                     .iter()
-                    .filter(|e| e.from.node == name && e.from.port == message.port)
+                    .filter(|e| &e.from.node == name && e.from.port == message.port)
                 {
-                    events.emit(
-                        "edge.transferred",
+                    let fields = if protocol2 {
+                        json!({"edge":format!("{}->{}", edge.from.id(), edge.to.id()),
+                        "from":edge.from.id(),"to":edge.to.id(),"activation":activation,
+                        "data":message.data})
+                    } else {
                         json!({"edge":edge.to.id(),
-                        "from":edge.from.id(),"to":edge.to.id(),"data":message.data}),
-                    )?;
-                    inputs
+                        "from":edge.from.id(),"to":edge.to.id(),"data":message.data})
+                    };
+                    events.emit("edge.transferred", fields)?;
+                    state
+                        .queues
                         .get_mut(&edge.to.node)
                         .unwrap()
-                        .insert(edge.to.port.clone(), message.data.clone());
+                        .entry(edge.to.port.clone())
+                        .or_default()
+                        .push_back(message.data.clone());
                     routed = true;
                 }
                 // Unconnected output ports are the graph's outputs.
@@ -329,7 +450,20 @@ pub fn run(
                 }
             }
         }
-        done.extend(ready);
+    }
+    // Quiescence with live nodes left means their joins wait on each other.
+    for name in graph.nodes.keys() {
+        if state.any_queued(name) {
+            return Err(format!(
+                "{name}: inputs left at quiescence; its joins wait on each other"
+            ));
+        }
+        if state.activations[name] == 0 && !state.skipped.contains(name) {
+            events.emit(
+                "node.skipped",
+                json!({"node":name,"reason":"never enabled"}),
+            )?;
+        }
     }
     Ok(result)
 }
