@@ -32,7 +32,7 @@ _Avoid_: link, wire, connection
 A node with more than one required input; it starts only once all of them have arrived.
 
 **Merge**:
-An input port with several writers. Each value that arrives starts its own activation, so the node's other required inputs must be sticky.
+A non-sticky input port with several writers: each value that arrives starts its own activation. The rules it implies are in ADR 0013.
 
 **Graph document**:
 The declarative JSON description of a graph: nodes named by catalog package, and edges. Says nothing about inputs or layout.

@@ -202,17 +202,11 @@ A transformation producing an out-of-range value fails validation. Other
 JSON Schema types and constraints can be declared without engine changes;
 JSON parsing still uses serde_json's ordinary numeric representation.
 
-A node that can never fire is reported as skipped (an unselected branch). A
-node that holds input but can never receive one of its required inputs fails
-the run with `incomplete join`. An input port may have several writers: each
-value that arrives is one activation (a merge). So every other required input of
-such a node must be sticky, and so must a required input of a node in a cycle
-that is written only from outside the cycle; `check` rejects both. A loop stops
-when its nodes stop feeding it, so a node counts its own rounds
-(`examples/while-loop`). A graph may set `"limits": {"max_activations": N}`, a
-total for the run: the step that would exceed it does not start, and the run
-fails with `activation limit reached`. Without it a run is unlimited. Graphs are
-limited to 64 nodes, 256 edges, and 16 ports in each direction per node.
+Skipped nodes, incomplete joins, merges (several writers per port), the sticky
+rules `check` enforces and the optional `"limits": {"max_activations": N}` are
+specified in ADR 0013 and `validation::check`. A loop stops when its nodes stop
+feeding it (`examples/while-loop`). Graphs are limited to 64 nodes, 256 edges,
+and 16 ports in each direction per node.
 Graph/interface/schema files and each node's total stdin and stdout are capped
 at 1 MiB.
 
