@@ -135,3 +135,12 @@ describe('values JSON.stringify cannot print', () => {
     expect(node.raw).toContain('[…]')
   })
 })
+
+describe('raw text of a deep value', () => {
+  it('stays complete JSON past the indentation depth, so Copy copies the value', () => {
+    let deep: JsonValue = 0
+    for (let i = 0; i < 150; i++) deep = [deep]
+    const node = describeValue(deep)
+    expect(JSON.parse(node.raw)).toEqual(deep)
+  })
+})

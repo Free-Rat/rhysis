@@ -374,7 +374,7 @@ function DefinitionTab({ info }: { info: PackageInfo }) {
               <ul className="ref-list">
                 {derivation.inputs.map((input) => (
                   <li key={input}>
-                    <StorePath path={input.replace(/\.drv$/, '')} />
+                    <StorePath path={input} />
                   </li>
                 ))}
               </ul>

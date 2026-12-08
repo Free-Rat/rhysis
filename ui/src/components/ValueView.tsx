@@ -135,15 +135,18 @@ function objectEntries(node: ValueNode, sn: SchemaNode | undefined): { entries: 
       return []
     }
   })
+  const allCompiled = patterns.length === (sn?.patterns ?? []).length
   for (const [key, child] of byKey) {
     const byPattern = patterns.some((re) => re.test(key))
     entries.push({
       key,
       node: child,
       // A pattern this browser cannot compile might cover it: no badge then.
-      extra: forbidden && !byPattern && patterns.length === (sn?.patterns ?? []).length,
-      // A cut outline may have left this field out: no additionalProperties schema then.
-      schema: !byPattern && !sn?.truncated && typeof sn?.additional === 'object' ? sn.additional : undefined,
+      extra: forbidden && !byPattern && allCompiled,
+      // A cut outline may have left this field out, and an uncompilable pattern
+      // may cover it: no additionalProperties schema then.
+      schema:
+        !byPattern && allCompiled && !sn?.truncated && typeof sn?.additional === 'object' ? sn.additional : undefined,
     })
   }
   return { entries, missing }

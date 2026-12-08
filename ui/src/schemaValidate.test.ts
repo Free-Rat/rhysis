@@ -297,3 +297,31 @@ describe('round 3: resources, unknown patterns, rounded integers', () => {
     expect(validateAgainst({ const: 3 }, 4).problems).toHaveLength(1)
   })
 })
+
+describe('round 5: anchors, loops, oversize values', () => {
+  it('finds an anchor only where a schema can be, not inside annotation data', () => {
+    const schema = {
+      $defs: { real: { $anchor: 'target', type: 'integer' } },
+      $ref: '#target',
+      'x-example': { $anchor: 'target', type: 'string' },
+    }
+    expect(validateAgainst(schema, 1).ok).toBe(true)
+    expect(validateAgainst(schema, 'x').problems).toHaveLength(1)
+    const onlyInData = validateAgainst({ $ref: '#t', 'x-example': { $anchor: 't', type: 'string' } }, 1)
+    expect(onlyInData.unchecked).toEqual(['reference #t'])
+  })
+
+  it('leaves a reference that loops back at the same place unchecked, also under not', () => {
+    const schema = { not: { $ref: '#/$defs/loop' }, $defs: { loop: { $ref: '#/$defs/loop' } } }
+    const r = validateAgainst(schema, 1)
+    expect(r.problems).toEqual([])
+    expect(r.unchecked.length).toBeGreaterThan(0)
+  })
+
+  it('says when a value is too large to scan for an equality check', () => {
+    const huge = Array.from({ length: 1_000_001 }, () => 0)
+    const r = validateAgainst({ enum: [0] }, huge)
+    expect(r.problems).toEqual([])
+    expect(r.unchecked).toEqual(['equality checks (enum, const, uniqueItems) on a value too large to scan'])
+  })
+})

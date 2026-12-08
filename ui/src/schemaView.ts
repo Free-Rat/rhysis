@@ -148,7 +148,8 @@ function walk(schema: unknown, root: unknown, depth: number, refStack: string[],
   if (typeof schema.$ref === 'string') {
     const ref = schema.$ref
     const refName = ref === '#' ? 'root' : ref.split('/').pop()
-    if (refStack.includes(ref)) {
+    // Inside an embedded resource the same text names another schema: unresolved, not recursive.
+    if (!inResource && refStack.includes(ref)) {
       return base('unresolved', `recursive reference to ${refName}`, {
         ...meta,
         refName,

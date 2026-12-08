@@ -177,3 +177,20 @@ describe('outline budget, every row', () => {
     expect(required.truncated).toBe(true)
   })
 })
+
+describe('outline: embedded resource before recursion', () => {
+  it('calls a $ref inside an embedded resource unresolved, not recursive, even with the same text', () => {
+    const node = describeSchema({
+      $ref: '#/$defs/outer',
+      $defs: {
+        outer: {
+          type: 'object',
+          properties: { inner: { $id: 'https://x/inner', $defs: { outer: { type: 'integer' } }, $ref: '#/$defs/outer' } },
+        },
+      },
+    })
+    const inner = node.properties!.find((p) => p.name === 'inner')!.node
+    expect(inner.kind).toBe('unresolved')
+    expect(inner.recursive).toBeFalsy()
+  })
+})

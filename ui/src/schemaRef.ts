@@ -16,19 +16,33 @@ const own = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, 
 
 const MAX_ANCHOR_SEARCH = 10_000
 
+/** Keywords whose value is a schema, or an array of schemas. */
+const SCHEMA_KEYS = [
+  'items', 'prefixItems', 'additionalItems', 'contains', 'additionalProperties', 'propertyNames',
+  'unevaluatedItems', 'unevaluatedProperties', 'not', 'if', 'then', 'else', 'allOf', 'anyOf', 'oneOf',
+  'contentSchema',
+]
+/** Keywords whose value maps names to schemas. */
+const SCHEMA_MAPS = ['$defs', 'definitions', 'properties', 'patternProperties', 'dependentSchemas']
+
+/** Searches only where a schema can be, so an anchor inside annotation data is not one. */
 function findAnchor(root: unknown, name: string): unknown {
   const stack: unknown[] = [root]
   for (let seen = 0; stack.length > 0 && seen < MAX_ANCHOR_SEARCH; seen++) {
     const node = stack.pop()
-    if (Array.isArray(node)) stack.push(...node)
-    else if (isObj(node)) {
-      // Another resource's anchors are not this one's.
-      if (node !== root && typeof node.$id === 'string') continue
-      if (node.$anchor === name) return node
-      // `const`, `enum` and `default` hold values, not schemas.
-      for (const [key, child] of Object.entries(node)) {
-        if (key !== 'const' && key !== 'enum' && key !== 'default' && key !== 'examples') stack.push(child)
-      }
+    if (!isObj(node)) continue
+    // Another resource's anchors are not this one's.
+    if (node !== root && typeof node.$id === 'string') continue
+    if (node.$anchor === name) return node
+    for (const key of SCHEMA_KEYS) {
+      if (!own(node, key)) continue
+      const child = node[key]
+      if (Array.isArray(child)) for (const item of child) stack.push(item)
+      else if (isObj(child)) stack.push(child)
+    }
+    for (const key of SCHEMA_MAPS) {
+      const map = own(node, key) ? node[key] : undefined
+      if (isObj(map)) for (const k in map) if (own(map, k) && isObj(map[k])) stack.push(map[k])
     }
   }
   return undefined

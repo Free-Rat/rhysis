@@ -238,7 +238,9 @@ function checkObject(
     if (target === undefined) ctx.unchecked.add(`reference ${ref}`)
     else {
       const marker = `${ref}\u0000${path}`
-      if (!ctx.active.has(marker)) {
+      // A reference back to itself at the same place never decides anything.
+      if (ctx.active.has(marker)) ctx.unchecked.add(`reference ${ref} that loops back to itself`)
+      else {
         ctx.active.add(marker)
         sub(target, value, path)
         ctx.active.delete(marker)

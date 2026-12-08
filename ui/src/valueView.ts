@@ -64,9 +64,11 @@ export const LIMITS = {
 const pretty = (value: JsonValue): string => {
   // A very deep value goes straight to the preview: letting JSON.stringify
   // overflow the stack first is slow, and it would happen at every level.
-  if (deeperThan(value, PRETTY_DEPTH)) return safePreview(value)
+  // Between the two depths, compact JSON: still the whole value, so Copy copies it.
+  const deep = deeperThan(value, PRETTY_DEPTH)
+  if (deep && deeperThan(value, STRINGIFY_DEPTH)) return safePreview(value)
   try {
-    return JSON.stringify(value, null, 2) ?? 'null'
+    return (deep ? JSON.stringify(value) : JSON.stringify(value, null, 2)) ?? 'null'
   } catch {
     return safePreview(value)
   }
@@ -74,6 +76,8 @@ const pretty = (value: JsonValue): string => {
 
 /** Deeper than this, the bounded preview; indentation alone grows with depth squared. */
 const PRETTY_DEPTH = 100
+/** JSON.stringify nests this deep without trouble in every browser. */
+const STRINGIFY_DEPTH = 1000
 
 /** Is any container nested more than `limit` levels deep? Iterative, stops at the first. */
 function deeperThan(value: unknown, limit: number): boolean {
