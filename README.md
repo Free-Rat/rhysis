@@ -173,7 +173,9 @@ The result has the form `{"port":"cowsay.text","data":"..."}`.
 
 Each invocation runs one DAG activation, and each node starts at most once.
 All required inputs must be available before it starts; optional inputs are
-declared with `"required": false`. Processes receive only their input records.
+declared with `"required": false`. Processes receive only their input records,
+plus their run ID and node name in `RHYSIS_PARENT_RUN` and `RHYSIS_PARENT_NODE`
+(ADR 0008).
 The invocation itself supplies the correlation context, so node messages need
 no IDs. A node may emit at most one value per declared output port; conditional
 nodes may omit outputs. Exit and stdout EOF complete the activation.
@@ -326,7 +328,8 @@ path:.#local` merges every `local-nodes/*/` into the built catalog and runs the
 engine or the server against the result, so editing a node needs no Nix build.
 Each invocation copies the nodes into a private snapshot, so edits take effect
 on the next `run`, or after restarting `serve`. Only `node` and `interface.json`
-are copied: a node cannot load sibling files from its directory. The merge rules
+are copied: a node cannot load sibling files from its directory (the agent nodes
+load `scripts/rhysis_agent.py` from the checkout, outside the snapshot). The merge rules
 are in `scripts/local-catalog.py`. This is a dev path: ADR 0002 still holds for
 anything that is not local.
 
@@ -366,6 +369,25 @@ harness is `RHYSIS_HARNESS`: `claude` (default), `codex`, or any command that
 reads the prompt on stdin; the presets and their restrictions are in
 `local-nodes/harness/node`. The codex preset can still read local files, and a
 custom command is trusted and not restricted.
+
+`local-nodes/agent-implement` is an agent that works on an issue of any
+repository on the Forgejo host: it pushes branch `agent/issue-N` and opens the
+PR, or, given `pr` and `feedback`, pushes a follow-up commit to that PR. It
+refuses to start while an open PR for the issue exists that the input does not
+name. The push token comes from the file named by `RHYSIS_FORGEJO_TOKEN_FILE`;
+use a non-admin account's token.
+
+```sh
+RHYSIS_FORGEJO_TOKEN_FILE=~/.config/rhysis/forgejo-token \
+nix run path:.#local -- run graphs/local-agent.json \
+  --input agent.repository '"OWNER/NAME"' --input agent.issue 3 \
+  --input agent.prompt '"Keep the change small."'
+```
+
+Its interface lists the ports; the role, the harness presets and the
+environment it reads (host, deadline) are in its `node` and in
+`scripts/rhysis_agent.py`, the library the agent nodes share. Like the harness,
+it is unsandboxed and runs as the caller's user.
 
 The checked-in agent workflow is `.claude/skills/rhysis/SKILL.md`. It discovers
 nodes from `GET /catalog`, pushes graphs, corrects structured errors and gives

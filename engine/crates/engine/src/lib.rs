@@ -83,6 +83,10 @@ fn invoke(
     }
     events.emit("node.started", json!({"node":name}))?;
     let mut child = Command::new(&node.executable)
+        // ADR 0008: a node learns its run and its own name, so a nested run can
+        // record its parent and an agent node can mark its commits.
+        .env("RHYSIS_PARENT_RUN", &events.run)
+        .env("RHYSIS_PARENT_NODE", name)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

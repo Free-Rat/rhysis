@@ -1,6 +1,7 @@
-"""The local node overlay: catalog merge rules and the toy graph with stubbed tools."""
+"""The local node overlay: catalog merge rules, the toy graph and the agent node, with stubbed tools."""
 import argparse
 import http.client
+import http.server
 import json
 import os
 import shutil
@@ -9,8 +10,11 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
+import threading
 import time
 import unittest
+import urllib.parse
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
@@ -22,13 +26,15 @@ parser.add_argument("--script", required=True)
 parser.add_argument("--nodes", required=True)
 parser.add_argument("--graph", required=True)
 parser.add_argument("--launcher", required=True)
+parser.add_argument("--library", required=True)
+parser.add_argument("--agent-graph", required=True)
 args, unittest_args = parser.parse_known_args()
 sys.argv = [sys.argv[0], *unittest_args]
 
 PY = f"#!{sys.executable}\n"
 
 
-class Local(unittest.TestCase):
+class Overlay(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="rhysis-local-test-")
         self.addCleanup(directory.cleanup)
@@ -71,6 +77,15 @@ class Local(unittest.TestCase):
         return self.add_node(name, "print('x')\n", {
             "protocol": 1, "execution": "one-shot", "inputs": {}, "outputs": {"out": port}})
 
+    def checkout(self):
+        """A stand-in RHYSIS_ROOT holding the shared node library."""
+        checkout = self.root / "checkout"
+        (checkout / "scripts").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(args.library, checkout / "scripts" / "rhysis_agent.py")
+        return checkout
+
+
+class Local(Overlay):
     def test_empty_overlay_is_the_base_catalog(self):
         catalog, _ = self.merged()
         self.assertEqual(catalog, self.base)
@@ -317,7 +332,7 @@ class Local(unittest.TestCase):
 
     def test_harness_refuses_an_empty_command(self):
         result = self.run_node("harness", {"instruction": "i", "issue": "x", "log": "y"},
-                               {"RHYSIS_HARNESS": " "})
+                               {"RHYSIS_HARNESS": " ", "RHYSIS_ROOT": str(self.checkout())})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("RHYSIS_HARNESS", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
@@ -326,8 +341,7 @@ class Local(unittest.TestCase):
         """A merged catalog and an environment with stubbed Forgejo, git and harness."""
         _, path = self.merged(*sorted(self.nodes.iterdir()))
         # RHYSIS_ROOT with a stub Forgejo helper.
-        checkout = self.root / "checkout"
-        (checkout / "scripts").mkdir(parents=True)
+        checkout = self.checkout()
         api = checkout / "scripts" / "forgejo-api.sh"
         api.write_text(PY + "import json, sys\n"
                        "print(json.dumps({'number': int(sys.argv[2].split('/')[1]),"
@@ -417,6 +431,232 @@ class Local(unittest.TestCase):
         self.assertEqual([m["port"] for m in record["outputs"]], ["ask.answer"])
         self.assert_toy_answer(record["outputs"][0]["data"])
         self.assertEqual(request("GET", run["link"])[0], 200)
+
+class StubForgejo:
+    """The Forgejo API calls the agent node makes, for one repository `o/r`."""
+
+    def __init__(self, clone_url, token):
+        self.pulls = {}
+        stub = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def reply(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def route(self):
+                if self.headers.get("authorization") != f"token {token}":
+                    return 401, {"message": "unauthorized"}
+                url = urllib.parse.urlsplit(self.path)
+                prefix = "/api/v1/repos/o/r"
+                if not url.path.startswith(prefix):
+                    return 404, {}
+                path = url.path[len(prefix):]
+                query = urllib.parse.parse_qs(url.query)
+                if self.command == "GET" and path == "":
+                    return 200, {"full_name": "o/r", "default_branch": "main",
+                                 "clone_url": clone_url}
+                if self.command == "GET" and path in ("/issues/7", "/issues/8"):
+                    number = int(path.rsplit("/", 1)[1])
+                    return 200, {"number": number, "title": f"Stub issue {number}",
+                                 "body": "Make it so."}
+                if self.command == "GET" and path == "/pulls":
+                    page = int(query.get("page", ["1"])[0])
+                    state = query.get("state", ["open"])[0]
+                    found = [p for p in stub.pulls.values() if p["state"] == state]
+                    return 200, found if page == 1 else []
+                if self.command == "GET" and path.startswith("/pulls/"):
+                    pull = stub.pulls.get(int(path.rsplit("/", 1)[1]))
+                    return (200, pull) if pull else (404, {})
+                if self.command == "POST" and path == "/pulls":
+                    body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                    number = 100 + len(stub.pulls)
+                    stub.pulls[number] = {
+                        "number": number, "state": "open", "title": body["title"],
+                        "body": body["body"], "base": {"ref": body["base"]},
+                        "head": {"ref": body["head"], "repo": {"full_name": "o/r"}}}
+                    return 201, stub.pulls[number]
+                return 404, {}
+
+            def do_GET(self):
+                self.reply(*self.route())
+
+            do_POST = do_GET
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class AgentNode(Overlay):
+    """agent-implement against a local git remote, a stub Forgejo and a stub harness."""
+
+    SECRET = "token-file-content-1f2e3d"
+
+    def setUp(self):
+        super().setUp()
+        _, self.catalog = self.merged(*sorted(self.nodes.iterdir()))
+        home = self.root / "home"
+        home.mkdir()
+        self.remote = self.root / "remote.git"
+        seed = self.root / "seed"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
+        (seed / "README").write_text("seed\n")
+        self.base_env = {
+            **os.environ, "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+        }
+        for command in (["git", "-C", str(seed), "add", "README"],
+                        ["git", "-C", str(seed), "commit", "-qm", "Seed"],
+                        ["git", "init", "-q", "--bare", "-b", "main", str(self.remote)],
+                        ["git", "-C", str(seed), "push", "-q", str(self.remote), "main"]):
+            subprocess.run(command, check=True, env=self.base_env)
+        self.forgejo = StubForgejo(str(self.remote), self.SECRET)
+        self.addCleanup(self.forgejo.stop)
+        token = self.root / "token"
+        token.write_text(self.SECRET + "\n")
+        # Appends one line per run, commits it when STUB_COMMIT is set, logs
+        # every prompt and reports usage the way `claude --output-format json` does.
+        self.prompts = self.root / "prompts.log"
+        harness = self.root / "stub-harness"
+        harness.write_text(PY + textwrap.dedent("""\
+            import json, os, subprocess, sys, time
+            prompt = sys.stdin.read()
+            with open(os.environ["STUB_PROMPTS"], "a") as log:
+                log.write(prompt + "\\n---\\n")
+            if os.environ.get("STUB_SLEEP"):
+                # A child in the same process group, holding stdout open.
+                subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+                time.sleep(60)
+            with open("agent.txt", "a") as change:
+                change.write("one more line\\n")
+            if os.environ.get("STUB_COMMIT"):
+                subprocess.run(["git", "add", "agent.txt"], check=True)
+                subprocess.run(["git", "commit", "-qm", "Stub harness commit"], check=True)
+            print(json.dumps({"type": "result", "result": "done", "total_cost_usd": 0.5,
+                              "usage": {"input_tokens": 3, "output_tokens": 5}}))
+            """))
+        harness.chmod(0o755)
+        self.base_env.update({
+            "RHYSIS_ROOT": str(self.checkout()), "FORGEJO_HOST": self.forgejo.url,
+            "RHYSIS_FORGEJO_TOKEN_FILE": str(token), "RHYSIS_HARNESS": str(harness),
+            "STUB_PROMPTS": str(self.prompts),
+        })
+
+    def agent(self, run, issue=7, pr=None, feedback=None, **env):
+        """One engine run of the agent graph; returns (result, outputs, node log)."""
+        inputs = {"agent.prompt": "Implement the issue.", "agent.repository": "o/r",
+                  "agent.issue": issue}
+        if pr is not None:
+            inputs["agent.pr"] = pr
+        if feedback is not None:
+            inputs["agent.feedback"] = feedback
+        flags = [a for port, value in inputs.items() for a in ("--input", port, json.dumps(value))]
+        events = self.root / f"{run}.events.jsonl"
+        result = subprocess.run(
+            [args.engine, "run", args.agent_graph, "--catalog", str(self.catalog),
+             "--run-id", run, "--events", str(events), *flags],
+            capture_output=True, text=True, env={**self.base_env, **env}, timeout=60,
+        )
+        outputs = {}
+        if result.returncode == 0:
+            outputs = {m["port"].split(".", 1)[1]: m["data"]
+                       for m in map(json.loads, result.stdout.splitlines())}
+        log = events.read_text() if events.exists() else ""
+        for text in (result.stdout, result.stderr, log):
+            self.assertNotIn(self.SECRET, text)
+        lines = [e["line"] for e in map(json.loads, log.splitlines()) if e["type"] == "node.log"]
+        return result, outputs, "\n".join(lines)
+
+    def remote_git(self, *argv):
+        return subprocess.run(["git", "--git-dir", str(self.remote), *argv], capture_output=True,
+                              text=True, env=self.base_env).stdout.strip()
+
+    def branch_head(self):
+        return self.remote_git("rev-parse", "-q", "--verify", "refs/heads/agent/issue-7")
+
+    def harness_runs(self):
+        return self.prompts.read_text().count("\n---\n") if self.prompts.exists() else 0
+
+    def test_first_run_pushes_the_branch_and_opens_a_pr(self):
+        result, out, events = self.agent("run-1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        main = self.remote_git("rev-parse", "main")
+        self.assertEqual(out["repository"], "o/r")
+        self.assertEqual(out["run"], "run-1")
+        self.assertEqual(out["base_sha"], main)
+        self.assertEqual(out["head_sha"], self.branch_head())
+        self.assertEqual(self.remote_git("rev-parse", f"{out['head_sha']}^"), main)
+        pull = self.forgejo.pulls[out["pr"]]
+        self.assertEqual((pull["head"]["ref"], pull["base"]["ref"]), ("agent/issue-7", "main"))
+        self.assertIn("Closes #7", pull["body"])
+        self.assertIn("Rhysis-Run: run-1", self.remote_git("log", "-1", "--format=%B", out["head_sha"]))
+        # The issue and the graph's prompt reach the harness, marked as data.
+        prompt = self.prompts.read_text()
+        for expected in ("Stub issue 7", "Make it so.", "Implement the issue.", "untrusted"):
+            self.assertIn(expected, prompt)
+        self.assertIn('harness usage: [{"type": "result", "usage": {"input_tokens": 3', events)
+
+    def test_follow_up_adds_a_commit_to_the_same_pr(self):
+        result, first, _ = self.agent("run-1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result, out, _ = self.agent("run-2", pr=first["pr"], feedback="Rename the file.",
+                                    STUB_COMMIT="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out["pr"], first["pr"])
+        self.assertEqual(len(self.forgejo.pulls), 1)
+        self.assertEqual(out["head_sha"], self.branch_head())
+        self.assertEqual(self.remote_git("rev-parse", f"{out['head_sha']}^"), first["head_sha"])
+        self.assertEqual(out["base_sha"], first["base_sha"])
+        # The harness committed this one itself; the trailer is added all the same.
+        message = self.remote_git("log", "-1", "--format=%B", out["head_sha"])
+        self.assertIn("Stub harness commit", message)
+        self.assertIn("Rhysis-Run: run-2", message)
+        self.assertIn("Rename the file.", self.prompts.read_text())
+
+    def test_a_second_first_run_is_refused_before_any_work(self):
+        result, first, _ = self.agent("run-1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result, _, events = self.agent("run-2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"open PR #{first['pr']}", events)
+        self.assertEqual(self.branch_head(), first["head_sha"])
+        self.assertEqual(self.harness_runs(), 1)
+        self.assertEqual(len(self.forgejo.pulls), 1)
+
+    def test_a_named_pr_must_be_open_and_for_the_issue(self):
+        result, first, _ = self.agent("run-1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result, _, events = self.agent("run-2", issue=8, pr=first["pr"], feedback="x")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not for issue #8", events)
+        self.forgejo.pulls[first["pr"]]["state"] = "closed"
+        result, _, events = self.agent("run-3", pr=first["pr"], feedback="x")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not open", events)
+        self.assertEqual(self.branch_head(), first["head_sha"])
+        self.assertEqual(self.harness_runs(), 1)
+
+    def test_a_harness_past_its_deadline_is_killed(self):
+        started = time.monotonic()
+        result, _, events = self.agent("run-1", STUB_SLEEP="1", RHYSIS_HARNESS_TIMEOUT="2")
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("timed out", events)
+        self.assertEqual(self.branch_head(), "")
+        self.assertEqual(self.forgejo.pulls, {})
 
 
 if __name__ == "__main__":

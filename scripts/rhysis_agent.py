@@ -1,0 +1,174 @@
+"""Shared by the local agent nodes (local-nodes/harness, local-nodes/agent-*).
+
+A node imports it from $RHYSIS_ROOT/scripts, so each role stays one directory
+holding its prompt and its harness presets, and the mechanisms live here once:
+
+- the harness: RHYSIS_HARNESS names a preset of the role, or is a custom
+  command that reads the prompt on stdin (trusted, not restricted). It runs in
+  its own process group under a deadline, RHYSIS_HARNESS_TIMEOUT seconds;
+- Forgejo: FORGEJO_HOST (as in scripts/forgejo-api.sh) and a token read from
+  the file named by RHYSIS_FORGEJO_TOKEN_FILE. The token stays in this process:
+  git gets only the file's path, through a credential helper on its command
+  line, and the harness gets neither.
+"""
+import json
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+DEFAULT_TIMEOUT = 3600
+# Variables that would point git at another repository than its working directory.
+GIT_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE")
+TOKEN_FILE = "RHYSIS_FORGEJO_TOKEN_FILE"
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def fail(message):
+    sys.exit(message)
+
+
+def read_inputs():
+    return {m["port"]: m["data"] for m in map(json.loads, sys.stdin)}
+
+
+def emit(port, data):
+    print(json.dumps({"port": port, "data": data}), flush=True)
+
+
+class Harness:
+    def __init__(self, presets, default="claude"):
+        choice = os.environ.get("RHYSIS_HARNESS", default)
+        self.preset = choice in presets
+        self.command = presets[choice] if self.preset else shlex.split(choice)
+        if not self.command:
+            fail("RHYSIS_HARNESS is empty: use a preset or a command")
+
+    def run(self, prompt, cwd=None):
+        """The harness' stdout. Fails on a non-zero exit or past the deadline."""
+        try:
+            timeout = int(os.environ.get("RHYSIS_HARNESS_TIMEOUT", DEFAULT_TIMEOUT))
+        except ValueError:
+            fail("RHYSIS_HARNESS_TIMEOUT must be a number of seconds")
+        env = {k: v for k, v in os.environ.items() if k != TOKEN_FILE and k not in GIT_REDIRECTS}
+        if self.preset:
+            # A preset never inherits another Claude Code session's variables;
+            # the caller's account and provider selection stay. A custom command
+            # is the caller's own and keeps the caller's environment.
+            keep = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_TOKEN")
+            env = {k: v for k, v in env.items() if not k.startswith("CLAUDE") or k.startswith(keep)}
+            cwd = cwd or tempfile.gettempdir()
+        # Only the program name: a custom command's arguments may hold secrets.
+        log(f"harness: {os.path.basename(self.command[0])} "
+            f"({len(prompt)} bytes of prompt, {timeout} s deadline)")
+        process = subprocess.Popen(
+            self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env, cwd=cwd, text=True, start_new_session=True,
+        )
+        try:
+            stdout, stderr = process.communicate(prompt, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # The whole group, so tools the harness started die with it.
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate()
+            fail(f"harness timed out after {timeout} s; its process group was killed")
+        sys.stderr.write(stderr[-2000:])
+        report_usage(stdout)
+        if process.returncode:
+            fail(f"harness exited with {process.returncode}")
+        return stdout
+
+
+def report_usage(stdout):
+    """Logs what the harness reports about its usage (claude --output-format
+    json, codex exec --json); it is node metadata, not an output."""
+    try:
+        documents = [json.loads(stdout)]
+    except ValueError:
+        documents = []
+        for line in stdout.splitlines():
+            try:
+                documents.append(json.loads(line))
+            except ValueError:
+                pass
+    keys = ("type", "usage", "total_cost_usd", "num_turns", "duration_ms")
+    found = [{k: d[k] for k in keys if k in d}
+             for d in documents if isinstance(d, dict) and isinstance(d.get("usage"), dict)]
+    log(f"harness usage: {json.dumps(found) if found else 'not reported'}")
+
+
+class Forgejo:
+    def __init__(self):
+        self.host = os.environ.get("FORGEJO_HOST", "https://git.free-rat.dev").rstrip("/")
+        path = os.environ.get(TOKEN_FILE)
+        if not path:
+            fail(f"{TOKEN_FILE} must name the file holding the Forgejo token")
+        try:
+            self._token = Path(path).read_text().strip()
+        except OSError as error:
+            fail(f"cannot read {TOKEN_FILE}: {error.strerror}")
+        if not self._token:
+            fail(f"the file named by {TOKEN_FILE} is empty")
+
+    def request(self, method, path, body=None):
+        request = urllib.request.Request(
+            f"{self.host}/api/v1/{path}", method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"authorization": f"token {self._token}", "accept": "application/json",
+                     "content-type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            fail(f"Forgejo {method} {path}: HTTP {error.code}")
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            fail(f"Forgejo {method} {path}: {error}")
+
+    def pages(self, path):
+        """Every item of a paginated list."""
+        items, page = [], 1
+        separator = "&" if "?" in path else "?"
+        while True:
+            batch = self.request("GET", f"{path}{separator}limit=50&page={page}")
+            if not batch:
+                return items
+            items.extend(batch)
+            page += 1
+
+    def git(self, *args, cwd=None):
+        """git with this host's credentials and no other helper. The helper reads
+        the token file itself, so the token is in no argv or environment."""
+        helper = ("!f() { test \"$1\" = get || return 0; echo username=rhysis; "
+                  f"printf 'password=%s\\n' \"$(cat \"${TOKEN_FILE}\")\"; }}; f")
+        return git("-c", "credential.helper=", "-c", f"credential.{self.host}.helper={helper}",
+                   *args, cwd=cwd, env={TOKEN_FILE: os.environ[TOKEN_FILE]})
+
+
+def git(*args, cwd=None, env=None):
+    """git without hooks, prompts, askpass or repository redirects, and without
+    the token file's path unless `env` passes it."""
+    clean = {k: v for k, v in os.environ.items() if k != TOKEN_FILE and k not in GIT_REDIRECTS
+             and k not in ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_PARAMETERS")}
+    result = subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.askPass=", *args],
+        cwd=cwd, env={**clean, "GIT_TERMINAL_PROMPT": "0", **(env or {})},
+        text=True, stdout=subprocess.PIPE, timeout=600,
+    )
+    if result.returncode:
+        command = next(a for a in args if not a.startswith("-") and "=" not in a)
+        fail(f"git {command} failed with {result.returncode}")
+    return result.stdout.strip()
