@@ -253,6 +253,18 @@ fn rejects_other_versions_naming_the_supported_one() {
 }
 
 #[test]
+fn a_repeated_version_is_reported_with_the_unsupported_one() {
+    let raw = br#"{"version": 2, "version": 1, "roles": {}, "triggers": {}}"#;
+    let errors = Policy::from_json(raw).unwrap_err();
+    let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+    assert!(messages.contains(&"duplicate key"), "{errors:?}");
+    assert!(
+        messages.iter().any(|m| m.contains("supports version 1")),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn rejects_shapes_other_than_objects_and_strings() {
     rejected_at(&json!([1, {}, {}]), "$");
     rejected_at(
@@ -328,6 +340,7 @@ fn policy() -> Policy {
 
 fn ops<'a>() -> RunRequest<'a> {
     RunRequest {
+        kind: TriggerKind::Matrix,
         trigger: "matrix-ops",
         sender: "@tomasz:matrix.example",
         graph: "deploy-site",
@@ -361,6 +374,21 @@ fn step_1_unknown_trigger() {
 }
 
 #[test]
+fn step_1_a_trigger_of_another_kind_is_unknown() {
+    // A webhook token named like the trigger's sender must not start a run
+    // under a Matrix trigger: senders are only comparable within one kind.
+    let request = RunRequest {
+        kind: TriggerKind::Webhook,
+        ..ops()
+    };
+    let doc = document(None, &[("a", None)]);
+    assert_eq!(
+        evaluate(&policy(), &request, &doc).unwrap_err(),
+        Denial::Trigger
+    );
+}
+
+#[test]
 fn step_2_sender_not_listed_stops_before_the_graph() {
     let request = RunRequest {
         sender: "@mallory:matrix.example",
@@ -374,6 +402,7 @@ fn step_2_sender_not_listed_stops_before_the_graph() {
 #[test]
 fn step_3_graph_not_listed_gets_no_widening() {
     let request = RunRequest {
+        kind: TriggerKind::Webhook,
         trigger: "forgejo-push",
         sender: "forgejo-push",
         graph: "deploy-site",
@@ -424,6 +453,38 @@ fn step_4_2_network_outside_a_role() {
         )],
     );
     assert!(evaluate(&policy(), &ops(), &allowed).is_ok());
+}
+
+/// The example policy, with `matrix-ops` also allowing `deployer`.
+fn two_role_policy() -> Policy {
+    load(&mutated(|p| {
+        p["triggers"]["matrix-ops"]["roles"] = json!(["majtek", "deployer"])
+    }))
+    .unwrap()
+}
+
+#[test]
+fn network_must_be_in_every_role_the_spec_carries() {
+    let both = |network: &str| {
+        let network = network.to_string();
+        document(
+            None,
+            &[(
+                "build",
+                Some(spec_with(|s| {
+                    s["roles"] = json!(["majtek", "deployer"]);
+                    s["network"] = network.into();
+                })),
+            )],
+        )
+    };
+    // deployer lists internet, majtek does not.
+    let excess = widen(evaluate(&two_role_policy(), &ops(), &both("internet")).unwrap_err());
+    assert_eq!(
+        excess,
+        [json!({"field": "network", "node": "build", "asked": "internet", "limit": null})]
+    );
+    assert!(evaluate(&two_role_policy(), &ops(), &both("forgejo")).is_ok());
 }
 
 #[test]
@@ -488,6 +549,7 @@ fn step_4_3_limits_are_all_collected() {
 #[test]
 fn step_5_counts_the_graph_vm_and_every_vm_node() {
     let request = RunRequest {
+        kind: TriggerKind::Webhook,
         trigger: "forgejo-push",
         sender: "forgejo-push",
         graph: "agent-task",
@@ -495,7 +557,9 @@ fn step_5_counts_the_graph_vm_and_every_vm_node() {
     let one = document(Some(spec()), &[("plain", None)]);
     assert!(evaluate(&policy(), &request, &one).is_ok());
     let two = document(Some(spec()), &[("a", Some(spec())), ("plain", None)]);
-    let excess = widen(evaluate(&policy(), &request, &two).unwrap_err());
+    let denial = evaluate(&policy(), &request, &two).unwrap_err();
+    assert_eq!(denial.step(), 5);
+    let excess = widen(denial);
     assert_eq!(
         excess,
         [json!({"field": "maxVms", "node": null, "asked": 2, "limit": 1})]
@@ -505,6 +569,7 @@ fn step_5_counts_the_graph_vm_and_every_vm_node() {
 #[test]
 fn steps_4_and_5_collect_failures_across_specs() {
     let request = RunRequest {
+        kind: TriggerKind::Webhook,
         trigger: "forgejo-push",
         sender: "forgejo-push",
         graph: "agent-task",
@@ -516,7 +581,9 @@ fn steps_4_and_5_collect_failures_across_specs() {
             ("b", Some(spec_with(|s| s["memMiB"] = 4096.into()))),
         ],
     );
-    let excess = widen(evaluate(&policy(), &request, &doc).unwrap_err());
+    let denial = evaluate(&policy(), &request, &doc).unwrap_err();
+    assert_eq!(denial.step(), 4);
+    let excess = widen(denial);
     let summary: Vec<_> = excess
         .iter()
         .map(|e| (e["node"].clone(), e["field"].clone()))
@@ -553,6 +620,9 @@ fn allow_returns_the_capability() {
     assert_eq!(capability.roles, BTreeSet::from(["majtek".to_string()]));
     let plain = evaluate(&policy(), &ops(), &document(None, &[("plain", None)])).unwrap();
     assert!(plain.specs.is_empty() && plain.roles.is_empty());
+    // A role the trigger allows but no spec carries is not granted.
+    let wider = evaluate(&two_role_policy(), &ops(), &doc).unwrap();
+    assert_eq!(wider.roles, BTreeSet::from(["majtek".to_string()]));
 }
 
 // Registration (ADR 0011 "Registration and run start").

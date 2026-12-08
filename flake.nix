@@ -82,6 +82,9 @@
           server = pkgs.writeShellApplication {
             name = "rhysis-server";
             text = ''
+              if [ "''${1:-}" = policy ]; then
+                exec ${self.packages.${system}.engine}/bin/rhysis-server "$@"
+              fi
               exec ${self.packages.${system}.engine}/bin/rhysis-server \
                 --catalog ${self.packages.${system}.catalog} \
                 --engine ${self.packages.${system}.engine}/bin/rhysis \
@@ -272,9 +275,12 @@
               --engine ${packages.engine}/bin/rhysis \
               --catalog ${packages.catalog} \
               --parallel ${./graphs/parallel.json} -v
+            # The packaged wrapper passes `policy check` through without server flags.
+            echo '{"version":1,"roles":{},"triggers":{}}' > policy.json
+            ${packages.server}/bin/rhysis-server policy check policy.json
             touch "$out"
           '';
-          demo = pkgs.runCommand "rhysis-demo-check" {} ''
+          demo =pkgs.runCommand "rhysis-demo-check" {} ''
             ${pkgs.python3}/bin/python3 ${./tests/test_demo.py} \
               --engine ${packages.engine}/bin/rhysis \
               --catalog ${packages.catalog} \

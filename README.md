@@ -331,8 +331,10 @@ validation without starting a server. Types, bounds and evaluation are in
  "triggers": {"matrix-ops": [{"field": "network", "node": "build", "asked": "internet", "limit": null}]}}
 ```
 
-A version that is not runnable is still stored. The local run API carries no
-trigger or sender, so it runs only graphs without a VM spec.
+A version that is not runnable is still stored. `runnable` is policy
+eligibility only: some trigger would pass steps 4 and 5 (an empty `triggers`
+means none is configured). The local run API carries no trigger or sender, so
+it runs only graphs without a VM spec; no front end starts VM runs yet (TODO #19).
 
 The checked-in agent workflow is `.claude/skills/rhysis/SKILL.md`. It discovers
 nodes from `GET /catalog`, pushes graphs, corrects structured errors and gives

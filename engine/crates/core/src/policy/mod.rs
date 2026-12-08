@@ -101,8 +101,9 @@ const MAX_VMS: (u32, u32) = (0, 64);
 
 impl Policy {
     /// Parses and validates a policy file. Every error is collected, each
-    /// naming the path of the bad field; a wrong `version` is reported alone,
-    /// since the rest may follow another schema.
+    /// naming the path of the bad field; a wrong `version` is reported alone
+    /// (with a repeat of the key, if any), since the rest may follow another
+    /// schema.
     pub fn from_json(bytes: &[u8]) -> Result<Policy, Vec<PolicyError>> {
         let root: Json = serde_json::from_slice(bytes).map_err(|e| {
             vec![PolicyError {
@@ -126,12 +127,14 @@ fn policy(c: &mut Check, v: &Json, path: &str) -> Option<Policy> {
         .get("version")
         .and_then(|v| c.int(v, &version_path, None))?;
     if version != i128::from(POLICY_VERSION) {
-        c.errors = vec![PolicyError {
+        // Keep a repeated `version`: it decides which value was read.
+        c.errors.retain(|e| e.path == version_path);
+        c.errors.push(PolicyError {
             path: version_path,
             message: format!(
                 "unsupported policy version {version}; this server supports version {POLICY_VERSION}"
             ),
-        }];
+        });
         return None;
     }
     let roles: BTreeMap<String, Role> = fields
@@ -231,10 +234,13 @@ fn limits(c: &mut Check, v: &Json, path: &str) -> Option<Limits> {
     })
 }
 
-/// A run request as a front end identifies it: the trigger it came through,
-/// the sender, and the graph's ref name.
+/// A run request as a front end identifies it: its kind of front end, the
+/// trigger it came through, the sender, and the graph's ref name.
 #[derive(Clone, Copy, Debug)]
 pub struct RunRequest<'a> {
+    /// Senders are Matrix user ids or token names by kind, so a trigger only
+    /// matches a request from its own kind of front end.
+    pub kind: TriggerKind,
     pub trigger: &'a str,
     pub sender: &'a str,
     pub graph: &'a str,
@@ -257,7 +263,7 @@ pub struct Capability {
 /// failure of the version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Denial {
-    /// Step 1: the policy has no such trigger.
+    /// Step 1: the policy has no such trigger of the request's kind.
     Trigger,
     /// Step 2: the sender is not in the trigger's `senders`.
     Sender,
@@ -268,11 +274,13 @@ pub enum Denial {
 }
 
 impl Denial {
+    /// The failing step; a widening is step 5 when only the VM count fails.
     pub fn step(&self) -> u8 {
         match self {
             Denial::Trigger => 1,
             Denial::Sender => 2,
             Denial::Graph => 3,
+            Denial::Widen(excess) if excess.iter().all(|e| e.field == "maxVms") => 5,
             Denial::Widen(_) => 4,
         }
     }
@@ -365,6 +373,7 @@ pub fn evaluate(
     let trigger = policy
         .triggers
         .get(request.trigger)
+        .filter(|trigger| trigger.kind == request.kind)
         .ok_or(Denial::Trigger)?;
     if !trigger.senders.iter().any(|s| s == request.sender) {
         return Err(Denial::Sender);
