@@ -9,7 +9,9 @@ holding its prompt and its harness presets, and the mechanisms live here once:
 - Forgejo: FORGEJO_HOST (as in scripts/forgejo-api.sh) and a token read from
   the file named by RHYSIS_FORGEJO_TOKEN_FILE. The token stays in this process:
   git gets only the file's path, through a credential helper on its command
-  line, and the harness gets neither.
+  line, and the harness gets neither. This keeps the token out of argv, logs
+  and the harness' environment; it is no boundary: the harness runs as the
+  same user and could read the file.
 """
 import json
 import os
@@ -18,11 +20,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 DEFAULT_TIMEOUT = 3600
+GRACE_S = 5
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 # Variables that would point git at another repository than its working directory.
 GIT_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE")
@@ -74,22 +79,48 @@ class Harness:
             self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=env, cwd=cwd, text=True, start_new_session=True,
         )
+        # The harness has its own group, so a signal to the node's group does
+        # not reach it: the node passes it on (see `stopped`).
+        handlers = {number: signal.signal(number, stopped) for number in STOP_SIGNALS}
         try:
             stdout, stderr = process.communicate(prompt, timeout=timeout)
         except subprocess.TimeoutExpired:
-            # The whole group, so tools the harness started die with it.
-            os.killpg(process.pid, signal.SIGTERM)
-            try:
-                process.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.communicate()
+            stop_group(process)
             fail(f"harness timed out after {timeout} s; its process group was killed")
+        except BaseException:
+            stop_group(process)
+            raise
+        finally:
+            for number, handler in handlers.items():
+                signal.signal(number, handler)
         sys.stderr.write(stderr[-2000:])
         report_usage(stdout)
         if process.returncode:
             fail(f"harness exited with {process.returncode}")
         return stdout
+
+
+def stopped(number, _frame):
+    """A stop signal: unwinds the node (a running harness' group is
+    stopped on the way out, temporary clones removed) and exits non-zero."""
+    sys.exit(f"stopped by {signal.Signals(number).name}")
+
+
+def stop_group(process):
+    """TERM the whole group, so tools the harness started die with it; KILL
+    what is left after GRACE_S seconds."""
+    deadline, number = time.monotonic() + GRACE_S, signal.SIGTERM
+    while True:
+        process.poll()  # reap the leader, or its zombie keeps the group alive
+        try:
+            os.killpg(process.pid, number)
+        except ProcessLookupError:
+            return
+        if number == signal.SIGTERM:
+            number = 0
+        if time.monotonic() >= deadline:
+            number = signal.SIGKILL
+        time.sleep(0.05)
 
 
 def report_usage(stdout):
@@ -110,18 +141,32 @@ def report_usage(stdout):
     log(f"harness usage: {json.dumps(found) if found else 'not reported'}")
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would send the token on to wherever a redirect points."""
+
+    def redirect_request(self, *_):
+        return None
+
+
 class Forgejo:
     def __init__(self):
         self.host = os.environ.get("FORGEJO_HOST", "https://git.free-rat.dev").rstrip("/")
         path = os.environ.get(TOKEN_FILE)
         if not path:
             fail(f"{TOKEN_FILE} must name the file holding the Forgejo token")
+        # Absolute, as git's helper reads it from another working directory.
+        self._path = os.path.abspath(path)
         try:
-            self._token = Path(path).read_text().strip()
+            self._token = Path(self._path).read_text().strip()
         except OSError as error:
             fail(f"cannot read {TOKEN_FILE}: {error.strerror}")
         if not self._token:
             fail(f"the file named by {TOKEN_FILE} is empty")
+        # A token with a line break or a control character would make the
+        # header invalid, and urllib's error message would quote it.
+        if not self._token.isprintable() or any(c.isspace() for c in self._token):
+            fail(f"the file named by {TOKEN_FILE} must hold one token, no spaces")
+        self._opener = urllib.request.build_opener(NoRedirect)
 
     def request(self, method, path, body=None):
         request = urllib.request.Request(
@@ -131,7 +176,7 @@ class Forgejo:
                      "content-type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with self._opener.open(request, timeout=60) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
             fail(f"Forgejo {method} {path}: HTTP {error.code}")
@@ -155,14 +200,16 @@ class Forgejo:
         helper = ("!f() { test \"$1\" = get || return 0; echo username=rhysis; "
                   f"printf 'password=%s\\n' \"$(cat \"${TOKEN_FILE}\")\"; }}; f")
         return git("-c", "credential.helper=", "-c", f"credential.{self.host}.helper={helper}",
-                   *args, cwd=cwd, env={TOKEN_FILE: os.environ[TOKEN_FILE]})
+                   *args, cwd=cwd, env={TOKEN_FILE: self._path})
 
 
 def git(*args, cwd=None, env=None):
-    """git without hooks, prompts, askpass or repository redirects, and without
-    the token file's path unless `env` passes it."""
+    """git without hooks, prompts, askpass, repository redirects or tracing (a
+    curl trace can log the credentials), and without the token file's path
+    unless `env` passes it."""
     clean = {k: v for k, v in os.environ.items() if k != TOKEN_FILE and k not in GIT_REDIRECTS
-             and k not in ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_PARAMETERS")}
+             and k not in ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_PARAMETERS",
+                           "GIT_CURL_VERBOSE") and not k.startswith("GIT_TRACE")}
     result = subprocess.run(
         ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.askPass=", *args],
         cwd=cwd, env={**clean, "GIT_TERMINAL_PROMPT": "0", **(env or {})},

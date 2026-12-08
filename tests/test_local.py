@@ -1,5 +1,6 @@
 """The local node overlay: catalog merge rules, the toy graph and the agent node, with stubbed tools."""
 import argparse
+import base64
 import http.client
 import http.server
 import json
@@ -437,6 +438,8 @@ class StubForgejo:
 
     def __init__(self, clone_url, token):
         self.pulls = {}
+        # Called on every PR listing, to change the state between two of them.
+        self.on_list = lambda: None
         stub = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -470,8 +473,10 @@ class StubForgejo:
                 if self.command == "GET" and path == "/pulls":
                     page = int(query.get("page", ["1"])[0])
                     state = query.get("state", ["open"])[0]
+                    stub.on_list()
+                    limit = int(query.get("limit", ["30"])[0])
                     found = [p for p in stub.pulls.values() if p["state"] == state]
-                    return 200, found if page == 1 else []
+                    return 200, found[(page - 1) * limit:page * limit]
                 if self.command == "GET" and path.startswith("/pulls/"):
                     pull = stub.pulls.get(int(path.rsplit("/", 1)[1]))
                     return (200, pull) if pull else (404, {})
@@ -536,9 +541,13 @@ class AgentNode(Overlay):
             prompt = sys.stdin.read()
             with open(os.environ["STUB_PROMPTS"], "a") as log:
                 log.write(prompt + "\\n---\\n")
+            with open(os.environ["STUB_ENV"], "a") as log:
+                log.write(json.dumps(sorted(os.environ)) + "\\n")
             if os.environ.get("STUB_SLEEP"):
                 # A child in the same process group, holding stdout open.
-                subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+                child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+                with open(os.environ["STUB_PIDS"], "w") as pids:
+                    pids.write(f"{os.getpid()} {child.pid}\\n")
                 time.sleep(60)
             with open("agent.txt", "a") as change:
                 change.write("one more line\\n")
@@ -552,11 +561,20 @@ class AgentNode(Overlay):
         self.base_env.update({
             "RHYSIS_ROOT": str(self.checkout()), "FORGEJO_HOST": self.forgejo.url,
             "RHYSIS_FORGEJO_TOKEN_FILE": str(token), "RHYSIS_HARNESS": str(harness),
-            "STUB_PROMPTS": str(self.prompts),
+            "STUB_PROMPTS": str(self.prompts), "STUB_ENV": str(self.root / "env.log"),
+            "STUB_PIDS": str(self.root / "pids"), "TMPDIR": str(self.tmp),
         })
 
-    def agent(self, run, issue=7, pr=None, feedback=None, **env):
-        """One engine run of the agent graph; returns (result, outputs, node log)."""
+    @property
+    def tmp(self):
+        tmp = self.root / "tmp"
+        tmp.mkdir(exist_ok=True)
+        return tmp
+
+    def agent(self, run, issue=7, pr=None, feedback=None, stop=None, **env):
+        """One engine run of the agent graph; returns (result, outputs, node log).
+        With `stop`, that signal goes to the engine's process group once the
+        stub harness has written its PIDs."""
         inputs = {"agent.prompt": "Implement the issue.", "agent.repository": "o/r",
                   "agent.issue": issue}
         if pr is not None:
@@ -565,11 +583,24 @@ class AgentNode(Overlay):
             inputs["agent.feedback"] = feedback
         flags = [a for port, value in inputs.items() for a in ("--input", port, json.dumps(value))]
         events = self.root / f"{run}.events.jsonl"
-        result = subprocess.run(
+        engine = subprocess.Popen(
             [args.engine, "run", args.agent_graph, "--catalog", str(self.catalog),
              "--run-id", run, "--events", str(events), *flags],
-            capture_output=True, text=True, env={**self.base_env, **env}, timeout=60,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env={**self.base_env, **env}, process_group=0,
         )
+        if stop is not None:
+            pids = Path(self.base_env["STUB_PIDS"])
+            for _ in range(600):
+                if pids.exists() and pids.read_text().endswith("\n"):
+                    break
+                time.sleep(0.05)
+            os.killpg(engine.pid, stop)
+        try:
+            stdout, stderr = engine.communicate(timeout=60)
+        finally:
+            engine.kill()
+        result = subprocess.CompletedProcess(engine.args, engine.returncode, stdout, stderr)
         outputs = {}
         if result.returncode == 0:
             outputs = {m["port"].split(".", 1)[1]: m["data"]
@@ -577,6 +608,8 @@ class AgentNode(Overlay):
         log = events.read_text() if events.exists() else ""
         for text in (result.stdout, result.stderr, log):
             self.assertNotIn(self.SECRET, text)
+            # As git would send it in an HTTP Basic header.
+            self.assertNotIn(base64.b64encode(f"rhysis:{self.SECRET}".encode()).decode(), text)
         lines = [e["line"] for e in map(json.loads, log.splitlines()) if e["type"] == "node.log"]
         return result, outputs, "\n".join(lines)
 
@@ -589,6 +622,34 @@ class AgentNode(Overlay):
 
     def harness_runs(self):
         return self.prompts.read_text().count("\n---\n") if self.prompts.exists() else 0
+
+    def assert_clones_removed(self):
+        """The node's temporary clones are gone within a few seconds (a stopped
+        engine does not wait for its node to clean up)."""
+        for _ in range(200):
+            if not list(self.tmp.iterdir()):
+                return
+            time.sleep(0.05)
+        self.fail(f"left behind: {list(self.tmp.iterdir())}")
+
+    def assert_harness_gone(self):
+        """The stub harness and its child are dead within a few seconds."""
+        pids = [int(p) for p in Path(self.base_env["STUB_PIDS"]).read_text().split()]
+        for _ in range(200):
+            alive = []
+            for pid in pids:
+                try:
+                    # A zombie is dead; whoever reaps it may be slow.
+                    if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
+                        alive.append(pid)
+                except (FileNotFoundError, ProcessLookupError):
+                    pass
+            if not alive:
+                return
+            time.sleep(0.05)
+        for pid in alive:
+            os.kill(pid, signal.SIGKILL)
+        self.fail(f"harness processes {alive} outlived the node")
 
     def test_first_run_pushes_the_branch_and_opens_a_pr(self):
         result, out, events = self.agent("run-1")
@@ -655,8 +716,76 @@ class AgentNode(Overlay):
         self.assertLess(time.monotonic() - started, 30)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("timed out", events)
+        self.assert_harness_gone()
         self.assertEqual(self.branch_head(), "")
         self.assertEqual(self.forgejo.pulls, {})
+        self.assert_clones_removed()
+
+    def test_a_stopped_node_stops_its_harness(self):
+        # The harness has its own process group, so stopping the engine's group
+        # (what the launcher does on a signal) must reach it through the node.
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(signal=number):
+                Path(self.base_env["STUB_PIDS"]).unlink(missing_ok=True)
+                result, _, _ = self.agent(f"run-{number}", STUB_SLEEP="1", stop=number)
+                self.assertNotEqual(result.returncode, 0)
+                self.assert_harness_gone()
+                self.assertEqual(self.branch_head(), "")
+                self.assert_clones_removed()
+
+    def test_the_harness_gets_neither_the_token_file_nor_its_path(self):
+        result, _, _ = self.agent("run-1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        seen = json.loads(Path(self.base_env["STUB_ENV"]).read_text())
+        self.assertNotIn("RHYSIS_FORGEJO_TOKEN_FILE", seen)
+        self.assertNotIn("GIT_CONFIG_PARAMETERS", seen)
+
+    @staticmethod
+    def pull(number, body, head=None):
+        return {"number": number, "state": "open", "title": "t", "body": body,
+                "base": {"ref": "main"},
+                "head": {"ref": head or f"feature-{number}", "repo": {"full_name": "o/r"}}}
+
+    def test_any_open_pr_that_references_the_issue_blocks_a_first_run(self):
+        # Other issues' PRs fill the first page and do not block.
+        for number in range(1, 51):
+            self.forgejo.pulls[number] = self.pull(number, f"Closes #70, see o/x#7, #{number}7")
+        result, out, _ = self.agent("run-1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.forgejo.pulls.pop(out["pr"])
+        self.remote_git("update-ref", "-d", "refs/heads/agent/issue-7")
+        # On page two: by its body only, then by its branch only.
+        for body, head in (("Refs #7.", None), ("No link.", "agent/issue-7")):
+            with self.subTest(body=body):
+                self.forgejo.pulls[60] = self.pull(60, body, head)
+                result, _, events = self.agent("run-2")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("open PR #60 exists for issue #7", events)
+                self.assertEqual(self.harness_runs(), 1)
+                self.assertEqual(self.branch_head(), "")
+
+    def test_a_pr_opened_during_the_run_stops_the_push(self):
+        listings = []
+
+        def on_list():
+            listings.append(1)
+            if len(listings) == 2:  # the check after the harness
+                self.forgejo.pulls[1] = self.pull(1, "Closes #7")
+        self.forgejo.on_list = on_list
+        result, _, events = self.agent("run-1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("open PR #1 exists for issue #7", events)
+        self.assertEqual(self.harness_runs(), 1)
+        self.assertEqual(self.branch_head(), "")
+        self.assertEqual(list(self.forgejo.pulls), [1])
+
+    def test_a_token_file_of_two_lines_is_refused_unquoted(self):
+        Path(self.base_env["RHYSIS_FORGEJO_TOKEN_FILE"]).write_text(f"{self.SECRET}\nsecond\n")
+        result, _, events = self.agent("run-1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("one token", events)
+        self.assertNotIn("second", events)
+        self.assertEqual(self.harness_runs(), 0)
 
 
 if __name__ == "__main__":
