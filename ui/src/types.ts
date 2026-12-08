@@ -68,6 +68,8 @@ export type Document = {
   version: number
   nodes: Record<string, { package: string }>
   edges: Edge[]
+  /** Optional run limits (ADR 0013); absent means unlimited. */
+  limits?: { max_activations: number }
 }
 
 /** One node of a bundle: its catalog package, store hash and resolved interface. */
@@ -244,7 +246,13 @@ export function normalizeDocument(raw: unknown): Document {
     const edge = asRecord(rawEdge)
     return { from: normalizeEndpoint(edge.from), to: normalizeEndpoint(edge.to) }
   })
-  return { version: asNumber(doc.version, 1), nodes, edges }
+  const limits = asRecord(doc.limits)
+  return {
+    version: asNumber(doc.version, 1),
+    nodes,
+    edges,
+    ...(typeof limits.max_activations === 'number' ? { limits: { max_activations: limits.max_activations } } : {}),
+  }
 }
 
 /**

@@ -26,6 +26,8 @@ export type Transfer = {
   activation: number
   data: JsonValue
   timestamp: number
+  /** Position of its event in the log, so merged transfer lists keep log order. */
+  seq: number
 }
 
 export type LogLine = {
@@ -154,6 +156,7 @@ export function applyEvent(state: RunState, event: Event): RunState {
         activation: event.activation,
         data: event.data,
         timestamp: event.timestamp,
+        seq: state.cursor,
       }
       const transfers = { ...state.transfers, [edge]: [...(state.transfers[edge] ?? []), transfer] }
       // A burst of consecutive transfers is one wave: the first transfer after

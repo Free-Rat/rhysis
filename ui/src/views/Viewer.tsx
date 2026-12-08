@@ -125,7 +125,7 @@ export function Viewer({
     setPlaying(true)
   }, [initialEvents, liveRunId])
 
-  // Play advances a whole transfer wave per tick so bursts animate honestly.
+  // Play advances the transfers of a whole step per tick so bursts animate honestly.
   useEffect(() => {
     if (!playing) return
     if (cursor >= total) {

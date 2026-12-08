@@ -96,7 +96,7 @@ export function ReplayBar({
         </span>
         {run.wave.length > 0 ? (
           <span className="wave-chip" key={run.waveIndex}>
-            wave {run.waveIndex}: {run.wave.join(', ')}
+            step {run.waveIndex}: {run.wave.join(', ')}
           </span>
         ) : null}
       </div>

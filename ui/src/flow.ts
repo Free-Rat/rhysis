@@ -44,7 +44,7 @@ function portTransfers(
   for (const edge of bundle.graph.edges) {
     if (endpointId(side(edge)) === endpoint) transfers.push(...(run.transfers[edgeId(edge)] ?? []))
   }
-  return transfers.sort((a, b) => a.timestamp - b.timestamp)
+  return transfers.sort((a, b) => a.seq - b.seq)
 }
 
 export type PortView = {
@@ -177,7 +177,7 @@ export function buildFlowElements(
         reason: runNode?.reason,
         logCount: runNode?.logs.length ?? 0,
         activation: runNode?.activation ?? 0,
-        join: inputs.filter((port) => port.required).length > 1,
+        join: inputs.filter((port) => port.required && !port.sticky).length > 1,
         branch: outputs.length > 1,
         inputs,
         outputs,
@@ -245,7 +245,7 @@ export function nodeListRows(bundle: Bundle, run: RunState): {
       label: iface?.label ?? nodeId,
       status: run.nodes[nodeId]?.status ?? 'pending',
       logCount: run.nodes[nodeId]?.logs.length ?? 0,
-      join: inputs.filter((port) => port.required).length > 1,
+      join: inputs.filter((port) => port.required && !port.sticky).length > 1,
       branch: outputs.length > 1,
     }
   })

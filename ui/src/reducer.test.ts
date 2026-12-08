@@ -99,7 +99,7 @@ describe('applyEvent', () => {
       data: { value: 289 },
     })
     expect(state.transfers['square.value->gather.square']).toEqual([
-      { from: 'square.value', to: 'gather.square', activation: 1, data: { value: 289 }, timestamp: 1000 },
+      { from: 'square.value', to: 'gather.square', activation: 1, data: { value: 289 }, timestamp: 1000, seq: 0 },
     ])
     expect(state.transfers['double.value->gather.double']).toEqual([])
   })
@@ -417,5 +417,56 @@ describe('loops: activations and several writers per port', () => {
       ['t', true, 0],
       ['v', false, 2],
     ])
+  })
+})
+
+describe('round-3 viewer details', () => {
+  const port = { schema: '/int.json' }
+  const raw = {
+    version: 1,
+    hash: 'm',
+    schemas: { '/int.json': { type: 'integer' } },
+    graph: {
+      version: 1,
+      limits: { max_activations: 12 },
+      nodes: { P: { package: 'p' }, Q: { package: 'p' }, M: { package: 'm' } },
+      edges: [
+        { from: ['P', 'out'], to: ['M', 'x'] },
+        { from: ['Q', 'out'], to: ['M', 'x'] },
+      ],
+    },
+    nodes: {
+      P: { package: 'p', hash: 'h', interface: { protocol: 1, execution: 'one-shot', inputs: {}, outputs: { out: port } } },
+      Q: { package: 'p', hash: 'h', interface: { protocol: 1, execution: 'one-shot', inputs: {}, outputs: { out: port } } },
+      M: {
+        package: 'm',
+        hash: 'h',
+        interface: { protocol: 1, execution: 'one-shot', inputs: { x: port, r: { ...port, sticky: true } }, outputs: {} },
+      },
+    },
+  }
+  const merge = parseBundle(raw)
+  const send = (from: string, data: number): Event => ({
+    ...act,
+    type: 'edge.transferred',
+    edge: `${from}->M.x`,
+    from,
+    to: 'M.x',
+    data,
+  })
+
+  it('keeps the graph limits when parsing a bundle', () => {
+    expect(merge.graph.limits).toEqual({ max_activations: 12 })
+  })
+
+  it('does not count sticky inputs towards a join', () => {
+    const { nodes } = buildFlowElements(merge, replay(merge.graph, []), {}, null)
+    expect(nodes.find((n) => n.id === 'M')?.data.join).toBe(false)
+  })
+
+  it('merges transfers from several writers in log order, even on equal timestamps', () => {
+    // Q's edge comes later in the graph, but its transfer comes first in the log.
+    const state = replay(merge.graph, [send('Q.out', 2), send('P.out', 1)])
+    expect(inputTransfers(merge, state, 'M', 'x').map((t) => t.data)).toEqual([2, 1])
   })
 })
