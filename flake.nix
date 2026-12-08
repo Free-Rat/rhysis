@@ -179,6 +179,7 @@
             # The token comes from stdin (a no-echo prompt on a terminal) and
             # reaches tea through its environment, never through any argv.
             text = ''
+              set +x  # an inherited SHELLOPTS xtrace would print the token
               host="''${FORGEJO_HOST:-https://git.free-rat.dev}"
               usage() {
                 echo "usage: nix run .#login   (paste the token at the prompt, or pipe it on stdin)" >&2
@@ -197,8 +198,16 @@
               else
                 IFS= read -r token || true
               fi
+              # Tokens are hex; drop a pasted CR or stray spaces, which tea would
+              # otherwise store and send as part of the token.
+              token="''${token//[[:space:]]/}"
               [ -n "$token" ] || usage
+              # tea creates the file 0600 but keeps the mode of an existing one.
               umask 077
+              dir="''${XDG_CONFIG_HOME:-$HOME/.config}/tea"
+              mkdir -p "$dir"
+              chmod 700 "$dir"
+              [ ! -e "$dir/config.yml" ] || chmod 600 "$dir/config.yml"
               GITEA_SERVER_TOKEN="$token" tea login add --name free-rat --url "$host"
               tea login list
             '';

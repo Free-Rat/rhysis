@@ -94,6 +94,30 @@ class Login(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.server.requests, [('/api/v1/user', f'token {TOKEN}')])
 
+    def test_inherited_xtrace_does_not_print_token(self):
+        self.env['SHELLOPTS'] = 'xtrace'
+        result = self.login()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(TOKEN.encode(), result.stdout + result.stderr)
+
+    def test_loose_existing_config_is_tightened(self):
+        self.config.parent.mkdir(parents=True, mode=0o755)
+        self.config.parent.chmod(0o755)
+        self.config.write_text('logins: []\n')
+        self.config.chmod(0o644)
+        self.assertEqual(self.login().returncode, 0)
+        self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.config.parent.stat().st_mode & 0o777, 0o700)
+
+    def test_pasted_cr_and_spaces_are_stripped(self):
+        self.assertEqual(self.login(stdin=f'  {TOKEN}\r\n').returncode, 0)
+        self.assertIn(('/api/v1/user', f'token {TOKEN}'), self.server.requests)
+        self.server.requests.clear()
+        result = subprocess.run(['bash', args.forgejo_api, 'GET', '/user'], env=self.env,
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.server.requests, [('/api/v1/user', f'token {TOKEN}')])
+
     def test_token_as_argument_is_refused(self):
         result = self.login(TOKEN)
         self.assertNotEqual(result.returncode, 0)
