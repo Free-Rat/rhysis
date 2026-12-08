@@ -16,36 +16,51 @@ const own = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, 
 
 const MAX_ANCHOR_SEARCH = 10_000
 
-/** Keywords whose value is a schema, or an array of schemas. */
-const SCHEMA_KEYS = [
-  'items', 'prefixItems', 'additionalItems', 'contains', 'additionalProperties', 'propertyNames',
-  'unevaluatedItems', 'unevaluatedProperties', 'not', 'if', 'then', 'else', 'allOf', 'anyOf', 'oneOf',
-  'contentSchema',
+/** JSON Schema 2020-12 keywords whose value is one schema. */
+const SCHEMA_ONE = [
+  'items', 'contains', 'additionalProperties', 'propertyNames', 'unevaluatedItems',
+  'unevaluatedProperties', 'not', 'if', 'then', 'else', 'contentSchema',
 ]
-/** Keywords whose value maps names to schemas. */
-const SCHEMA_MAPS = ['$defs', 'definitions', 'properties', 'patternProperties', 'dependentSchemas']
+/** ... a list of schemas. */
+const SCHEMA_LIST = ['prefixItems', 'allOf', 'anyOf', 'oneOf']
+/** ... names mapped to schemas. */
+const SCHEMA_MAP = ['$defs', 'properties', 'patternProperties', 'dependentSchemas']
 
-/** Searches only where a schema can be, so an anchor inside annotation data is not one. */
-function findAnchor(root: unknown, name: string): unknown {
+/** Every plain-name anchor of the root resource, found once per root. */
+const anchorIndex = new WeakMap<object, Map<string, unknown>>()
+
+/**
+ * Collects the anchors of the root resource, looking only where a schema can
+ * be, so an anchor inside annotation data is not one. Bounded: past
+ * MAX_ANCHOR_SEARCH schemas the rest is not searched. The first anchor found
+ * for a name wins.
+ */
+function anchorsOf(root: Obj): Map<string, unknown> {
+  const cached = anchorIndex.get(root)
+  if (cached) return cached
+  const anchors = new Map<string, unknown>()
   const stack: unknown[] = [root]
-  for (let seen = 0; stack.length > 0 && seen < MAX_ANCHOR_SEARCH; seen++) {
-    const node = stack.pop()
-    if (!isObj(node)) continue
+  let budget = MAX_ANCHOR_SEARCH
+  const push = (child: unknown) => {
+    if (isObj(child) && budget-- > 0) stack.push(child)
+  }
+  while (stack.length > 0) {
+    const node = stack.pop() as Obj
     // Another resource's anchors are not this one's.
     if (node !== root && typeof node.$id === 'string') continue
-    if (node.$anchor === name) return node
-    for (const key of SCHEMA_KEYS) {
-      if (!own(node, key)) continue
-      const child = node[key]
-      if (Array.isArray(child)) for (const item of child) stack.push(item)
-      else if (isObj(child)) stack.push(child)
+    if (typeof node.$anchor === 'string' && !anchors.has(node.$anchor)) anchors.set(node.$anchor, node)
+    for (const key of SCHEMA_ONE) if (own(node, key)) push(node[key])
+    for (const key of SCHEMA_LIST) {
+      const list = own(node, key) ? node[key] : undefined
+      if (Array.isArray(list)) for (const item of list) push(item)
     }
-    for (const key of SCHEMA_MAPS) {
+    for (const key of SCHEMA_MAP) {
       const map = own(node, key) ? node[key] : undefined
-      if (isObj(map)) for (const k in map) if (own(map, k) && isObj(map[k])) stack.push(map[k])
+      if (isObj(map)) for (const name in map) if (own(map, name)) push(map[name])
     }
   }
-  return undefined
+  anchorIndex.set(root, anchors)
+  return anchors
 }
 
 export function resolveRef(root: unknown, ref: string): unknown {
@@ -57,7 +72,7 @@ export function resolveRef(root: unknown, ref: string): unknown {
     return undefined
   }
   if (fragment === '') return root
-  if (!fragment.startsWith('/')) return findAnchor(root, fragment)
+  if (!fragment.startsWith('/')) return isObj(root) ? anchorsOf(root).get(fragment) : undefined
   let node: unknown = root
   for (const raw of fragment.slice(1).split('/')) {
     const key = raw.replace(/~1/g, '/').replace(/~0/g, '~')

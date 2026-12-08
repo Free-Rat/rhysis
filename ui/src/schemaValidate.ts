@@ -134,7 +134,7 @@ interface Ctx {
   root: unknown
   steps: number
   unchecked: Set<string>
-  /** `$ref` at an instance path currently being evaluated; a repeat adds nothing. */
+  /** `$ref` at an instance path currently being evaluated; a repeat is unchecked. */
   active: Set<string>
   /** How many subschemas with their own `$id` enclose the current one. */
   embedded: number

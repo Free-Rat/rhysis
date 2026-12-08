@@ -325,3 +325,14 @@ describe('round 5: anchors, loops, oversize values', () => {
     expect(r.unchecked).toEqual(['equality checks (enum, const, uniqueItems) on a value too large to scan'])
   })
 })
+
+describe('round 6: anchors only under 2020-12 subschema keywords', () => {
+  it('does not find an anchor under additionalItems or a malformed items list', () => {
+    expect(validateAgainst({ $ref: '#n', additionalItems: { $anchor: 'n', type: 'integer' } }, 'x').unchecked).toEqual([
+      'reference #n',
+    ])
+    expect(validateAgainst({ $ref: '#n', items: [{ $anchor: 'n', type: 'integer' }] }, 'x').unchecked).toEqual([
+      'reference #n',
+    ])
+  })
+})

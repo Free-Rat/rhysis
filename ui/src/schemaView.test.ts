@@ -194,3 +194,16 @@ describe('outline: embedded resource before recursion', () => {
     expect(inner.recursive).toBeFalsy()
   })
 })
+
+describe('outline: a type list on a root with $id', () => {
+  it('still resolves references in the options, like the validator', () => {
+    const node = describeSchema({
+      $id: 'urn:x',
+      type: ['object', 'null'],
+      $defs: { n: { type: 'integer' } },
+      properties: { a: { $ref: '#/$defs/n' } },
+    })
+    const object = node.options!.find((o) => o.kind === 'object')!
+    expect(object.properties!.find((p) => p.name === 'a')!.node.kind).not.toBe('unresolved')
+  })
+})

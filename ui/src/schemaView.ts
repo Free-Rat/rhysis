@@ -189,7 +189,9 @@ function walk(schema: unknown, root: unknown, depth: number, refStack: string[],
     })
   }
   if (Array.isArray(schema.type)) {
-    const options = optionsOf(schema.type.map((t) => ({ ...schema, type: t })), next)
+    // Each option is this schema with one type; without the `$id`, so a copy
+    // of the root is not taken for an embedded resource (`next` carries it).
+    const options = optionsOf(schema.type.map((t) => ({ ...schema, $id: undefined, type: t })), next)
     return base('union', `one of ${options.length} types`, { ...meta, options })
   }
 
