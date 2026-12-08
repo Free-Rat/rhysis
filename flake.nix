@@ -282,6 +282,23 @@
               --parallel ${./graphs/parallel.json} -v
             touch "$out"
           '';
+          # The while-loop example: B leaves on its sticky threshold, or A stops
+          # after its own 10 rounds.
+          while-loop = pkgs.runCommand "rhysis-while-loop-check" { nativeBuildInputs = [ pkgs.jq ]; } ''
+            cp -r ${./examples/while-loop} example
+            chmod -R u+w example
+            patchShebangs example
+            export RHYSIS=${packages.engine}/bin/rhysis
+            for case in "100 192" "100000 1536"; do
+              set -- $case
+              got=$(example/run.sh --input start.value 3 --input B.threshold "$1" 2>/dev/null)
+              if [ "$got" != "{\"port\":\"end.value\",\"data\":$2}" ]; then
+                echo "threshold $1: expected $2, got $got" >&2
+                exit 1
+              fi
+            done
+            touch "$out"
+          '';
         });
     };
 }

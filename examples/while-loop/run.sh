@@ -7,8 +7,10 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 rhysis=${RHYSIS:-$here/../../engine/target/debug/rhysis}
-# Generated interfaces and catalog need absolute paths; they are small and left in place.
+# Generated interfaces and catalog need absolute paths; they live in a temporary
+# directory that is removed on exit.
 work=$(mktemp -d -t rhysis-while-loop.XXXXXX)
+trap 'rm -rf "$work"' EXIT
 schema=$here/integer.schema.json
 interface() { # NAME INPUTS_JSON OUTPUT_PORTS...
   local name=$1 inputs=$2; shift 2
@@ -24,4 +26,4 @@ entry() { jq -n --arg e "$here/nodes/$1" --arg i "$work/$1.json" --arg s "$schem
   '{executable: $e, interface: $i, schemas: [$s], hash: "example"}'; }
 jq -n --argjson pass "$(entry pass)" --argjson count "$(entry count)" --argjson grow "$(entry grow)" \
   '{pass: $pass, count: $count, grow: $grow}' > "$work/catalog.json"
-exec "$rhysis" run "$here/graph.json" --catalog "$work/catalog.json" "$@"
+"$rhysis" run "$here/graph.json" --catalog "$work/catalog.json" "$@"
