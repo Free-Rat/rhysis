@@ -69,8 +69,8 @@ impl VmKind {
 }
 
 /// Deserializes `T` from a JSON object only. Serde's derived struct impls
-/// also take a positional array, a shape ADR 0010 does not define.
-fn object<'de, D, T>(deserializer: D, expecting: &'static str) -> Result<T, D::Error>
+/// also take a positional array, a shape neither ADR 0010 nor graph documents define.
+pub(crate) fn object<'de, D, T>(deserializer: D, expecting: &'static str) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
