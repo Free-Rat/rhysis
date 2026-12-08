@@ -1,5 +1,5 @@
-import { type Selection } from '../flow'
-import type { RunState, Transfer } from '../reducer'
+import { type Selection, inputTransfers, outputTransfers } from '../flow'
+import type { LogLine, RunState, Transfer } from '../reducer'
 import {
   type Bundle,
   type JsonSchema,
@@ -54,6 +54,12 @@ function PortDetail({
         </dd>
         <dt>required</dt>
         <dd>{spec.required ? 'yes' : 'no (optional)'}</dd>
+        {side === 'input' && spec.sticky ? (
+          <>
+            <dt>sticky</dt>
+            <dd>yes: keeps its last value across activations</dd>
+          </>
+        ) : null}
         <dt>schema</dt>
         <dd>
           <code>{spec.schema}</code>
@@ -81,7 +87,7 @@ function TransferList({ transfers }: { transfers: Transfer[] }) {
           <div className="transfer-meta">
             <span className="mono">{formatTimestamp(transfer.timestamp)}</span>
             <span className="muted">
-              {transfer.from} → {transfer.to}
+              {transfer.from} → {transfer.to} · activation {transfer.activation}
             </span>
           </div>
           <JsonBlock value={transfer.data} />
@@ -138,6 +144,14 @@ function NodeDetail({
         <dd>
           protocol {iface.protocol} · execution <code>{iface.execution}</code>
         </dd>
+        {state && state.activation > 0 ? (
+          <>
+            <dt>activation</dt>
+            <dd>
+              {state.activation} <span className="muted">(latest; shown below)</span>
+            </dd>
+          </>
+        ) : null}
         {iface.category ? (
           <>
             <dt>category</dt>
@@ -150,7 +164,7 @@ function NodeDetail({
       <h4>inputs</h4>
       <ul className="port-list">
         {Object.entries(iface.inputs).map(([name, spec]) => {
-          const transfers = run.transfers[`${nodeId}.${name}`] ?? []
+          const transfers = inputTransfers(bundle, run, nodeId, name)
           return (
             <li key={name}>
               <button
@@ -159,7 +173,10 @@ function NodeDetail({
                 onClick={() => onSelect({ kind: 'input', nodeId, port: name })}
               >
                 <span className="port-name">{name}</span>
-                <span className="muted">{spec.required ? 'required' : 'optional'}</span>
+                <span className="muted">
+                  {spec.required ? 'required' : 'optional'}
+                  {spec.sticky ? ' · sticky' : ''}
+                </span>
                 {transfers.length > 0 ? (
                   <span className="count-badge">{transfers.length}</span>
                 ) : null}
@@ -171,12 +188,7 @@ function NodeDetail({
       <h4>outputs</h4>
       <ul className="port-list">
         {Object.entries(iface.outputs).map(([name, spec]) => {
-          let count = 0
-          for (const edge of bundle.graph.edges) {
-            if (endpointId(edge.from) === `${nodeId}.${name}`) {
-              count += (run.transfers[edgeId(edge)] ?? []).length
-            }
-          }
+          const count = outputTransfers(bundle, run, nodeId, name).length
           return (
             <li key={name}>
               <button
@@ -194,14 +206,17 @@ function NodeDetail({
       </ul>
       {state && state.logs.length > 0 ? (
         <>
-          <h4>node log</h4>
-          <div className="log-lines">
-            {state.logs.map((line, index) => (
-              <div key={index} className="log-line">
-                {line}
-              </div>
-            ))}
-          </div>
+          <h4>
+            node log{' '}
+            {state.activation > 1 ? <span className="muted">· activation {state.activation}</span> : null}
+          </h4>
+          <LogLines lines={state.logs.filter((log) => log.activation === state.activation)} />
+          {state.logs.some((log) => log.activation !== state.activation) ? (
+            <details>
+              <summary className="muted">earlier activations</summary>
+              <LogLines lines={state.logs.filter((log) => log.activation !== state.activation)} prefix />
+            </details>
+          ) : null}
         </>
       ) : null}
       {state?.error ? (
@@ -298,8 +313,8 @@ export function Inspector({ bundle, run, selection, onSelect }: Props) {
           side={side}
           transfers={
             side === 'input'
-              ? (run.transfers[`${selection.nodeId}.${selection.port}`] ?? [])
-              : sentTransfers(bundle, run, selection.nodeId, selection.port)
+              ? inputTransfers(bundle, run, selection.nodeId, selection.port)
+              : outputTransfers(bundle, run, selection.nodeId, selection.port)
           }
           onSelect={onSelect}
         />
@@ -332,11 +347,15 @@ export function Inspector({ bundle, run, selection, onSelect }: Props) {
   return <aside className="inspector">{body}</aside>
 }
 
-function sentTransfers(bundle: Bundle, run: RunState, nodeId: string, portName: string): Transfer[] {
-  const transfers: Transfer[] = []
-  for (const edge of bundle.graph.edges) {
-    if (endpointId(edge.from) !== `${nodeId}.${portName}`) continue
-    transfers.push(...(run.transfers[edgeId(edge)] ?? []))
-  }
-  return transfers
+function LogLines({ lines, prefix = false }: { lines: LogLine[]; prefix?: boolean }) {
+  return (
+    <div className="log-lines">
+      {lines.map((log, index) => (
+        <div key={index} className="log-line">
+          {prefix ? <span className="muted">#{log.activation} </span> : null}
+          {log.line}
+        </div>
+      ))}
+    </div>
+  )
 }

@@ -253,22 +253,28 @@ const figletArt = [
   ' \\____||_____| \\___/',
 ].join('\n')
 
-const event = (at, fields) => ({ run, timestamp: t0 + at, ...fields })
+// Event protocol 2 (ADR 0013): every node runs once here, so each activation is 1,
+// and an edge is named `from->to`.
+const event = (at, fields) => ({
+  run,
+  timestamp: t0 + at,
+  ...fields,
+  ...(fields.type === 'edge.transferred' ? { edge: `${fields.from}->${fields.to}`, activation: 1 } : {}),
+  ...(['node.started', 'node.log', 'node.finished'].includes(fields.type) ? { activation: 1 } : {}),
+})
 
 const events = [
-  event(0, { type: 'run.started', protocol: 1, graph: graphHash, inputs: { 'generator.value': 17 } }),
+  event(0, { type: 'run.started', protocol: 2, graph: graphHash, inputs: { 'generator.value': 17 } }),
   event(10, { type: 'node.started', node: 'generator' }),
   event(50, { type: 'node.finished', node: 'generator', status: 'ok', exit_code: 0 }),
   event(60, {
     type: 'edge.transferred',
-    edge: 'square.value',
     from: 'generator.value',
     to: 'square.value',
     data: rec17,
   }),
   event(60, {
     type: 'edge.transferred',
-    edge: 'double.value',
     from: 'generator.value',
     to: 'double.value',
     data: rec17,
@@ -279,14 +285,12 @@ const events = [
   event(100, { type: 'node.finished', node: 'square', status: 'ok', exit_code: 0 }),
   event(110, {
     type: 'edge.transferred',
-    edge: 'gather.square',
     from: 'square.value',
     to: 'gather.square',
     data: rec289,
   }),
   event(110, {
     type: 'edge.transferred',
-    edge: 'gather.double',
     from: 'double.value',
     to: 'gather.double',
     data: rec34,
@@ -295,7 +299,6 @@ const events = [
   event(140, { type: 'node.finished', node: 'gather', status: 'ok', exit_code: 0 }),
   event(150, {
     type: 'edge.transferred',
-    edge: 'condition.value',
     from: 'gather.value',
     to: 'condition.value',
     data: rec323,
@@ -304,7 +307,6 @@ const events = [
   event(180, { type: 'node.finished', node: 'condition', status: 'ok', exit_code: 0 }),
   event(190, {
     type: 'edge.transferred',
-    edge: 'figlet.value',
     from: 'condition.odd',
     to: 'figlet.value',
     data: rec323,
@@ -315,7 +317,7 @@ const events = [
   event(270, {
     type: 'node.skipped',
     node: 'cowsay',
-    reason: 'no message arrived on any input; the branch was not selected',
+    reason: 'can never fire',
   }),
   event(280, {
     type: 'run.finished',

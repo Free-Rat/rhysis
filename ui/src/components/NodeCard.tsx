@@ -17,6 +17,7 @@ function PortRow({
   side,
   name,
   required,
+  sticky = false,
   connected,
   description,
   transferCount,
@@ -25,6 +26,7 @@ function PortRow({
   side: 'input' | 'output'
   name: string
   required: boolean
+  sticky?: boolean
   connected: boolean
   description?: string
   transferCount: number
@@ -50,6 +52,7 @@ function PortRow({
     >
       <span className="port-marker" aria-hidden="true" />
       <span className="port-name">{name}</span>
+      {sticky ? <span className="port-optional-tag" title="keeps its last value across activations">sticky</span> : null}
       {required ? null : <span className="port-optional-tag">optional</span>}
     </button>
   )
@@ -73,6 +76,11 @@ function NodeCard({ data, selected }: NodeProps<RhysisNode>) {
       <div className="node-head">
         <div className="node-title-row">
           <span className="node-title">{data.label}</span>
+          {data.activation > 1 ? (
+            <span className="count-badge activation-badge" title={`ran ${data.activation} times`}>
+              ×{data.activation}
+            </span>
+          ) : null}
           <span className={`status-chip status-${status}`}>{status}</span>
         </div>
         <div className="node-sub">
@@ -92,6 +100,7 @@ function NodeCard({ data, selected }: NodeProps<RhysisNode>) {
               side="input"
               name={port.name}
               required={port.required}
+              sticky={port.sticky}
               connected={port.connected}
               description={port.description}
               transferCount={port.transferCount}

@@ -6,8 +6,16 @@
 
 import type { Edge as FlowEdge, Node as FlowNode } from '@xyflow/react'
 import { type Positions, nodeSize } from './layout'
-import type { RunState } from './reducer'
-import { type Bundle, type Interface, type JsonSchema, edgeId, endpointId } from './types'
+import type { RunState, Transfer } from './reducer'
+import {
+  type Bundle,
+  type Edge,
+  type Endpoint,
+  type Interface,
+  type JsonSchema,
+  edgeId,
+  endpointId,
+} from './types'
 
 export const HEADER_HEIGHT = 78
 export const PORT_ROW = 22
@@ -16,9 +24,33 @@ export function portTop(index: number): number {
   return HEADER_HEIGHT + index * PORT_ROW + PORT_ROW / 2
 }
 
+/** Payloads an input port received, over every edge that writes it. */
+export function inputTransfers(bundle: Bundle, run: RunState, nodeId: string, port: string): Transfer[] {
+  return portTransfers(bundle, run, (edge) => edge.to, `${nodeId}.${port}`)
+}
+
+/** Payloads an output port sent, over every edge that reads it. */
+export function outputTransfers(bundle: Bundle, run: RunState, nodeId: string, port: string): Transfer[] {
+  return portTransfers(bundle, run, (edge) => edge.from, `${nodeId}.${port}`)
+}
+
+function portTransfers(
+  bundle: Bundle,
+  run: RunState,
+  side: (edge: Edge) => Endpoint,
+  endpoint: string,
+): Transfer[] {
+  const transfers: Transfer[] = []
+  for (const edge of bundle.graph.edges) {
+    if (endpointId(side(edge)) === endpoint) transfers.push(...(run.transfers[edgeId(edge)] ?? []))
+  }
+  return transfers.sort((a, b) => a.timestamp - b.timestamp)
+}
+
 export type PortView = {
   name: string
   required: boolean
+  sticky: boolean
   description?: string
   schemaPath: string
   schema: JsonSchema | undefined
@@ -39,6 +71,8 @@ export type NodeData = {
   error?: string
   reason?: string
   logCount: number
+  /** The latest activation number; above 1 the node ran several times. */
+  activation: number
   join: boolean
   branch: boolean
   inputs: PortView[]
@@ -87,19 +121,12 @@ function portViews(
   return Object.entries(iface[side]).map(([name, spec]) => {
     const endpoint = `${nodeId}.${name}`
     const connected = side === 'inputs' ? incoming.has(endpoint) : outgoing.has(endpoint)
-    let transferCount = 0
-    if (side === 'inputs') {
-      transferCount = (run.transfers[endpoint] ?? []).length
-    } else {
-      for (const edge of bundle.graph.edges) {
-        if (endpointId(edge.from) === endpoint) {
-          transferCount += (run.transfers[edgeId(edge)] ?? []).length
-        }
-      }
-    }
+    const transfers = side === 'inputs' ? inputTransfers : outputTransfers
+    const transferCount = transfers(bundle, run, nodeId, name).length
     return {
       name,
       required: spec.required,
+      sticky: spec.sticky === true,
       description: spec.description,
       schemaPath: spec.schema,
       schema: bundle.schemas[spec.schema],
@@ -149,6 +176,7 @@ export function buildFlowElements(
         error: runNode?.error,
         reason: runNode?.reason,
         logCount: runNode?.logs.length ?? 0,
+        activation: runNode?.activation ?? 0,
         join: inputs.filter((port) => port.required).length > 1,
         branch: outputs.length > 1,
         inputs,

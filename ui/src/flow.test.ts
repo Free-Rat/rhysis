@@ -36,11 +36,19 @@ describe('buildFlowElements', () => {
     expect(gather?.data.inputs.every((port) => port.required)).toBe(true)
   })
 
-  it('keys edges by their destination endpoint, like the event log', () => {
+  it('keys edges by from->to, like the event log', () => {
     expect(edges.map((edge) => edge.id).sort()).toEqual(
-      ['condition.value', 'cowsay.value', 'double.value', 'figlet.value', 'gather.double', 'gather.square', 'square.value'].sort(),
+      [
+        'condition.even->cowsay.value',
+        'condition.odd->figlet.value',
+        'double.value->gather.double',
+        'gather.value->condition.value',
+        'generator.value->double.value',
+        'generator.value->square.value',
+        'square.value->gather.square',
+      ],
     )
-    const edge = edges.find((candidate) => candidate.id === 'gather.square')
+    const edge = edges.find((candidate) => candidate.id === 'square.value->gather.square')
     expect(edge?.source).toBe('square')
     expect(edge?.target).toBe('gather')
     expect(edge?.sourceHandle).toBe('value')
@@ -62,7 +70,10 @@ describe('buildFlowElements', () => {
     const flashed = buildFlowElements(bundle, mid, {}, null, flash).edges.filter(
       (edge) => edge.data?.flash,
     )
-    expect(flashed.map((edge) => edge.id).sort()).toEqual(['double.value', 'square.value'])
+    expect(flashed.map((edge) => edge.id).sort()).toEqual([
+      'generator.value->double.value',
+      'generator.value->square.value',
+    ])
     expect(mid.waveIndex).toBe(1)
   })
 

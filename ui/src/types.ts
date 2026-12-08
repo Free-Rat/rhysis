@@ -2,7 +2,8 @@
  * Wire contract types: bundle, graph document, interface and events.
  *
  * See docs/adr/0001-json-graph-documents-replace-nix-graphs.md,
- * docs/adr/0003-runtime-event-stream.md and docs/adr/0005-viewer-and-server-architecture.md.
+ * docs/adr/0003-runtime-event-stream.md, docs/adr/0005-viewer-and-server-architecture.md
+ * and docs/adr/0013-native-cycles-and-event-protocol-2.md.
  */
 
 export type JsonValue =
@@ -29,10 +30,14 @@ export type JsonSchema = {
   [key: string]: JsonValue | JsonSchema | JsonSchema[] | undefined
 };
 
-/** A port of a node: payload schema path, whether a run must supply it. */
+/**
+ * A port of a node: payload schema path, whether a run must supply it, and
+ * whether an input keeps its last value across activations (sticky).
+ */
 export type Port = {
   schema: string
   required: boolean
+  sticky?: boolean
   description?: string
 }
 
@@ -97,29 +102,35 @@ export type RunStarted = EventBase & {
   inputs: Record<string, JsonValue>
 }
 
+/** `activation` counts a node's runs from 1; a node in a loop runs more than once. */
 export type NodeStarted = EventBase & {
   type: 'node.started'
   node: string
+  activation: number
 }
 
 export type NodeLog = EventBase & {
   type: 'node.log'
   node: string
+  activation: number
   line: string
 }
 
 export type EdgeTransferred = EventBase & {
   type: 'edge.transferred'
-  /** Destination endpoint id (`node.port`): each input has exactly one writer. */
+  /** Edge id `from->to` (see `edgeId`): an input port may have several writers. */
   edge: string
   from: string
   to: string
+  /** The activation of the source node that sent the payload. */
+  activation: number
   data: JsonValue
 }
 
 export type NodeFinished = EventBase & {
   type: 'node.finished'
   node: string
+  activation: number
   status: RunStatus
   exit_code: number | null
   error?: string
@@ -188,6 +199,7 @@ function normalizePort(raw: unknown): Port {
     schema: asString(port.schema),
     // The contract defaults `required` to true.
     required: port.required === undefined ? true : Boolean(port.required),
+    ...(port.sticky === true ? { sticky: true } : {}),
     ...(typeof port.description === 'string' ? { description: port.description } : {}),
   }
 }
@@ -302,8 +314,9 @@ export function unconnectedInputs(bundle: Bundle): { node: string; port: string;
   return result
 }
 
+/** The edge id the engine uses in events: `from.port->to.port`. */
 export function edgeId(edge: Edge): string {
-  return endpointId(edge.to)
+  return `${endpointId(edge.from)}->${endpointId(edge.to)}`
 }
 
 export type FlowEndpoint = {

@@ -13,6 +13,7 @@ import {
   replay,
   upsertEvent,
 } from './reducer'
+import { buildFlowElements, inputTransfers, outputTransfers } from './flow'
 import {
   type Event,
   type RunStarted,
@@ -30,6 +31,8 @@ const plainBundle = parseBundle(
 const events = bundle.events as Event[]
 
 const base = { run: 'r1', timestamp: 1000 }
+// Node events and transfers carry the activation they belong to.
+const act = { ...base, activation: 1 }
 
 const started: RunStarted = {
   ...base,
@@ -46,7 +49,7 @@ describe('initialRunState', () => {
       ['condition', 'cowsay', 'double', 'figlet', 'gather', 'generator', 'square'],
     )
     expect(state.nodes.generator.status).toBe('pending')
-    expect(state.transfers['gather.square']).toEqual([])
+    expect(state.transfers['square.value->gather.square']).toEqual([])
     expect(state.status).toBe('idle')
     expect(state.cursor).toBe(0)
     expect(state.wave).toEqual([])
@@ -68,7 +71,7 @@ describe('applyEvent', () => {
 
   it('node.started moves a node to running', () => {
     const state = applyEvent(initialRunState(bundle.graph), {
-      ...base,
+      ...act,
       type: 'node.started',
       node: 'generator',
     })
@@ -79,35 +82,31 @@ describe('applyEvent', () => {
 
   it('node.log appends lines in order to the named node', () => {
     let state = applyEvent(initialRunState(bundle.graph), started)
-    state = applyEvent(state, { ...base, type: 'node.log', node: 'figlet', line: 'one' })
-    state = applyEvent(state, { ...base, type: 'node.log', node: 'figlet', line: 'two' })
-    state = applyEvent(state, { ...base, type: 'node.log', node: 'gather', line: 'three' })
-    expect(state.nodes.figlet.logs).toEqual(['one', 'two'])
-    expect(state.nodes.gather.logs).toEqual(['three'])
+    state = applyEvent(state, { ...act, type: 'node.log', node: 'figlet', line: 'one' })
+    state = applyEvent(state, { ...act, type: 'node.log', node: 'figlet', line: 'two' })
+    state = applyEvent(state, { ...act, type: 'node.log', node: 'gather', line: 'three' })
+    expect(state.nodes.figlet.logs.map((log) => log.line)).toEqual(['one', 'two'])
+    expect(state.nodes.gather.logs).toEqual([{ activation: 1, line: 'three' }])
   })
 
-  it('edge.transferred records the payload under the destination endpoint', () => {
+  it('edge.transferred records the payload under the from->to edge id', () => {
     const state = applyEvent(initialRunState(bundle.graph), {
-      ...base,
+      ...act,
       type: 'edge.transferred',
-      edge: 'gather.square',
+      edge: 'square.value->gather.square',
       from: 'square.value',
       to: 'gather.square',
       data: { value: 289 },
     })
-    expect(state.transfers['gather.square']).toHaveLength(1)
-    expect(state.transfers['gather.square'][0]).toEqual({
-      from: 'square.value',
-      to: 'gather.square',
-      data: { value: 289 },
-      timestamp: 1000,
-    })
-    expect(state.transfers['gather.double']).toEqual([])
+    expect(state.transfers['square.value->gather.square']).toEqual([
+      { from: 'square.value', to: 'gather.square', activation: 1, data: { value: 289 }, timestamp: 1000 },
+    ])
+    expect(state.transfers['double.value->gather.double']).toEqual([])
   })
 
   it('node.finished ok records exit code; failed records error', () => {
     const ok = applyEvent(initialRunState(bundle.graph), {
-      ...base,
+      ...act,
       type: 'node.finished',
       node: 'square',
       status: 'ok',
@@ -117,7 +116,7 @@ describe('applyEvent', () => {
     expect(ok.nodes.square.exitCode).toBe(0)
 
     const failed = applyEvent(initialRunState(bundle.graph), {
-      ...base,
+      ...act,
       type: 'node.finished',
       node: 'square',
       status: 'failed',
@@ -172,12 +171,12 @@ describe('applyEvent', () => {
 })
 
 describe('waves', () => {
-  const transfer = (edge: string): Event => ({
-    ...base,
+  const transfer = (to: string): Event => ({
+    ...act,
     type: 'edge.transferred',
-    edge,
+    edge: `generator.value->${to}`,
     from: 'generator.value',
-    to: edge,
+    to,
     data: 1,
   })
 
@@ -185,16 +184,16 @@ describe('waves', () => {
     let state = initialRunState(bundle.graph)
     state = applyEvent(state, transfer('square.value'))
     state = applyEvent(state, transfer('double.value'))
-    expect(state.wave).toEqual(['square.value', 'double.value'])
+    expect(state.wave).toEqual(['generator.value->square.value', 'generator.value->double.value'])
     expect(state.waveIndex).toBe(1)
   })
 
   it('opens a new wave after any non-transfer event', () => {
     let state = initialRunState(bundle.graph)
     state = applyEvent(state, transfer('square.value'))
-    state = applyEvent(state, { ...base, type: 'node.started', node: 'square' })
+    state = applyEvent(state, { ...act, type: 'node.started', node: 'square' })
     state = applyEvent(state, transfer('double.value'))
-    expect(state.wave).toEqual(['double.value'])
+    expect(state.wave).toEqual(['generator.value->double.value'])
     expect(state.waveIndex).toBe(2)
     expect(state.inWave).toBe(true)
   })
@@ -226,9 +225,9 @@ describe('replay and cursor', () => {
     const last = events[events.length - 1]
     expect(state.outputs).toEqual(last.type === 'run.finished' ? last.outputs : [])
     expect(state.outputs[0].port).toBe('figlet.text')
-    expect(state.transfers['gather.square']).toHaveLength(1)
-    expect(state.transfers['condition.value'][0].data).toMatchObject({ value: 323 })
-    expect(state.nodes.figlet.logs).toEqual(['font: standard'])
+    expect(state.transfers['square.value->gather.square']).toHaveLength(1)
+    expect(state.transfers['gather.value->condition.value'][0].data).toMatchObject({ value: 323 })
+    expect(state.nodes.figlet.logs).toEqual([{ activation: 1, line: 'font: standard' }])
     expect(state.cursor).toBe(events.length)
   })
 
@@ -328,5 +327,95 @@ describe('counts', () => {
   it('counts statuses across the demo run', () => {
     const counts = nodeStatusCounts(replay(bundle.graph, events))
     expect(counts).toEqual({ total: 7, pending: 0, running: 0, ok: 6, failed: 0, skipped: 1 })
+  })
+})
+
+describe('loops: activations and several writers per port', () => {
+  const port = { schema: '/int.json' }
+  const loopBundle = parseBundle({
+    version: 1,
+    hash: 'loop',
+    schemas: { '/int.json': { type: 'integer' } },
+    graph: {
+      version: 1,
+      nodes: { start: { package: 'p' }, A: { package: 'a' }, B: { package: 'b' } },
+      edges: [
+        { from: ['start', 'out'], to: ['A', 'v'] },
+        { from: ['A', 'cont'], to: ['B', 'x'] },
+        { from: ['B', 'out'], to: ['A', 'v'] },
+      ],
+    },
+    nodes: {
+      start: { package: 'p', hash: 'h', interface: { protocol: 1, execution: 'one-shot', inputs: {}, outputs: { out: port } } },
+      A: {
+        package: 'a',
+        hash: 'h',
+        interface: {
+          protocol: 1,
+          execution: 'one-shot',
+          inputs: { v: port, t: { ...port, sticky: true } },
+          outputs: { cont: port, done: port },
+        },
+      },
+      B: { package: 'b', hash: 'h', interface: { protocol: 1, execution: 'one-shot', inputs: { x: port }, outputs: { out: port } } },
+    },
+  })
+  const at = (activation: number) => ({ ...base, activation })
+  const send = (from: string, to: string, activation: number, data: number): Event => ({
+    ...at(activation),
+    type: 'edge.transferred',
+    edge: `${from}->${to}`,
+    from,
+    to,
+    data,
+  })
+  const loopEvents: Event[] = [
+    { ...base, type: 'run.started', protocol: 2, graph: 'loop', inputs: {} },
+    { ...at(1), type: 'node.started', node: 'start' },
+    { ...at(1), type: 'node.finished', node: 'start', status: 'ok', exit_code: 0 },
+    send('start.out', 'A.v', 1, 1),
+    { ...at(1), type: 'node.started', node: 'A' },
+    { ...at(1), type: 'node.log', node: 'A', line: 'round 1' },
+    { ...at(1), type: 'node.finished', node: 'A', status: 'ok', exit_code: 0 },
+    send('A.cont', 'B.x', 1, 1),
+    { ...at(1), type: 'node.started', node: 'B' },
+    { ...at(1), type: 'node.finished', node: 'B', status: 'ok', exit_code: 0 },
+    send('B.out', 'A.v', 1, 2),
+    { ...at(2), type: 'node.started', node: 'A' },
+    { ...at(2), type: 'node.log', node: 'A', line: 'round 2' },
+  ]
+
+  it('keeps the latest activation of a node that runs again', () => {
+    const state = replay(loopBundle.graph, loopEvents)
+    expect(state.nodes.A.status).toBe('running')
+    expect(state.nodes.A.activation).toBe(2)
+    expect(state.nodes.A.exitCode).toBeUndefined()
+    expect(state.nodes.A.logs).toEqual([
+      { activation: 1, line: 'round 1' },
+      { activation: 2, line: 'round 2' },
+    ])
+    expect(state.nodes.B.activation).toBe(1)
+  })
+
+  it('keys transfers by from->to, so two writers of one port stay apart', () => {
+    const state = replay(loopBundle.graph, loopEvents)
+    expect(Object.keys(state.transfers).sort()).toEqual(['A.cont->B.x', 'B.out->A.v', 'start.out->A.v'])
+    expect(state.transfers['start.out->A.v'].map((t) => t.data)).toEqual([1])
+    expect(state.transfers['B.out->A.v'].map((t) => t.data)).toEqual([2])
+    expect(inputTransfers(loopBundle, state, 'A', 'v').map((t) => t.data)).toEqual([1, 2])
+    expect(outputTransfers(loopBundle, state, 'A', 'cont')).toHaveLength(1)
+  })
+
+  it('gives the canvas an activation count, from->to edge ids and sticky ports', () => {
+    const state = replay(loopBundle.graph, loopEvents)
+    const { nodes, edges } = buildFlowElements(loopBundle, state, {}, null)
+    expect(nodes.find((n) => n.id === 'A')?.data.activation).toBe(2)
+    expect(nodes.find((n) => n.id === 'B')?.data.activation).toBe(1)
+    expect(edges.map((e) => e.id).sort()).toEqual(['A.cont->B.x', 'B.out->A.v', 'start.out->A.v'])
+    const inputs = nodes.find((n) => n.id === 'A')?.data.inputs ?? []
+    expect(inputs.map((p) => [p.name, p.sticky, p.transferCount]).sort()).toEqual([
+      ['t', true, 0],
+      ['v', false, 2],
+    ])
   })
 })

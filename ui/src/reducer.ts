@@ -1,12 +1,14 @@
 /**
- * The replay reducer: fold a run's event log (ADR-0003) into UI state.
+ * The replay reducer: fold a run's event log (ADR 0003, protocol 2 of ADR 0013)
+ * into UI state.
  *
  * One reducer serves both replay of a recorded log and a live run fed over
  * SSE, so the two views cannot drift: `applyEvent` is a pure fold over the
- * flattened protocol-1 events, and the cursor models a scrub position in the
- * log. The engine routes messages in topological waves, so transfers arrive in
- * bursts; `wave` exposes the burst currently being applied and `waveIndex`
- * changes once per burst, which is what the canvas animates.
+ * events, and the cursor models a scrub position in the log. The engine routes
+ * messages after each step, so transfers arrive in bursts; `wave` exposes the
+ * burst currently being applied and `waveIndex` changes once per burst, which is
+ * what the canvas animates. A node in a loop runs several times: its state is
+ * that of its latest activation, plus the count.
  */
 
 import {
@@ -20,13 +22,22 @@ import {
 export type Transfer = {
   from: string
   to: string
+  /** The activation of the source node that sent it. */
+  activation: number
   data: JsonValue
   timestamp: number
 }
 
+export type LogLine = {
+  activation: number
+  line: string
+}
+
 export type NodeRunState = {
   status: NodeStatus
-  logs: string[]
+  /** The latest activation number; 0 before the node first starts. */
+  activation: number
+  logs: LogLine[]
   error?: string
   exitCode?: number | null
   reason?: string
@@ -42,7 +53,7 @@ export type RunState = {
   outputs: { port: string; data: JsonValue }[]
   error?: string
   nodes: Record<string, NodeRunState>
-  /** Payloads that crossed each edge, keyed by edge id (the destination endpoint). */
+  /** Payloads that crossed each edge, keyed by edge id (`from->to`). */
   transfers: Record<string, Transfer[]>
   /** Events folded in so far: the replay cursor. */
   cursor: number
@@ -57,7 +68,7 @@ export type RunState = {
 }
 
 function emptyNodeState(): NodeRunState {
-  return { status: 'pending', logs: [] }
+  return { status: 'pending', activation: 0, logs: [] }
 }
 
 /** State before any event: every node pending, no transfer on any edge. */
@@ -112,11 +123,16 @@ export function applyEvent(state: RunState, event: Event): RunState {
         inWave: false,
       }
     case 'node.started':
+      // A new activation replaces the previous one's outcome; logs accumulate.
       return {
         ...withNode(state, event.node, (node) => ({
           ...node,
           status: 'running',
+          activation: event.activation,
           startedAt: event.timestamp,
+          finishedAt: undefined,
+          exitCode: undefined,
+          error: undefined,
         })),
         cursor,
         inWave: false,
@@ -125,20 +141,21 @@ export function applyEvent(state: RunState, event: Event): RunState {
       return {
         ...withNode(state, event.node, (node) => ({
           ...node,
-          logs: [...node.logs, event.line],
+          logs: [...node.logs, { activation: event.activation, line: event.line }],
         })),
         cursor,
         inWave: false,
       }
     case 'edge.transferred': {
       const edge = event.edge
-      const transfers = {
-        ...state.transfers,
-        [edge]: [
-          ...(state.transfers[edge] ?? []),
-          { from: event.from, to: event.to, data: event.data, timestamp: event.timestamp },
-        ],
+      const transfer: Transfer = {
+        from: event.from,
+        to: event.to,
+        activation: event.activation,
+        data: event.data,
+        timestamp: event.timestamp,
       }
+      const transfers = { ...state.transfers, [edge]: [...(state.transfers[edge] ?? []), transfer] }
       // A burst of consecutive transfers is one wave: the first transfer after
       // any other event opens a new one.
       const wave = state.inWave
