@@ -344,9 +344,9 @@ Pass tool arguments after `--`, for example
 Browser checks require system Chromium; `CHROMIUM_PATH` overrides its location.
 
 `nix flake check path:.` checks the engine demos, server API/SSE integration,
-Rust unit tests, viewer reducer/form tests and the `login` app against a stub
-Forgejo. Node is only needed to build the
-viewer, not to run the packaged server.
+Rust unit tests, viewer reducer/form tests and (on Linux) the `login` app
+against a stub Forgejo. Node is only needed to build the viewer, not to run the
+packaged server.
 
 `main` is locked and takes no direct pushes: every change lands through a pull
 request. Work on a branch (`issue/<n>` for issue work, `<type>/<short-topic>`

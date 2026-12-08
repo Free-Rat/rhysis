@@ -175,7 +175,7 @@
           };
           login = pkgs.writeShellApplication {
             name = "login";
-            runtimeInputs = [ pkgs.tea ];
+            runtimeInputs = [ pkgs.coreutils pkgs.tea ];
             # The token comes from stdin (a no-echo prompt on a terminal) and
             # reaches tea through its environment, never through any argv.
             text = ''
