@@ -171,100 +171,13 @@
           };
           # Local, supervised use: directory nodes (local-nodes/) merged into the
           # catalog without a Nix build per edit. Needs the checkout as the cwd.
-          # Each invocation gets its own private catalog snapshot, removed on exit.
+          # The rules and the process model are in scripts/rhysis-local.py.
           local = pkgs.writeShellApplication {
             name = "rhysis-local";
-            runtimeInputs = [ pkgs.python3 pkgs.git pkgs.curl pkgs.gawk pkgs.coreutils pkgs.util-linux ];
+            runtimeInputs = [ pkgs.python3 pkgs.git pkgs.curl pkgs.gawk pkgs.coreutils ];
             text = ''
-              usage="usage: rhysis-local run|check|serve [args]"
-              root=$(pwd)
-              [ -d "$root/local-nodes" ] || { echo "run from the repository root" >&2; exit 1; }
-              export RHYSIS_ROOT=$root
-              umask 077
-              cmd=''${1:?$usage}; shift
-              case "$cmd" in run | check | serve) ;; *) echo "$usage" >&2; exit 1 ;; esac
-              args=("$@")
-              state="''${XDG_STATE_HOME:-$HOME/.local/state}/rhysis/local"
-              for i in "''${!args[@]}"; do
-                value=''${args[$((i + 1))]:-}
-                case "''${args[$i]}" in
-                  --catalog) echo "rhysis-local builds the catalog itself; drop --catalog" >&2; exit 1 ;;
-                  --listen)
-                    # The server has no authentication and runs local nodes with this
-                    # user's environment, so it listens on a literal loopback IP only
-                    # (a hostname would be resolved by the server).
-                    host=
-                    if [[ $value =~ ^(\[([0-9a-fA-F:]+)\]|([0-9.]+)):[0-9]{1,5}$ ]]; then
-                      host=''${BASH_REMATCH[2]}''${BASH_REMATCH[3]}
-                    fi
-                    loopback='import ipaddress, sys; sys.exit(not ipaddress.ip_address(sys.argv[1]).is_loopback)'
-                    if [ -z "$host" ] || ! python3 -c "$loopback" "$host" 2>/dev/null; then
-                      echo "rhysis-local serve listens on a loopback IP only (127.0.0.1:PORT or [::1]:PORT)" >&2
-                      exit 1
-                    fi ;;
-                  --state-dir) state=$value ;;
-                esac
-              done
-              if [ "$cmd" = serve ]; then
-                # One server per state directory: a starting server fails the
-                # running records it finds, which would break another server's runs.
-                mkdir -p "$state"
-                exec 9>>"$state/.rhysis-local.lock"
-                flock -n 9 || { echo "another rhysis-local serve uses $state" >&2; exit 1; }
-              fi
-              snapshot=$(mktemp -d -t rhysis-local.XXXXXX)
-              trap 'rm -rf "$snapshot"' EXIT
-              shopt -s nullglob
-              node_dirs=("$root"/local-nodes/*/)
-              catalog="$snapshot/catalog.json"
-              python3 "$root/scripts/local-catalog.py" ${packages.catalog} "$snapshot/nodes" \
-                ${packages.schemas} "''${node_dirs[@]}" > "$catalog" 9>&-
-              case "$cmd" in
-                run) command=(${packages.engine}/bin/rhysis run "''${args[@]}" --catalog "$catalog") ;;
-                check) command=(${packages.engine}/bin/rhysis check "''${args[@]}" --catalog "$catalog") ;;
-                serve) command=(${packages.engine}/bin/rhysis-server --catalog "$catalog"
-                  --ui ${packages.ui} --state-dir "$state" "''${args[@]}") ;;
-              esac
-              # Not exec: the snapshot must outlive everything the command starts.
-              # The command runs in its own process group (job control); a signal
-              # stops the whole group, and the snapshot goes only once it is empty.
-              set -m
-              group=
-              term() { [ -z "$group" ] || kill -TERM -- "-$group" 2>/dev/null || true; }
-              # The first signal sends TERM to the group and starts a timer: an
-              # engine or server that ignores TERM gets KILL 5 s later, so the
-              # launcher never waits forever. A signal that comes before the group
-              # exists is kept in `stopping` and acted on once it does.
-              killer=
-              stopping=
-              # Called only from the trap below, which shellcheck does not follow.
-              # shellcheck disable=SC2329
-              stop() {
-                stopping=1
-                [ -n "$group" ] || return 0
-                term
-                if [ -z "$killer" ]; then
-                  { sleep 5; kill -KILL -- "-$group" 2>/dev/null; } < /dev/null > /dev/null 2>&1 9>&- &
-                  killer=$!
-                fi
-              }
-              trap stop INT TERM HUP
-              # fd 9 is the serve lock: the launcher holds it, so a detached process
-              # started by a node cannot keep it after the launcher exits.
-              "''${command[@]}" < /dev/null 9>&- &
-              group=$!
-              if [ -n "$stopping" ]; then stop; fi
-              status=0
-              # -f: wait for the exit; under job control a plain wait also returns on a stop.
-              wait -f "$group" || status=$?
-              # A trapped signal interrupts wait; wait again for the real exit.
-              while kill -0 "$group" 2>/dev/null; do wait -f "$group" || status=$?; done
-              term
-              for _ in $(seq 50); do kill -0 -- "-$group" 2>/dev/null || break; sleep 0.1; done
-              kill -KILL -- "-$group" 2>/dev/null || true
-              # The timer is its own process group (job control); stop it with its sleep.
-              if [ -n "$killer" ]; then kill -- "-$killer" 2>/dev/null || true; fi
-              exit "$status"
+              exec python3 ${./scripts/rhysis-local.py} ${packages.engine}/bin \
+                ${packages.catalog} ${packages.schemas} ${packages.ui} "$@"
             '';
           };
           issues = pkgs.writeShellApplication {

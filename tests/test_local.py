@@ -173,45 +173,114 @@ class Local(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("drop --catalog", result.stderr)
 
-    def test_launcher_stops_its_group_on_a_signal(self):
-        # A node that ignores TERM: the launcher must still end it and remove
-        # its snapshot.
-        stubborn = self.nodes / "stubborn"
-        stubborn.mkdir()
-        pid_file = self.root / "stubborn.pid"
-        (stubborn / "node").write_text(
-            PY + "import os, signal, sys, time\n"
-            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-            f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
-            "time.sleep(60)\n")
-        (stubborn / "node").chmod(0o755)
-        (stubborn / "interface.json").write_text(json.dumps({
-            "protocol": 1, "execution": "one-shot", "inputs": {},
-            "outputs": {"out": {"schema": "text"}}}))
-        graph = self.root / "stubborn.json"
-        graph.write_text(json.dumps({"version": 1, "nodes": {"s": {"package": "stubborn"}},
-                                     "edges": []}))
+    def test_launcher_takes_option_values_as_values(self):
+        # `--catalog` here is the events file name, not a catalog override.
+        result = self.launch("check", args.graph, "--events", "--catalog")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"errors": []})
+
+    def start_launcher(self, *argv, ready):
+        """The launcher in the background, once `ready` (a pid file) is written."""
         (self.root / "scripts").mkdir(exist_ok=True)
-        shutil.copyfile(args.script, self.root / "scripts" / "local-catalog.py")
+        if not (self.root / "scripts" / "local-catalog.py").exists():
+            shutil.copyfile(args.script, self.root / "scripts" / "local-catalog.py")
         tmp = self.root / "tmp"
-        tmp.mkdir()
+        tmp.mkdir(exist_ok=True)
         env = {**os.environ, "TMPDIR": str(tmp), "HOME": str(self.root)}
-        launcher = subprocess.Popen([args.launcher, "run", str(graph)], cwd=self.root, env=env,
+        launcher = subprocess.Popen([args.launcher, *argv], cwd=self.root, env=env,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(launcher.wait)
         self.addCleanup(launcher.kill)
         for _ in range(300):
-            if pid_file.exists() and pid_file.read_text():
-                break
+            if ready.exists() and ready.read_text():
+                return launcher, int(ready.read_text())
             time.sleep(0.1)
-        else:
-            self.fail("the node did not start")
-        pid = int(pid_file.read_text())
-        launcher.send_signal(signal.SIGTERM)
-        self.assertNotEqual(launcher.wait(timeout=20), 0)
-        self.assertEqual(list(tmp.iterdir()), [], "snapshot left behind")
+        self.fail("the child did not start")
+
+    def assert_gone(self, pid, what):
         stat = Path(f"/proc/{pid}/stat")
         alive = stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
-        self.assertFalse(alive, "the node survived the launcher")
+        self.assertFalse(alive, f"{what} survived the launcher")
+        self.assertEqual(list((self.root / "tmp").iterdir()), [], "snapshot left behind")
+
+    def sleeper_graph(self, name, ignore_term):
+        """A graph with one node that writes its pid and sleeps."""
+        directory = self.nodes / name
+        directory.mkdir()
+        pid_file = self.root / f"{name}.pid"
+        (directory / "node").write_text(
+            PY + "import os, signal, time\n"
+            + ("signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" if ignore_term else "")
+            + f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+            "time.sleep(60)\n")
+        (directory / "node").chmod(0o755)
+        (directory / "interface.json").write_text(json.dumps({
+            "protocol": 1, "execution": "one-shot", "inputs": {},
+            "outputs": {"out": {"schema": "text"}}}))
+        graph = self.root / f"{name}.json"
+        graph.write_text(json.dumps({"version": 1, "nodes": {"s": {"package": name}},
+                                     "edges": []}))
+        return graph, pid_file
+
+    def test_launcher_exits_128_plus_the_signal(self):
+        # Whether the child dies from the forwarded TERM or ignores it and is
+        # KILLed after the grace period, the status names the launcher's signal.
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            for ignore_term in (False, True):
+                with self.subTest(signal=number.name, ignore_term=ignore_term):
+                    name = f"sleeper-{number.name.lower()}-{int(ignore_term)}"
+                    graph, pid_file = self.sleeper_graph(name, ignore_term)
+                    launcher, pid = self.start_launcher("run", str(graph), ready=pid_file)
+                    launcher.send_signal(number)
+                    self.assertEqual(launcher.wait(timeout=20), 128 + number)
+                    self.assert_gone(pid, "the node")
+
+    def test_launcher_stops_the_merge_on_a_signal(self):
+        # A merge that blocks (e.g. on a FIFO) must not outlive the launcher.
+        (self.root / "scripts").mkdir(exist_ok=True)
+        pid_file = self.root / "merge.pid"
+        (self.root / "scripts" / "local-catalog.py").write_text(
+            "import os, time\n"
+            f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+            "time.sleep(60)\n")
+        launcher, pid = self.start_launcher("check", args.graph, ready=pid_file)
+        launcher.send_signal(signal.SIGTERM)
+        self.assertEqual(launcher.wait(timeout=20), 128 + signal.SIGTERM)
+        self.assert_gone(pid, "the merge")
+
+    def test_launcher_serves_one_state_dir_at_a_time(self):
+        state = self.root / "shared-state"
+
+        def serve():
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            launcher = subprocess.Popen(
+                [args.launcher, "serve", "--listen", f"127.0.0.1:{port}",
+                 "--state-dir", str(state)],
+                cwd=self.root, env={**os.environ, "HOME": str(self.root)},
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(launcher.wait)
+            self.addCleanup(launcher.kill)
+            for _ in range(300):
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                    return launcher
+                except ConnectionRefusedError:
+                    time.sleep(0.1)
+            self.fail("serve did not listen")
+
+        (self.root / "scripts").mkdir(exist_ok=True)
+        shutil.copyfile(args.script, self.root / "scripts" / "local-catalog.py")
+        first = serve()
+        second = self.launch("serve", "--listen", "127.0.0.1:1", "--state-dir", str(state))
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn("another rhysis-local serve", second.stderr)
+        first.send_signal(signal.SIGINT)
+        self.assertEqual(first.wait(timeout=20), 128 + signal.SIGINT)
+        again = serve()
+        again.terminate()
+        self.assertEqual(again.wait(timeout=20), 128 + signal.SIGTERM)
 
     def test_local_hash_keeps_executable_and_interface_apart(self):
         # Same bytes when concatenated: "x" + " {...}" and "x " + "{...}".
@@ -230,15 +299,21 @@ class Local(unittest.TestCase):
                               timeout=30)
 
     def test_forgejo_issue_shows_the_error_answer(self):
-        checkout = self.root / "checkout"
-        (checkout / "scripts").mkdir(parents=True)
-        api = checkout / "scripts" / "forgejo-api.sh"
-        api.write_text(PY + "import sys\nprint('{\"message\": \"issue does not exist\"}')\n"
-                       "sys.exit(22)\n")
-        api.chmod(0o755)
-        result = self.run_node("forgejo-issue", {"number": "7"}, {"RHYSIS_ROOT": str(checkout)})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("issue does not exist", result.stderr)
+        # The helper prints the server's error body and exits 0 (curl -sS) or,
+        # with curl --fail-with-body, 22; the node fails with the answer either way.
+        for status in (0, 22):
+            with self.subTest(status=status):
+                checkout = self.root / f"checkout-{status}"
+                (checkout / "scripts").mkdir(parents=True)
+                api = checkout / "scripts" / "forgejo-api.sh"
+                api.write_text(PY + "import sys\nprint('{\"message\": \"issue does not exist\"}')\n"
+                               f"sys.exit({status})\n")
+                api.chmod(0o755)
+                result = self.run_node("forgejo-issue", {"number": "7"},
+                                       {"RHYSIS_ROOT": str(checkout)})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("issue does not exist", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
 
     def test_harness_refuses_an_empty_command(self):
         result = self.run_node("harness", {"instruction": "i", "issue": "x", "log": "y"},

@@ -352,7 +352,7 @@ environment: `serve` listens on loopback only, so do not forward or proxy its
 port either. Every user of the machine can reach loopback, so use `serve` on a
 single-user machine only: anyone who can reach it runs nodes with your
 credentials. The launcher's rules (listen address, state directory and its
-lock, cleanup) are in the `local` app in `flake.nix`; a second `serve` needs
+lock, cleanup, signals) are in `scripts/rhysis-local.py`; a second `serve` needs
 another `--state-dir`. Run views are rebuilt from the current catalog, so after
 a restart an edited node shows its new interface in old runs, and a run no
 longer opens once one of its nodes is removed or renamed, or a connected port
