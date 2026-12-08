@@ -256,10 +256,16 @@ fn rejects_other_versions_naming_the_supported_one() {
 fn a_repeated_version_is_reported_with_the_unsupported_one() {
     let raw = br#"{"version": 2, "version": 1, "roles": {}, "triggers": {}}"#;
     let errors = Policy::from_json(raw).unwrap_err();
-    let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
-    assert!(messages.contains(&"duplicate key"), "{errors:?}");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().all(|e| e.path == "$.version"), "{errors:?}");
     assert!(
-        messages.iter().any(|m| m.contains("supports version 1")),
+        errors.iter().any(|e| e.message == "duplicate key"),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("supports version 1")),
         "{errors:?}"
     );
 }
@@ -465,26 +471,28 @@ fn two_role_policy() -> Policy {
 
 #[test]
 fn network_must_be_in_every_role_the_spec_carries() {
-    let both = |network: &str| {
+    let both = |roles: [&str; 2], network: &str| {
         let network = network.to_string();
         document(
             None,
             &[(
                 "build",
                 Some(spec_with(|s| {
-                    s["roles"] = json!(["majtek", "deployer"]);
+                    s["roles"] = json!(roles);
                     s["network"] = network.into();
                 })),
             )],
         )
     };
-    // deployer lists internet, majtek does not.
-    let excess = widen(evaluate(&two_role_policy(), &ops(), &both("internet")).unwrap_err());
-    assert_eq!(
-        excess,
-        [json!({"field": "network", "node": "build", "asked": "internet", "limit": null})]
-    );
-    assert!(evaluate(&two_role_policy(), &ops(), &both("forgejo")).is_ok());
+    // deployer lists internet, majtek does not; the order must not matter.
+    for roles in [["majtek", "deployer"], ["deployer", "majtek"]] {
+        let denial = evaluate(&two_role_policy(), &ops(), &both(roles, "internet")).unwrap_err();
+        assert_eq!(
+            widen(denial),
+            [json!({"field": "network", "node": "build", "asked": "internet", "limit": null})]
+        );
+        assert!(evaluate(&two_role_policy(), &ops(), &both(roles, "forgejo")).is_ok());
+    }
 }
 
 #[test]

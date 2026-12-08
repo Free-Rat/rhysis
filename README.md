@@ -332,7 +332,8 @@ validation without starting a server. Types, bounds and evaluation are in
 ```
 
 A version that is not runnable is still stored. `runnable` is policy
-eligibility only: some trigger would pass steps 4 and 5 (an empty `triggers`
+eligibility only: a graph without a VM spec is always runnable; one with a VM
+spec needs some trigger that would pass steps 4 and 5 (an empty `triggers`
 means none is configured). The local run API carries no trigger or sender, so
 it runs only graphs without a VM spec; no front end starts VM runs yet (TODO #19).
 

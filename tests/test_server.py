@@ -239,15 +239,6 @@ class Server(unittest.TestCase):
         status, refused = self.request('POST', f'/graphs/{pushed["id"]}/runs', {'inputs': {'generator.value': 2}})
         self.assertEqual(status, 403, refused)
 
-    def test_a_graph_vm_alone_is_refused_on_the_local_api(self):
-        self.graph['vm'] = dict(SPEC, network='none')
-        status, pushed = self.request('POST', '/graphs', self.graph)
-        self.assertEqual(status, 200, pushed)
-        self.assertFalse(pushed['policy']['runnable'])
-        status, refused = self.request('POST', f'/graphs/{pushed["id"]}/runs', {'inputs': {'generator.value': 2}})
-        self.assertEqual(status, 403, refused)
-        self.assertEqual(refused['errors'][0]['error'], 'policy-denied')
-
 
 # The example policy of ADR 0011, as builtins.toJSON writes it.
 POLICY = {
@@ -341,6 +332,15 @@ class Policy(unittest.TestCase):
         status, run = self.request('POST', f'/graphs/{pushed["id"]}/runs', {'inputs': {'generator.value': 2}})
         self.assertEqual(status, 200, run)
         self.assertEqual(self.wait_run(run['id'])['status'], 'ok')
+
+    def test_runnable_graph_vm_is_still_refused_on_the_local_api(self):
+        self.graph['vm'] = dict(SPEC, network='none')
+        status, pushed = self.request('POST', '/graphs', self.graph)
+        self.assertEqual(status, 200, pushed)
+        self.assertTrue(pushed['policy']['runnable'])
+        status, refused = self.request('POST', f'/graphs/{pushed["id"]}/runs', {'inputs': {'generator.value': 2}})
+        self.assertEqual(status, 403, refused)
+        self.assertEqual(refused['errors'][0]['error'], 'policy-denied')
 
 if __name__ == '__main__':
     unittest.main()
