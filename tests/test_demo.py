@@ -102,13 +102,83 @@ print(json.dumps({{"port": "value", "data": record}}))
         message, _ = self.output(self.parallel, 2, catalog)
         self.assertIn("< 8 >", message["data"])
 
-    def test_cycle_rejected_before_execution(self):
+    def closed_cycle(self):
+        """generator <-> condition with both outputs fed back: no edge leaves the cycle."""
+        return [{"from": ["generator", "value"], "to": ["condition", "value"]},
+                {"from": ["condition", "odd"], "to": ["generator", "record"]},
+                {"from": ["condition", "even"], "to": ["generator", "record"]}]
+
+    def test_cycles_without_exit_or_entry_rejected_before_execution(self):
         graph = copy.deepcopy(self.parity)
-        graph["edges"].append({"from": ["condition", "odd"], "to": ["generator", "record"]})
-        result = self.engine(graph)
+        graph["edges"] = self.closed_cycle()
+        result = self.run_graph(graph)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("cycle", result.stderr)
+        self.assertIn("has no exit", result.stderr)
         self.assertNotIn("[rhysis] start", result.stderr)
+        # square <-> double: each required input is written only inside the cycle.
+        graph = copy.deepcopy(self.parallel)
+        graph["edges"] = [e for e in graph["edges"] if e["from"][0] != "generator"]
+        graph["edges"].append({"from": ["double", "value"], "to": ["square", "value"]})
+        graph["edges"].append({"from": ["square", "value"], "to": ["double", "value"]})
+        result = self.run_graph(graph)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("can never start", result.stderr)
+        self.assertNotIn("[rhysis] start", result.stderr)
+
+    def loop(self, step):
+        """gen -> A -> (B -> A | graph output A.even): A breaks once the value exceeds 100."""
+        catalog = copy.deepcopy(self.catalog)
+        catalog["condition"]["executable"] = self.script("check", """import json, sys
+record = {m["port"]: m["data"] for m in map(json.loads, sys.stdin)}["value"]
+print(json.dumps({"port": "even" if record["value"] > 100 else "odd", "data": record}))
+""")
+        catalog["double"]["executable"] = self.script("step", f"""import json, sys
+record = {{m["port"]: m["data"] for m in map(json.loads, sys.stdin)}}["value"]
+record["value"] = {step}
+print(json.dumps({{"port": "value", "data": record}}))
+""")
+        graph = {"version": 1,
+                 "nodes": {"gen": {"package": "generator"}, "A": {"package": "condition"},
+                           "B": {"package": "double"}},
+                 "edges": [{"from": ["gen", "value"], "to": ["A", "value"]},
+                           {"from": ["A", "odd"], "to": ["B", "value"]},
+                           {"from": ["B", "value"], "to": ["A", "value"]}]}
+        return graph, catalog
+
+    def test_while_loop_breaks_on_data(self):
+        graph, catalog = self.loop('record["value"] * 2 + 1')
+        event_path = self.root / "events.jsonl"
+        result = self.engine(graph, catalog, "--input", "gen.value", "3", "--events", str(event_path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["data"]["value"], 127)
+        events = [json.loads(line) for line in event_path.read_text().splitlines()]
+        self.assertEqual(events[0]["protocol"], 2)
+        started = [(e["node"], e["activation"]) for e in events if e["type"] == "node.started"]
+        # 3 -> 7 -> 15 -> 31 -> 63 -> 127: A fires six times, B five.
+        self.assertEqual([a for n, a in started if n == "A"], [1, 2, 3, 4, 5, 6])
+        self.assertEqual([a for n, a in started if n == "B"], [1, 2, 3, 4, 5])
+        edges = {e["edge"] for e in events if e["type"] == "edge.transferred"}
+        self.assertEqual(edges, {"gen.value->A.value", "A.odd->B.value", "B.value->A.value"})
+        self.assertFalse(any(e["type"] == "node.skipped" for e in events))
+
+    def test_loop_budget_stops_a_loop_that_never_breaks(self):
+        graph, catalog = self.loop('record["value"]')
+        event_path = self.root / "events.jsonl"
+        result = self.engine(graph, catalog, "--input", "gen.value", "3", "--events", str(event_path),
+                             "--max-activations", "4")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("activation budget exhausted", result.stderr)
+        events = [json.loads(line) for line in event_path.read_text().splitlines()]
+        self.assertEqual(sum(e["type"] == "node.started" and e["node"] == "A" for e in events), 4)
+        self.assertEqual(events[-1]["status"], "failed")
+
+    def test_dag_events_stay_protocol_1(self):
+        event_path = self.root / "events.jsonl"
+        result = self.engine(self.parallel, None, "--input", "generator.value", "2", "--events", str(event_path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        events = [json.loads(line) for line in event_path.read_text().splitlines()]
+        self.assertEqual(events[0]["protocol"], 1)
+        self.assertFalse(any("activation" in e for e in events))
 
     def write_graph(self, graph):
         path = self.root / "graph.json"
@@ -343,7 +413,7 @@ print(json.dumps({{"port": "value", "data": record}}))
             elif kind == "unknown-package": graph["nodes"]["generator"]["package"] = "missing"
             elif kind == "unknown-node": graph["edges"][0]["from"][0] = "missing"
             elif kind == "unknown-port": graph["edges"][0]["to"][1] = "missing"
-            elif kind == "cycles": graph["edges"].append({"from":["condition","odd"],"to":["generator","record"]})
+            elif kind == "cycles": graph["edges"] = self.closed_cycle()
             elif kind == "multiple-writers": graph["edges"].append(graph["edges"][0])
             elif kind == "limits": graph["nodes"] = {}
             elif kind == "invalid-name": graph["nodes"]["bad.name"] = graph["nodes"].pop("generator")
