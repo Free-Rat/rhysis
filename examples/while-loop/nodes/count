@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Loop head: counts its own rounds on the sticky `round` port (fed by its own
+# `round` output) and stops after MAX_ROUNDS rounds, whatever the value is.
+set -euo pipefail
+in=$(cat)
+v=$(jq -s 'map(select(.port == "value"))[0].data' <<<"$in")
+round=$(jq -s '(map(select(.port == "round"))[0].data // 0) + 1' <<<"$in")
+port=continue; [ "$round" -ge "${MAX_ROUNDS:-10}" ] && port=done
+echo "count: round $round, value $v -> $port" >&2
+jq -nc --argjson r "$round" '{port: "round", data: $r}'
+jq -nc --arg p "$port" --argjson v "$v" '{port: $p, data: $v}'

@@ -1,7 +1,0 @@
-#!/usr/bin/env bash
-# One activation: read {port,data} lines, emit {port,data} lines.
-set -euo pipefail
-v=$(jq -s 'map(select(.port == "value"))[0].data')
-port=continue; [ "$v" -gt "${THRESHOLD:-100}" ] && port=done
-echo "check: $v -> $port" >&2
-jq -nc --arg p "$port" --argjson v "$v" '{port: $p, data: $v}'

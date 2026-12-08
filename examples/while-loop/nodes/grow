@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# One activation: read {port,data} lines, emit {port,data} lines.
+# Loop body: doubles the value, and leaves the loop once it exceeds the sticky
+# `threshold`, which is supplied once and read again in every round.
 set -euo pipefail
-v=$(jq -s 'map(select(.port == "value"))[0].data')
-echo "grow: $v -> $((v * 2))" >&2; jq -nc --argjson v "$((v * 2))" '{port: "value", data: $v}'
+in=$(cat)
+v=$(jq -s 'map(select(.port == "value"))[0].data' <<<"$in")
+t=$(jq -s 'map(select(.port == "threshold"))[0].data' <<<"$in")
+v=$((v * 2)); port=value; [ "$v" -gt "$t" ] && port=done
+echo "grow: $v (threshold $t) -> $port" >&2
+jq -nc --arg p "$port" --argjson v "$v" '{port: $p, data: $v}'
