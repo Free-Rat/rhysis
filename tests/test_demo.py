@@ -161,24 +161,242 @@ print(json.dumps({{"port": "value", "data": record}}))
         self.assertEqual(edges, {"gen.value->A.value", "A.odd->B.value", "B.value->A.value"})
         self.assertFalse(any(e["type"] == "node.skipped" for e in events))
 
-    def test_loop_budget_stops_a_loop_that_never_breaks(self):
+    def test_graph_limit_stops_the_run_cleanly(self):
         graph, catalog = self.loop('record["value"]')
+        graph["limits"] = {"max_activations": 4}
         event_path = self.root / "events.jsonl"
-        result = self.engine(graph, catalog, "--input", "gen.value", "3", "--events", str(event_path),
-                             "--max-activations", "4")
+        result = self.engine(graph, catalog, "--input", "gen.value", "3", "--events", str(event_path))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("activation budget exhausted", result.stderr)
+        self.assertIn("activation limit reached: limits.max_activations is 4", result.stderr)
         events = [json.loads(line) for line in event_path.read_text().splitlines()]
-        self.assertEqual(sum(e["type"] == "node.started" and e["node"] == "A" for e in events), 4)
+        # gen, A, B, A: the fifth activation would exceed the limit and never starts.
+        self.assertEqual([(e["node"], e["activation"]) for e in events if e["type"] == "node.started"],
+                         [("gen", 1), ("A", 1), ("B", 1), ("A", 2)])
+        self.assertEqual(sum(e["type"] == "node.finished" for e in events), 4)
         self.assertEqual(events[-1]["status"], "failed")
+        self.assertIn("activation limit reached", events[-1]["error"])
+        graph["limits"] = {"max_activations": 0}
+        result, errors = self.check_graph(graph, catalog)
+        self.assertEqual(errors[0]["error"], "limits")
 
-    def test_dag_events_stay_protocol_1(self):
+    def test_dag_events_use_activations_and_edge_ids(self):
         event_path = self.root / "events.jsonl"
         result = self.engine(self.parallel, None, "--input", "generator.value", "2", "--events", str(event_path))
         self.assertEqual(result.returncode, 0, result.stderr)
         events = [json.loads(line) for line in event_path.read_text().splitlines()]
-        self.assertEqual(events[0]["protocol"], 1)
-        self.assertFalse(any("activation" in e for e in events))
+        self.assertEqual(events[0]["protocol"], 2)
+        for e in events:
+            if e["type"] in ("node.started", "node.log", "node.finished", "edge.transferred"):
+                self.assertEqual(e["activation"], 1)
+            if e["type"] == "edge.transferred":
+                self.assertEqual(e["edge"], f'{e["from"]}->{e["to"]}')
+
+    # Small integer graphs, after the native-cycles review cases. A node spec is
+    # (kind, inputs, outputs, env); an input is True (required), False (optional),
+    # "sticky" (required sticky) or "sticky?" (optional sticky).
+    # add: emit sum+1 on every output. brk: emit the sum on `done` once it reaches
+    # LIMIT, else on `cont`. count: count rounds on its sticky `round` port and emit
+    # `v` on `done` after LIMIT rounds, else on `cont`.
+    KINDS = {
+        "add": "for p in OUTS: print(json.dumps({'port': p, 'data': v + 1}))",
+        "brk": "print(json.dumps({'port': 'done' if v >= LIMIT else 'cont', 'data': v}))",
+        "count": """r = inputs.pop('round', 0) + 1
+print(json.dumps({'port': 'round', 'data': r}))
+print(json.dumps({'port': 'done' if r >= LIMIT else 'cont', 'data': inputs['v']}))""",
+    }
+
+    def spec_catalog(self, nodes):
+        schema = self.root / "integer.schema.json"
+        schema.write_text(json.dumps({"$schema": "https://json-schema.org/draft/2020-12/schema",
+                                      "type": "integer"}))
+        catalog = {}
+        for name, (kind, inputs, outputs, limit) in nodes.items():
+            body = (f"import json, sys\nOUTS, LIMIT = {outputs!r}, {limit!r}\n"
+                    "inputs = {m['port']: m['data'] for m in map(json.loads, sys.stdin)}\n"
+                    "print('in=' + json.dumps(inputs, sort_keys=True), file=sys.stderr)\n"
+                    "v = sum(inputs.values())\n" + self.KINDS[kind] + "\n")
+            def port(kind):
+                return {"schema": str(schema), "required": kind in (True, "sticky"),
+                        **({"sticky": True} if kind in ("sticky", "sticky?") else {})}
+            interface = {"protocol": 1, "execution": "one-shot",
+                         "inputs": {p: port(k) for p, k in inputs.items()},
+                         "outputs": {p: {"schema": str(schema)} for p in outputs}}
+            path = self.root / f"{name}.interface.json"
+            path.write_text(json.dumps(interface))
+            catalog[name] = {"executable": self.script(name, body), "interface": str(path),
+                             "schemas": [str(schema)], "hash": "test"}
+        return catalog
+
+    def spec_graph(self, nodes, edges, **extra):
+        return {"version": 1, "nodes": {n: {"package": n} for n in nodes},
+                "edges": [{"from": a.split("."), "to": b.split(".")} for a, b in edges], **extra}
+
+    def spec_run(self, nodes, edges, *inputs, timeout=15, **extra):
+        catalog = self.spec_catalog(nodes)
+        event_path = self.root / "events.jsonl"
+        (self.root / "catalog.json").write_text(json.dumps(catalog))
+        flags = [x for name, value in inputs for x in ("--input", name, json.dumps(value))]
+        result = subprocess.run(
+            [args.engine, "run", self.write_graph(self.spec_graph(nodes, edges, **extra)),
+             "--catalog", str(self.root / "catalog.json"), "--events", str(event_path), *flags],
+            capture_output=True, text=True, timeout=timeout)
+        events = [json.loads(line) for line in event_path.read_text().splitlines()] if event_path.exists() else []
+        outputs = [json.loads(line) for line in result.stdout.splitlines()]
+        return result, events, outputs
+
+    def spec_check(self, nodes, edges):
+        catalog = self.spec_catalog(nodes)
+        return self.check_graph(self.spec_graph(nodes, edges), catalog)
+
+    def activations(self, events):
+        counts = {}
+        for e in events:
+            if e["type"] == "node.started":
+                counts[e["node"]] = e["activation"]
+        return counts
+
+    LOOP = [("start.out", "A.init"), ("A.cont", "B.x"), ("B.out", "A.back"), ("A.done", "end.x")]
+
+    def test_loop_head_with_separate_init_and_back_ports(self):
+        for body in (True, False):  # B's input required, then optional
+            with self.subTest(body_required=body):
+                nodes = {"start": ("add", {"x": True}, ["out"], None),
+                         "A": ("brk", {"init": False, "back": False}, ["cont", "done"], 5),
+                         "B": ("add", {"x": body}, ["out"], None),
+                         "end": ("add", {"x": True}, ["out"], None)}
+                result, events, outputs = self.spec_run(nodes, self.LOOP, ("start.x", 1))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(outputs, [{"port": "end.out", "data": 6}])
+                self.assertEqual(self.activations(events), {"start": 1, "A": 4, "B": 3, "end": 1})
+                self.assertFalse(any(e["type"] == "node.skipped" for e in events))
+
+    def test_nested_loops(self):
+        # Outer loop A -> I .. K -> A, inner loop I -> J -> I; the heads use one port
+        # with two writers, then separate init/back ports.
+        for split in (False, True):
+            with self.subTest(split_ports=split):
+                head = {"init": False, "back": False} if split else {"v": True}
+                into = (lambda n, p: f"{n}.{p}") if split else (lambda n, p: f"{n}.v")
+                nodes = {"start": ("add", {"x": True}, ["out"], None),
+                         "A": ("brk", head, ["cont", "done"], 12),
+                         "I": ("brk", head, ["cont", "done"], 8),
+                         "J": ("add", {"x": True}, ["out"], None),
+                         "K": ("add", {"x": True}, ["out"], None),
+                         "end": ("add", {"x": True}, ["out"], None)}
+                edges = [("start.out", into("A", "init")), ("A.cont", into("I", "init")),
+                         ("I.cont", "J.x"), ("J.out", into("I", "back")), ("I.done", "K.x"),
+                         ("K.out", into("A", "back")), ("A.done", "end.x")]
+                result, events, outputs = self.spec_run(nodes, edges, ("start.x", 1))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(outputs, [{"port": "end.out", "data": 13}])
+                self.assertEqual(self.activations(events), {"start": 1, "A": 5, "I": 10, "J": 6, "K": 4, "end": 1})
+
+    def test_sticky_input_is_reused_by_every_round(self):
+        nodes = {"start": ("add", {"x": True}, ["out", "k"], None),
+                 "A": ("brk", {"v": True}, ["cont", "done"], 20),
+                 "B": ("add", {"x": True, "k": True}, ["out"], None),
+                 "end": ("add", {"x": True}, ["out"], None)}
+        edges = [("start.out", "A.v"), ("start.k", "B.k"), ("A.cont", "B.x"), ("B.out", "A.v"), ("A.done", "end.x")]
+        result, errors = self.spec_check(nodes, edges)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([(e["error"], e["node"], e["port"]) for e in errors], [("loop-input-needs-sticky", "B", "k")])
+        nodes["B"] = ("add", {"x": True, "k": "sticky"}, ["out"], None)
+        result, events, outputs = self.spec_run(nodes, edges, ("start.x", 1))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # 2 -> 5 -> 8 -> ... -> 20: B adds the sticky k=2 plus one in every round.
+        self.assertEqual(outputs, [{"port": "end.out", "data": 21}])
+        logs = [e["line"] for e in events if e["type"] == "node.log" and e["node"] == "B"]
+        self.assertEqual(len(logs), 6)
+        self.assertTrue(all('"k": 2' in line for line in logs))
+
+    def test_merge_needs_sticky_inputs(self):
+        nodes = {"gen": ("add", {"x": True}, ["a", "b", "c"], None),
+                 "P": ("add", {"x": True}, ["out"], None),
+                 "Q": ("add", {"x": True}, ["out"], None),
+                 "M": ("add", {"x": True, "r": True}, ["out"], None)}
+        edges = [("gen.a", "P.x"), ("gen.b", "Q.x"), ("gen.c", "M.r"), ("P.out", "M.x"), ("Q.out", "M.x")]
+        result, errors = self.spec_check(nodes, edges)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([(e["error"], e["node"], e["port"]) for e in errors], [("merge-needs-sticky", "M", "r")])
+        nodes["M"] = ("add", {"x": True, "r": "sticky"}, ["out"], None)
+        result, events, outputs = self.spec_run(nodes, edges, ("gen.x", 1))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # gen emits 2 everywhere; P and Q emit 3; M runs once per value: 3 + 2 + 1.
+        self.assertEqual(outputs, [{"port": "M.out", "data": 6}] * 2)
+        self.assertEqual(self.activations(events)["M"], 2)
+
+    def test_node_counts_rounds_and_stops_without_an_engine_limit(self):
+        # More rounds than the old default budget of 100; the count lives on a sticky self-edge.
+        nodes = {"start": ("add", {"x": True}, ["out"], None),
+                 "A": ("count", {"v": True, "round": "sticky?"}, ["cont", "done", "round"], 105)}
+        edges = [("start.out", "A.v"), ("A.cont", "A.v"), ("A.round", "A.round")]
+        result, events, outputs = self.spec_run(nodes, edges, ("start.x", 1), timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outputs, [{"port": "A.done", "data": 2}])
+        self.assertEqual(self.activations(events)["A"], 105)
+
+    def test_cycle_that_can_never_start_or_only_sticky_inputs_rejected(self):
+        # A loop head whose only input is the back edge: nothing ever triggers it.
+        nodes = {"A": ("brk", {"back": False}, ["cont", "done"], 5), "B": ("add", {"x": True}, ["out"], None)}
+        result, errors = self.spec_check(nodes, [("A.cont", "B.x"), ("B.out", "A.back")])
+        self.assertEqual(errors[0]["error"], "cycles")
+        self.assertIn("can never start", errors[0]["message"])
+        nodes = {"start": ("add", {"x": True}, ["out"], None), "S": ("add", {"x": "sticky"}, ["out"], None)}
+        result, errors = self.spec_check(nodes, [("start.out", "S.x")])
+        self.assertEqual([(e["error"], e["node"]) for e in errors], [("never-fires", "S")])
+
+    def test_dag_optional_join_unselected_branch_and_incomplete_join(self):
+        nodes = {"gen": ("add", {"x": True}, ["a", "b"], None),
+                 "cond": ("brk", {"v": True}, ["cont", "done"], 5),
+                 "C1": ("add", {"x": True}, ["out"], None),
+                 "C2": ("add", {"x": False}, ["out"], None),
+                 "D": ("add", {"x": True}, ["out"], None),
+                 "J": ("add", {"x": True, "y": False}, ["out"], None)}
+        edges = [("gen.a", "cond.v"), ("gen.b", "D.x"), ("cond.cont", "C1.x"), ("C1.out", "C2.x"),
+                 ("C2.out", "J.y"), ("cond.done", "J.x")]
+        # cond takes `done`: C1 and the all-optional C2 can never fire, J joins without y.
+        result, events, outputs = self.spec_run(nodes, edges, ("gen.x", 10))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(o["port"] for o in outputs), ["D.out", "J.out"])
+        self.assertEqual([(e["node"], e["reason"]) for e in events if e["type"] == "node.skipped"],
+                         [("C1", "can never fire"), ("C2", "can never fire")])
+        # cond takes `cont`: J gets its optional y but never its required x.
+        result, events, outputs = self.spec_run(nodes, edges, ("gen.x", 1))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("J: incomplete join", result.stderr)
+        self.assertFalse(any(e["type"] == "node.skipped" for e in events))
+
+    def test_loop_in_an_unselected_branch_is_skipped(self):
+        nodes = {"cond": ("brk", {"v": True}, ["cont", "done"], 5),
+                 "A": ("brk", {"init": False, "back": False}, ["cont", "done"], 5),
+                 "B": ("add", {"x": True}, ["out"], None),
+                 "end": ("add", {"x": False}, ["out"], None)}
+        edges = [("cond.cont", "A.init"), ("A.cont", "B.x"), ("B.out", "A.back"), ("A.done", "end.x")]
+        result, events, outputs = self.spec_run(nodes, edges, ("cond.v", 10))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outputs, [{"port": "cond.done", "data": 10}])
+        self.assertEqual(sorted(e["node"] for e in events if e["type"] == "node.skipped"), ["A", "B", "end"])
+
+    def test_mutual_optional_wait_is_a_deadlock_without_skips(self):
+        nodes = {"A": ("add", {"x": False, "y": False}, ["out", "o"], None),
+                 "B": ("add", {"x": False, "y": False}, ["out", "o"], None)}
+        edges = [("A.out", "B.y"), ("B.out", "A.y")]
+        result, events, _ = self.spec_run(nodes, edges, ("A.x", 1), ("B.x", 1))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("A: deadlock", result.stderr)
+        self.assertEqual([e["type"] for e in events], ["run.started", "run.finished"])
+
+    def test_node_started_events_of_a_step_are_sorted(self):
+        nodes = {"start": ("add", {"x": True}, ["a", "b", "c"], None),
+                 **{n: ("add", {"x": True}, ["out"], None) for n in ("Z", "M", "A")}}
+        edges = [("start.a", "Z.x"), ("start.b", "M.x"), ("start.c", "A.x")]
+        result, events, _ = self.spec_run(nodes, edges, ("start.x", 1))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        started = [e["node"] for e in events if e["type"] == "node.started"]
+        self.assertEqual(started, ["start", "A", "M", "Z"])
+        first_finish = next(i for i, e in enumerate(events) if e["type"] == "node.finished" and e["node"] != "start")
+        last_start = max(i for i, e in enumerate(events) if e["type"] == "node.started")
+        self.assertLess(last_start, first_finish)
 
     def write_graph(self, graph):
         path = self.root / "graph.json"
@@ -372,8 +590,8 @@ print(json.dumps({{"port": "value", "data": record}}))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("incomplete join", result.stderr)
 
-    def test_unknown_port_and_multiple_writers_rejected(self):
-        for error in ("unknown", "multiple"):
+    def test_unknown_port_and_duplicate_edge_rejected(self):
+        for error in ("unknown", "duplicate"):
             graph = copy.deepcopy(self.parity)
             if error == "unknown":
                 graph["edges"][0]["from"][1] = "missing"
@@ -407,14 +625,14 @@ print(json.dumps({{"port": "value", "data": record}}))
 
     def test_check_error_kinds_and_context(self):
         cases = []
-        for kind in ("versions", "unknown-package", "unknown-node", "unknown-port", "cycles", "multiple-writers", "limits", "invalid-name"):
+        for kind in ("versions", "unknown-package", "unknown-node", "unknown-port", "cycles", "duplicate-edge", "limits", "invalid-name"):
             graph = copy.deepcopy(self.parity)
             if kind == "versions": graph["version"] = 2
             elif kind == "unknown-package": graph["nodes"]["generator"]["package"] = "missing"
             elif kind == "unknown-node": graph["edges"][0]["from"][0] = "missing"
             elif kind == "unknown-port": graph["edges"][0]["to"][1] = "missing"
             elif kind == "cycles": graph["edges"] = self.closed_cycle()
-            elif kind == "multiple-writers": graph["edges"].append(graph["edges"][0])
+            elif kind == "duplicate-edge": graph["edges"].append(graph["edges"][0])
             elif kind == "limits": graph["nodes"] = {}
             elif kind == "invalid-name": graph["nodes"]["bad.name"] = graph["nodes"].pop("generator")
             cases.append((kind,graph))
@@ -424,8 +642,9 @@ print(json.dumps({{"port": "value", "data": record}}))
                 self.assertNotEqual(result.returncode,0)
                 error = next(e for e in errors if e["error"] == kind)
                 self.assertTrue(error["message"])
-                if kind in ("unknown-node", "unknown-port", "multiple-writers"):
-                    self.assertEqual(error["edge"], ".".join(graph["edges"][0]["to"]))
+                if kind in ("unknown-node", "unknown-port", "duplicate-edge"):
+                    edge = graph["edges"][0]
+                    self.assertEqual(error["edge"], ".".join(edge["from"]) + "->" + ".".join(edge["to"]))
                 self.assertNotIn("[rhysis] start",result.stderr)
 
     def test_check_schema_interface_and_input_errors(self):
@@ -486,13 +705,13 @@ print(json.dumps({{"port": "value", "data": record}}))
         for node in ("square","double"):
             self.assertLess(index("node.started",node),index("node.finished",node))
             self.assertLess(index("node.finished",node),index("node.started","gather"))
-        self.assertEqual(events[index("node.skipped","figlet")]["reason"],"unselected branch")
+        self.assertEqual(events[index("node.skipped","figlet")]["reason"],"can never fire")
         transfers = [e for e in events if e["type"] == "edge.transferred"]
         self.assertTrue(transfers)
         for e in transfers:
-            self.assertEqual(e["edge"],e["to"])
+            self.assertEqual(e["edge"],f"{e['from']}->{e['to']}")
             self.assertIn("value",e["data"])
-        self.assertEqual(next(e for e in transfers if e["edge"]=="gather.square")["data"]["value"],4)
+        self.assertEqual(next(e for e in transfers if e["edge"]=="square.value->gather.square")["data"]["value"],4)
 
     def test_event_failures_and_stderr(self):
         for body,expected in (("print('diagnostic',file=sys.stderr); sys.exit(7)",7),("print('not JSON')",None)):

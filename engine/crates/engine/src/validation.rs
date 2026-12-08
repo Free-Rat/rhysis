@@ -1,3 +1,4 @@
+use crate::schedule::{State, Topology};
 use rhysis_core::{
     Bundle, BundleNode, Catalog, Document, Graph, Interface, Port, ValidationError as Error,
 };
@@ -14,8 +15,8 @@ pub struct Checked {
     pub graph: Graph,
     pub interfaces: BTreeMap<String, Interface>,
     pub schemas: Schemas,
-    /// Event protocol for runs of this graph: 1 for DAGs with one writer per port, else 2.
-    pub protocol: u32,
+    /// Incoming edges per port, for the scheduler.
+    pub topology: Topology,
 }
 pub fn read_json<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
     let mut bytes = Vec::new();
@@ -130,6 +131,21 @@ pub fn check(document: &Document, catalog: &Catalog) -> Result<Checked, Vec<Erro
                 .node(name),
             );
         }
+        for p in interface
+            .outputs
+            .iter()
+            .filter(|(_, d)| d.sticky)
+            .map(|(p, _)| p)
+        {
+            errors.push(
+                Error::new(
+                    "invalid-interface",
+                    format!("{name}: only input ports can be sticky"),
+                )
+                .node(name)
+                .port(p),
+            );
+        }
         for (p, def) in interface.inputs.iter().chain(&interface.outputs) {
             if !valid_name(p) {
                 errors.push(
@@ -226,30 +242,67 @@ pub fn check(document: &Document, catalog: &Catalog) -> Result<Checked, Vec<Erro
         if ports.len() == 2 && ports[0].schema != ports[1].schema {
             errors.push(Error::new("schema-mismatch", format!("schema mismatch: {} -> {}; connected ports must reference the same schema file", edge.from.id(), edge.to.id())).edge(edge));
         }
-        let key = (edge.from.id(), edge.to.id());
-        if !targets.insert(key) {
+        if !targets.insert(edge.id()) {
             errors.push(
-                Error::new(
-                    "multiple-writers",
-                    format!(
-                        "multiple identical edges {} -> {}",
-                        edge.from.id(),
-                        edge.to.id()
-                    ),
-                )
-                .node(&edge.to.node)
-                .port(&edge.to.port)
-                .edge(edge),
+                Error::new("duplicate-edge", format!("duplicate edge {}", edge.id()))
+                    .node(&edge.to.node)
+                    .port(&edge.to.port)
+                    .edge(edge),
             );
         }
+    }
+    if graph
+        .limits
+        .as_ref()
+        .is_some_and(|l| l.max_activations == 0)
+    {
+        errors.push(Error::new(
+            "limits",
+            "limits.max_activations must be at least 1",
+        ));
     }
     if !errors.is_empty() {
         return Err(errors);
     }
+    let topology = Topology::new(&graph, &interfaces);
     let cycles = cycles(&graph);
+    // Each value on a port with several writers is one activation (a merge), and each
+    // loop round is one activation. Every other required input must then be sticky,
+    // or the second activation finds it empty.
+    for (name, node) in &topology.nodes {
+        let Some((merge, _)) = node.inputs.iter().find(|(_, p)| p.writers.len() > 1) else {
+            continue;
+        };
+        for (p, port) in &node.inputs {
+            if p != merge && port.required && !port.sticky {
+                errors.push(
+                    Error::new(
+                        "merge-needs-sticky",
+                        format!("{name}.{merge} has several writers, so {name} fires once per value; its required input {name}.{p} must be sticky"),
+                    )
+                    .node(name)
+                    .port(p),
+                );
+            }
+        }
+    }
     for cycle in &cycles {
         let names = cycle.iter().cloned().collect::<Vec<_>>().join(", ");
         let inside = |node: &str| cycle.contains(node);
+        for name in cycle {
+            for (p, port) in &topology.nodes[name].inputs {
+                if port.required && !port.sticky && !port.writers.iter().any(|w| inside(w)) {
+                    errors.push(
+                        Error::new(
+                            "loop-input-needs-sticky",
+                            format!("{name} is in cycle {{{names}}} but its required input {name}.{p} is written only from outside it; mark it sticky so every round reuses it"),
+                        )
+                        .node(name)
+                        .port(p),
+                    );
+                }
+            }
+        }
         // An exit is an edge leaving the cycle, or an unconnected output (a graph output).
         let exits = graph
             .edges
@@ -272,41 +325,53 @@ pub fn check(document: &Document, catalog: &Catalog) -> Result<Checked, Vec<Erro
                 .node(cycle.iter().next().unwrap()),
             );
         }
-        // An entry node can fire first: each required port has a writer outside the
-        // cycle or is a run parameter, and some input can come from outside.
-        let outside = |n: &str, p: &str| {
-            let writers: Vec<_> = graph
-                .edges
-                .iter()
-                .filter(|e| e.to.node == n && e.to.port == p)
-                .collect();
-            writers.is_empty() || writers.iter().any(|e| !inside(&e.from.node))
-        };
-        let entry = cycle.iter().any(|n| {
-            let inputs = &interfaces[n].inputs;
-            inputs.iter().all(|(p, def)| !def.required || outside(n, p))
-                && inputs.keys().any(|p| outside(n, p))
-        });
-        if !entry {
+    }
+    // Start rule: run the scheduler's own liveness on the initial state, assuming every
+    // unconnected input is supplied. A node that is not live then can never fire.
+    let mut state = State::new(&topology);
+    for (name, node) in &topology.nodes {
+        for (p, port) in &node.inputs {
+            if port.writers.is_empty() {
+                state.deliver(name, p, Value::Null);
+            }
+        }
+    }
+    let live = state.live(None);
+    for cycle in &cycles {
+        if !cycle.iter().any(|n| live.contains(n)) {
+            let names = cycle.iter().cloned().collect::<Vec<_>>().join(", ");
             errors.push(
                 Error::new(
                     "cycles",
-                    format!("cycle {{{names}}} can never start: every node needs an input that only the cycle writes"),
+                    format!("cycle {{{names}}} can never start: no node in it can fire before another one in it has fired"),
                 )
                 .node(cycle.iter().next().unwrap()),
             );
         }
     }
-    // Event protocol 2 (activations, edge IDs `from->to`) only where protocol 1 is ambiguous.
-    let mut ports = BTreeSet::new();
-    let shared = graph.edges.iter().any(|e| !ports.insert(e.to.id()));
-    let protocol = if cycles.is_empty() && !shared { 1 } else { 2 };
+    // Outside cycles, report only nodes that are dead by themselves, not their consumers.
+    for (name, node) in &topology.nodes {
+        let writers_live = node
+            .inputs
+            .values()
+            .flat_map(|p| &p.writers)
+            .all(|w| live.contains(w));
+        if !live.contains(name) && writers_live && !cycles.iter().any(|c| c.contains(name)) {
+            errors.push(
+                Error::new(
+                    "never-fires",
+                    format!("{name} can never fire: only sticky inputs are connected, and their values do not trigger it"),
+                )
+                .node(name),
+            );
+        }
+    }
     if errors.is_empty() {
         Ok(Checked {
             graph,
             interfaces,
             schemas,
-            protocol,
+            topology,
         })
     } else {
         Err(errors)
@@ -367,7 +432,7 @@ pub fn check_inputs(
         if checked.graph.edges.iter().any(|e| e.to.id() == ep.id()) || !supplied.insert(ep.id()) {
             errors.push(
                 Error::new(
-                    "multiple-writers",
+                    "duplicate-input",
                     format!(
                         "duplicate input {}; port is already connected or supplied",
                         ep.id()

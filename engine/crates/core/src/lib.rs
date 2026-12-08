@@ -64,6 +64,13 @@ pub struct Edge {
     pub to: Endpoint,
 }
 
+impl Edge {
+    /// The edge id used in events and validation errors: `from.port->to.port`.
+    pub fn id(&self) -> String {
+        format!("{}->{}", self.from.id(), self.to.id())
+    }
+}
+
 /// The declarative graph as authored: nodes named by catalog package, and edges.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -74,6 +81,17 @@ pub struct Document {
     pub vm: Option<VmSpec>,
     pub nodes: BTreeMap<String, DocumentNode>,
     pub edges: Vec<Edge>,
+    /// Optional run limits (ADR 0013). Absent means unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
+}
+
+/// Graph-level run limits. Loop control is the nodes' job; this is only a safety net.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    /// The most activations of all nodes together in one run.
+    pub max_activations: u32,
 }
 
 /// One catalog package, built by `nix build .#catalog`.
@@ -99,6 +117,7 @@ pub struct Node {
 pub struct Graph {
     pub nodes: BTreeMap<String, Node>,
     pub edges: Vec<Edge>,
+    pub limits: Option<Limits>,
 }
 
 impl Document {
@@ -130,6 +149,7 @@ impl Document {
         Ok(Graph {
             nodes,
             edges: self.edges.clone(),
+            limits: self.limits.clone(),
         })
     }
 }
@@ -140,6 +160,10 @@ pub struct Port {
     pub schema: String,
     #[serde(default = "required")]
     pub required: bool,
+    /// An input that keeps its last value across activations (ADR 0013): a new value
+    /// replaces it, and its arrival alone does not trigger an activation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sticky: bool,
     /// Presentation metadata; the engine ignores it.
     #[serde(default)]
     pub description: Option<String>,
@@ -247,7 +271,7 @@ impl ValidationError {
         self
     }
     pub fn edge(mut self, edge: &Edge) -> Self {
-        self.edge = Some(edge.to.id().into());
+        self.edge = Some(edge.id().into());
         self.from = Some(edge.from.id().into());
         self.to = Some(edge.to.id().into());
         self
@@ -271,7 +295,7 @@ pub struct Bundle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<Value>,
 }
-/// Protocol 1 envelope; timestamp is Unix milliseconds.
+/// Event envelope (protocol 2, ADR 0003 and 0013); timestamp is Unix milliseconds.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Event {
     #[serde(rename = "type")]

@@ -119,7 +119,7 @@ class Server(unittest.TestCase):
 
     def test_run_input_validation_before_spawn(self):
         graph = self.push()
-        for inputs, kind in (({'generator.value':'bad'}, 'invalid-input'), ({'square.value':2}, 'multiple-writers'), ({'no.port':1}, 'unknown-port')):
+        for inputs, kind in (({'generator.value':'bad'}, 'invalid-input'), ({'square.value':2}, 'duplicate-input'), ({'no.port':1}, 'unknown-port')):
             status, response = self.request('POST', f'/graphs/{graph}/runs', {'inputs':inputs})
             self.assertEqual(status, 422, response)
             self.assertEqual(response['errors'][0]['error'], kind)
