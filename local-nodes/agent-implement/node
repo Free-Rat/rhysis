@@ -45,15 +45,19 @@ repository, issue = inputs["repository"].strip(), inputs["issue"]
 pr, feedback = inputs.get("pr"), inputs.get("feedback")
 if not REPOSITORY.match(repository):
     fail(f"repository must be owner/name, got {repository!r}")
-if issue < 1 or (pr is not None and pr < 1):
-    fail("issue and pr are positive numbers")
+if any(n is not None and (n != int(n) or n < 1) for n in (issue, pr)):
+    fail("issue and pr are positive whole numbers")
+# JSON may carry 7.0 for 7; paths and branch names need 7.
+issue, pr = int(issue), None if pr is None else int(pr)
 if (pr is None) != (feedback is None):
     fail("a follow-up run takes both pr and feedback; a first run takes neither")
 run = os.environ.get("RHYSIS_PARENT_RUN") or fail("no RHYSIS_PARENT_RUN: run this node in the engine")
 branch = f"agent/issue-{issue}"
 # Any reference to the issue in this repository, as Forgejo links it: "#7",
-# "Closes #7", "Refs #7", not "#70" or "other/repo#7".
-mentions = re.compile(rf"(?<![\w/#])#{issue}(?!\d)")
+# "Refs #7", "owner/name#7", ".../owner/name/issues/7"; not "#70" or "other/repo#7".
+repo = re.escape(repository)
+mentions = re.compile(rf"(?i)(?:(?<![\w/#.-])|(?<![\w.-]){repo})#{issue}(?!\d)"
+                      rf"|/{repo}/issues/{issue}(?!\d)")
 
 
 def for_issue(pull):
@@ -132,13 +136,16 @@ try:
     if git("rev-parse", "HEAD^{tree}", cwd=ours) != git("rev-parse", f"{done}^{{tree}}", cwd=ours):
         fail("adding the Rhysis-Run trailers changed the harness' tree; nothing pushed")
     head_sha = git("rev-parse", "HEAD", cwd=ours)
-    # The harness took a while: what was true before it ran may not be now.
-    if guard() != (base, head):
-        fail(f"PR #{pr} changed its branches during the run; nothing pushed")
     forgejo.git("fetch", "--quiet", "--no-tags", "origin",
                 f"+refs/heads/{base}:refs/remotes/origin/{base}", cwd=ours)
     base_sha = git("merge-base", f"origin/{base}", "HEAD", cwd=ours)
-    forgejo.git("push", "--quiet", "origin", f"HEAD:refs/heads/{head}", cwd=ours)
+    # The harness took a while: what was true before it ran may not be now.
+    if guard() != (base, head):
+        fail(f"PR #{pr} changed its branches during the run; nothing pushed")
+    # Only onto the branch as it was at the start (absent on a first run), so a
+    # push never undoes a deletion or a reset made meanwhile.
+    forgejo.git("push", "--quiet", f"--force-with-lease=refs/heads/{head}:{start if pr else ''}",
+                "origin", f"{head_sha}:refs/heads/{head}", cwd=ours)
     log(f"pushed {head} at {head_sha}")
     if pr is None:
         pr = forgejo.request("POST", f"{api}/pulls", {

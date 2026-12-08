@@ -26,7 +26,9 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_TIMEOUT = 3600
-GRACE_S = 5
+# Below the 5 s after which scripts/rhysis-local.py KILLs the node itself, so a
+# stopped node still gets to KILL its harness.
+GRACE_S = 3
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 # Variables that would point git at another repository than its working directory.
 GIT_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
@@ -75,24 +77,26 @@ class Harness:
         # Only the program name: a custom command's arguments may hold secrets.
         log(f"harness: {os.path.basename(self.command[0])} "
             f"({len(prompt)} bytes of prompt, {timeout} s deadline)")
-        process = subprocess.Popen(
-            self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=env, cwd=cwd, text=True, start_new_session=True,
-        )
         # The harness has its own group, so a signal to the node's group does
         # not reach it: the node passes it on (see `stopped`).
         handlers = {number: signal.signal(number, stopped) for number in STOP_SIGNALS}
+        process = None
         try:
+            process = subprocess.Popen(
+                self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=env, cwd=cwd, text=True, start_new_session=True,
+            )
             stdout, stderr = process.communicate(prompt, timeout=timeout)
         except subprocess.TimeoutExpired:
             stop_group(process)
             fail(f"harness timed out after {timeout} s; its process group was killed")
-        except BaseException:
-            stop_group(process)
-            raise
         finally:
-            for number, handler in handlers.items():
-                signal.signal(number, handler)
+            # Also after a normal exit: nothing the harness started outlives it.
+            if process is not None:
+                stop_group(process)
+            if signal.getsignal(signal.SIGTERM) is not signal.SIG_IGN:  # not stopping
+                for number, handler in handlers.items():
+                    signal.signal(number, handler)
         sys.stderr.write(stderr[-2000:])
         report_usage(stdout)
         if process.returncode:
@@ -103,14 +107,18 @@ class Harness:
 def stopped(number, _frame):
     """A stop signal: unwinds the node (a running harness' group is
     stopped on the way out, temporary clones removed) and exits non-zero."""
+    # A second signal must not cut that unwinding short.
+    for other in STOP_SIGNALS:
+        signal.signal(other, signal.SIG_IGN)
     sys.exit(f"stopped by {signal.Signals(number).name}")
 
 
 def stop_group(process):
     """TERM the whole group, so tools the harness started die with it; KILL
-    what is left after GRACE_S seconds."""
-    deadline, number = time.monotonic() + GRACE_S, signal.SIGTERM
-    while True:
+    what is left after GRACE_S seconds; give up after twice that (a zombie
+    nobody reaps)."""
+    started, number = time.monotonic(), signal.SIGTERM
+    while time.monotonic() < started + 2 * GRACE_S:
         process.poll()  # reap the leader, or its zombie keeps the group alive
         try:
             os.killpg(process.pid, number)
@@ -118,7 +126,7 @@ def stop_group(process):
             return
         if number == signal.SIGTERM:
             number = 0
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= started + GRACE_S:
             number = signal.SIGKILL
         time.sleep(0.05)
 
@@ -198,7 +206,7 @@ class Forgejo:
         """git with this host's credentials and no other helper. The helper reads
         the token file itself, so the token is in no argv or environment."""
         helper = ("!f() { test \"$1\" = get || return 0; echo username=rhysis; "
-                  f"printf 'password=%s\\n' \"$(cat \"${TOKEN_FILE}\")\"; }}; f")
+                  f"printf 'password=%s\\n' \"$(tr -d '\\r\\n' < \"${TOKEN_FILE}\")\"; }}; f")
         return git("-c", "credential.helper=", "-c", f"credential.{self.host}.helper={helper}",
                    *args, cwd=cwd, env={TOKEN_FILE: self._path})
 

@@ -173,7 +173,7 @@ The result has the form `{"port":"cowsay.text","data":"..."}`.
 
 Each invocation runs one DAG activation, and each node starts at most once.
 All required inputs must be available before it starts; optional inputs are
-declared with `"required": false`. Processes receive only their input records,
+declared with `"required": false`. On stdin, processes receive only their input records,
 plus their run ID and node name in `RHYSIS_PARENT_RUN` and `RHYSIS_PARENT_NODE`
 (ADR 0008).
 The invocation itself supplies the correlation context, so node messages need

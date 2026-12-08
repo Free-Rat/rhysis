@@ -544,8 +544,9 @@ class AgentNode(Overlay):
             with open(os.environ["STUB_ENV"], "a") as log:
                 log.write(json.dumps(sorted(os.environ)) + "\\n")
             if os.environ.get("STUB_SLEEP"):
-                # A child in the same process group, holding stdout open.
-                child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+                # A child in the same process group that ignores TERM, holding stdout open.
+                child = subprocess.Popen([sys.executable, "-c", "import signal, time; "
+                                          "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"])
                 with open(os.environ["STUB_PIDS"], "w") as pids:
                     pids.write(f"{os.getpid()} {child.pid}\\n")
                 time.sleep(60)
@@ -755,7 +756,7 @@ class AgentNode(Overlay):
         self.forgejo.pulls.pop(out["pr"])
         self.remote_git("update-ref", "-d", "refs/heads/agent/issue-7")
         # On page two: by its body only, then by its branch only.
-        for body, head in (("Refs #7.", None), ("No link.", "agent/issue-7")):
+        for body, head in (("Refs #7.", None), ("See O/R#7", None), ("No link.", "agent/issue-7")):
             with self.subTest(body=body):
                 self.forgejo.pulls[60] = self.pull(60, body, head)
                 result, _, events = self.agent("run-2")
