@@ -7,7 +7,12 @@
 //! Its identity is [`VmSpec::hash`], the SHA-256 of its canonical JSON, written
 //! `sha256:<hex>`.
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Error as _, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 /// The only schema version understood today. Part of the spec hash.
@@ -35,11 +40,23 @@ pub const MAX_PACKAGES: usize = 256;
 pub const MAX_ROLES: usize = 16;
 
 /// Transient or persistent VM. Only `worker` is implemented first.
+/// Deserialized from the bare string only, not serde's tagged map form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", try_from = "String")]
 pub enum VmKind {
     Worker,
     Service,
+}
+
+impl TryFrom<String> for VmKind {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        match s.as_str() {
+            "worker" => Ok(VmKind::Worker),
+            "service" => Ok(VmKind::Service),
+            _ => Err(format!("kind must be \"worker\" or \"service\", got {s:?}")),
+        }
+    }
 }
 
 impl VmKind {
@@ -51,18 +68,49 @@ impl VmKind {
     }
 }
 
+/// Deserializes `T` from a JSON object only. Serde's derived struct impls
+/// also take a positional array, a shape ADR 0010 does not define.
+fn object<'de, D, T>(deserializer: D, expecting: &'static str) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Object<T>(&'static str, PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str(self.0)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+    deserializer.deserialize_map(Object(expecting, PhantomData))
+}
+
 /// The executable and its argv. Args are never passed through a shell.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Entrypoint {
     pub path: String,
     pub args: Vec<String>,
 }
 
-/// The VM spec. Construct it by deserializing (which validates) or call
-/// [`VmSpec::validate`] on a hand-built value.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(try_from = "RawVmSpec")]
+impl<'de> Deserialize<'de> for Entrypoint {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            path: String,
+            args: Vec<String>,
+        }
+        let Raw { path, args } = object(deserializer, "an entrypoint object")?;
+        Ok(Entrypoint { path, args })
+    }
+}
+
+/// The VM spec. Construct it by deserializing (which validates; only a JSON
+/// object is accepted) or call [`VmSpec::validate`] on a hand-built value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct VmSpec {
     pub version: u32,
     pub kind: VmKind,
@@ -118,6 +166,13 @@ impl TryFrom<RawVmSpec> for VmSpec {
         };
         spec.validate()?;
         Ok(spec)
+    }
+}
+
+impl<'de> Deserialize<'de> for VmSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw: RawVmSpec = object(deserializer, "a VM spec object")?;
+        VmSpec::try_from(raw).map_err(D::Error::custom)
     }
 }
 
@@ -497,5 +552,62 @@ mod tests {
         assert_ne!(crate::graph_hash(&parsed), crate::graph_hash(&plain));
         doc["nodes"]["a"]["vm"]["bogus"] = 1.into();
         assert!(serde_json::from_value::<Document>(doc).is_err());
+    }
+
+    // ADR 0010 defines only the object shapes; serde's derived positional and
+    // externally tagged forms must not be accepted.
+    /// `json()` as a positional array in field order, the shape serde's
+    /// derived `Deserialize` would otherwise accept.
+    fn positional() -> serde_json::Value {
+        let fields = [
+            "version",
+            "kind",
+            "entrypoint",
+            "packages",
+            "vcpu",
+            "memMiB",
+            "diskMiB",
+            "deadlineS",
+            "network",
+            "roles",
+            "workspace",
+        ];
+        let v = json();
+        fields.iter().map(|f| v[f].clone()).collect()
+    }
+
+    #[test]
+    fn rejects_spec_as_array() {
+        let err = parse(positional()).unwrap_err();
+        assert!(err.to_string().contains("VM spec"), "{err}");
+    }
+
+    #[test]
+    fn rejects_entrypoint_as_array() {
+        rejects(|v| v["entrypoint"] = serde_json::json!([SH, ["--fast"]]));
+    }
+
+    #[test]
+    fn rejects_kind_as_tagged_map() {
+        rejects(|v| v["kind"] = serde_json::json!({"worker": null}));
+        rejects(|v| v["kind"] = serde_json::json!({"service": null}));
+    }
+
+    #[test]
+    fn document_with_array_vm_fails_naming_the_vm_spec() {
+        let node = serde_json::json!({
+            "version": 1,
+            "nodes": {"a": {"package": "square", "vm": positional()}}, "edges": []
+        });
+        let own = serde_json::json!({
+            "version": 1, "vm": positional(),
+            "nodes": {"a": {"package": "square"}}, "edges": []
+        });
+        for doc in [node, own] {
+            let Err(err) = serde_json::from_str::<Document>(&doc.to_string()) else {
+                panic!("accepted {doc}");
+            };
+            assert!(err.to_string().contains("VM spec"), "{err}");
+        }
     }
 }
