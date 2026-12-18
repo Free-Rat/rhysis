@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: experimental
 ---
 
 # Native cycles, sticky ports and event protocol 2
+
+> **Experimental.** This ADR and the code that implements it are exploratory: a working prototype to learn from and draw ideas from, not a finished implementation. Expect it to be redesigned or reimplemented before anything here is accepted.
 
 Supersedes in part ADR 0003 (edge IDs, the missing `activation` field, topological waves) and ADR 0009 (the consequence that bounded loops are unrolled in Nix). Agent work loops: write, review, retry. Unrolling a loop in Nix fixes the round count ahead of time and needs a carry rule for values from outside the loop. So the engine runs cycles itself, and every run uses one event protocol. rhysis has no production users, so there is no compatibility path for protocol 1.
 

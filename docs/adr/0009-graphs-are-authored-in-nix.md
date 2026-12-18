@@ -1,5 +1,5 @@
 ---
-status: accepted, superseded in part by ADR 0013
+status: accepted; experimental ADR 0013 proposes superseding parts
 ---
 
 # Graphs are authored in Nix; the graph document is their compiled form

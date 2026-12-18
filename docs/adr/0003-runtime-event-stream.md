@@ -1,5 +1,5 @@
 ---
-status: accepted, superseded in part by ADR 0013
+status: accepted; experimental ADR 0013 proposes superseding parts
 ---
 
 # Runtime events go to a separate JSON Lines stream
