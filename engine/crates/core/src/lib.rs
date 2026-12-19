@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn document_refuses_an_array() {
         assert_eq!(
-            array_error::<Document>(r#"[1, {}, []]"#),
+            array_error::<Document>(r#"[1, null, {"a": {"package": "square"}}, []]"#),
             "invalid type: sequence, expected a graph document object at line 1 column 0"
         );
     }
