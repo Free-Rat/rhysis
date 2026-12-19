@@ -27,8 +27,15 @@ import {
   vmSize,
 } from './vm'
 
-const examplesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'examples')
+const here = dirname(fileURLToPath(import.meta.url))
+const examplesDir = join(here, '..', 'public', 'examples')
 const readExample = (name: string) => JSON.parse(readFileSync(join(examplesDir, name), 'utf8'))
+/** VM specs the engine's tests (engine/crates/core/src/vm.rs) check as well. */
+const corpus: {
+  valid: Record<string, VmSpec>
+  invalid: Record<string, unknown>
+  invalidWorkerOverrides: Record<string, Record<string, unknown>>
+} = JSON.parse(readFileSync(join(here, '../../engine/crates/core/testdata/vm-specs.json'), 'utf8'))
 const vmBundle = parseBundle(readExample('vm.bundle.json'))
 const plainBundle = parseBundle(readExample('parallel.bundle.json'))
 
@@ -143,10 +150,6 @@ describe('a plain worker', () => {
     )
     expect(byField.packages.list).toEqual([])
     expect(byField.workspace.value).toBe('yes')
-  })
-
-  it('accepts a service as well as a worker', () => {
-    expect(spec({ kind: 'service' }).kind).toBe('service')
   })
 })
 
@@ -487,19 +490,18 @@ describe('an invalid vm as parsed', () => {
   })
 })
 
-describe('JSON shapes outside ADR 0010', () => {
-  it('refuses a positional spec, a positional entrypoint and a tagged kind', () => {
-    const base = rawSpec()
-    const entrypoint = base.entrypoint as { path: string; args: string[] }
-    for (const vm of [
-      Object.values(base),
-      rawSpec({ entrypoint: [entrypoint.path, entrypoint.args] }),
-      rawSpec({ kind: { worker: null } }),
-    ]) {
-      const parsed = parseVmSpec(vm)
-      expect(isInvalidVm(parsed)).toBe(true)
-      expect(isPrivileged(parsed)).toBe(true)
-    }
+describe('the VM spec corpus shared with the engine', () => {
+  it.each(Object.entries(corpus.valid))('accepts %s', (_, raw) => {
+    expect(valid(parseVmSpec(raw))).toEqual(raw)
+  })
+
+  const overrides = Object.entries(corpus.invalidWorkerOverrides).map(
+    ([name, fields]) => [name, { ...corpus.valid.worker, ...fields }] as const,
+  )
+  it.each([...Object.entries(corpus.invalid), ...overrides])('refuses %s', (_, raw) => {
+    const parsed = parseVmSpec(raw)
+    expect(isInvalidVm(parsed)).toBe(true)
+    expect(isPrivileged(parsed)).toBe(true)
   })
 })
 
@@ -640,14 +642,6 @@ describe('review round 6 edge cases', () => {
     expect(ok({ entrypoint: { path: BIN, args: Array.from({ length: 64 }, () => 'a') } })).toBe(true)
     expect(ok({ packages: Array.from({ length: 256 }, () => '/nix/store/00000000000000000000000000000000-p') })).toBe(true)
     expect(ok({ roles: Array.from({ length: 16 }, (_, i) => `r${i}`) })).toBe(true)
-  })
-
-  it('accepts each engine maximum and refuses one more', () => {
-    const maxima = { vcpu: 64, memMiB: 262_144, diskMiB: 1_048_576, deadlineS: 604_800 }
-    for (const [key, max] of Object.entries(maxima)) {
-      expect(isInvalidVm(parseVmSpec(rawSpec({ [key]: max })))).toBe(false)
-      expect(isInvalidVm(parseVmSpec(rawSpec({ [key]: max + 1 })))).toBe(true)
-    }
   })
 
   it('refuses a bundle that is not valid UTF-8, like the engine', () => {

@@ -64,16 +64,20 @@
               runHook postInstall
             '';
           };
-          ui = pkgs.buildNpmPackage {
+          ui = pkgs.buildNpmPackage rec {
             pname = "rhysis-ui";
             version = "0.1.0";
+            # Rooted at the repository so the tests can read the VM spec corpus
+            # they share with the engine; the build runs in ui/.
             src = pkgs.lib.fileset.toSource {
-              root = ./ui;
+              root = ./.;
               fileset = pkgs.lib.fileset.unions [
                 ./ui/package.json ./ui/package-lock.json ./ui/index.html
                 ./ui/tsconfig.json ./ui/vite.config.ts ./ui/src ./ui/public
+                ./engine/crates/core/testdata/vm-specs.json
               ];
             };
+            sourceRoot = "${src.name}/ui";
             npmDeps = self.packages.${system}.ui-deps.npmDeps;
             doCheck = true;
             checkPhase = "npm test";
