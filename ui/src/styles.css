@@ -1564,3 +1564,114 @@ summary::-webkit-details-marker {
     padding: 6px 8px;
   }
 }
+
+/* Package review (GET /catalog/{name}), loaded on request in the node inspector. */
+.package-review {
+  margin-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.tool-button.review-load {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--text);
+}
+
+.review-note {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin: 0 0 8px;
+}
+
+.review-warning,
+.review-warnings {
+  font-size: 12.5px;
+  color: var(--privileged);
+  margin: 0 0 8px;
+}
+
+.review-warnings {
+  padding-left: 18px;
+}
+
+.review-flag {
+  color: var(--privileged);
+}
+
+.review-part-body {
+  padding: 4px 0 8px;
+  color: var(--text);
+}
+
+.inspector h5 {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin: 12px 0 6px;
+}
+
+.review-interpreter,
+.review-env {
+  font-size: 12.5px;
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.path-list {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.copy-line {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.icon-button.copy-button {
+  height: 24px;
+  flex: none;
+  border: 1px solid var(--border-strong);
+}
+
+.code-view {
+  margin: 0 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-inset);
+  min-width: 0;
+}
+
+.code-view figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.code-view-title {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.code-view pre {
+  margin: 0;
+  padding: 10px;
+  max-height: min(60vh, 480px);
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+  tab-size: 4;
+}

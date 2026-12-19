@@ -1,20 +1,10 @@
-import { Fragment } from 'react'
 import { type Selection } from '../flow'
 import type { RunState, Transfer } from '../reducer'
-import {
-  type Bundle,
-  type JsonSchema,
-  type Port,
-  type InvalidVmSpec,
-  type VmDeclaration,
-  type VmSpec,
-  isInvalidVm,
-  edgeId,
-  endpointId,
-} from '../types'
-import { GRAPH_VM_HEADING_ID, isPrivileged, previewJson, privilegeReasons, vmFacts, vmSummaryLine } from '../vm'
-import { InvalidVmBadge, PrivilegedBadge } from './VmBadges'
+import { type Bundle, type JsonSchema, type Port, edgeId, endpointId } from '../types'
+import { GRAPH_VM_HEADING_ID } from '../vm'
 import { JsonBlock, formatTimestamp } from './JsonBlock'
+import { NodeInspector } from './NodeInspector'
+import { VmSection } from './VmSection'
 
 type Props = {
   bundle: Bundle
@@ -100,225 +90,6 @@ function TransferList({ transfers }: { transfers: Transfer[] }) {
   )
 }
 
-/**
- * A VM spec (ADR 0010) with every field in the ADR's order. A privileged spec
- * (a role, or a network other than `none`) is labelled in words, not only
- * marked by colour.
- */
-function VmSection({
-  vm,
-  title,
-  headingId,
-}: {
-  vm: VmDeclaration
-  title: string
-  headingId?: string
-}) {
-  const privileged = isPrivileged(vm)
-  return (
-    <div className={`vm-section ${privileged ? 'privileged privileged-edge' : 'plain'}`}>
-      <h4 id={headingId} tabIndex={headingId ? -1 : undefined}>
-        {title}{' '}
-        {privileged ? <PrivilegedBadge /> : <span className="topo-chip">no roles, no network</span>}
-        {isInvalidVm(vm) ? <> <InvalidVmBadge /></> : null}
-      </h4>
-      {isInvalidVm(vm) ? (
-        <p className="privileged-note">Marked privileged because the VM spec is invalid.</p>
-      ) : privileged ? (
-        <p className="privileged-note">May be given {privilegeReasons(vm).join(' and ')}.</p>
-      ) : null}
-      {isInvalidVm(vm) ? (
-        <InvalidVmDetail vm={vm} />
-      ) : (
-        <>
-          <p className="vm-summary">{vmSummaryLine(vm)}</p>
-          <details className="vm-more">
-            <summary>All fields</summary>
-            <VmFacts spec={vm} />
-          </details>
-        </>
-      )}
-    </div>
-  )
-}
-
-function InvalidVmDetail({ vm }: { vm: InvalidVmSpec }) {
-  return (
-    <>
-      <p className="invalid-vm-note">
-        This <code>vm</code> is not a valid VM spec, so no values are shown as if it were:
-      </p>
-      <ul className="invalid-vm-problems">
-        {vm.problems.map((problem, index) => (
-          <li key={index}>{problem}</li>
-        ))}
-      </ul>
-      <h4>as parsed</h4>
-      <pre className="json-block vm-raw">{previewJson(vm.raw ?? null)}</pre>
-    </>
-  )
-}
-
-function VmFacts({ spec }: { spec: VmSpec }) {
-  return (
-    <dl className="facts vm-facts">
-      {vmFacts(spec).map((fact) => (
-        <Fragment key={fact.field}>
-          <dt>
-            {fact.label}
-            {fact.label !== fact.field && !fact.field.startsWith(fact.label) ? (
-              <span className="vm-wire-name">{fact.field}</span>
-            ) : null}
-          </dt>
-          <dd>
-            {fact.list !== undefined ? (
-              fact.list.length === 0 ? (
-                <span className="muted">{fact.empty ?? 'empty'}</span>
-              ) : (
-                <ul className="vm-list">
-                  {fact.list.map((item, index) => (
-                    <li key={`${index}-${item}`}>
-                      {fact.code ? <code className="wrap">{item}</code> : item}
-                    </li>
-                  ))}
-                </ul>
-              )
-            ) : fact.code ? (
-              <code className="wrap">{fact.value}</code>
-            ) : (
-              fact.value
-            )}
-          </dd>
-        </Fragment>
-      ))}
-    </dl>
-  )
-}
-
-function NodeDetail({
-  bundle,
-  run,
-  nodeId,
-  onSelect,
-}: {
-  bundle: Bundle
-  run: RunState
-  nodeId: string
-  onSelect: Props['onSelect']
-}) {
-  const node = bundle.nodes[nodeId]
-  const state = run.nodes[nodeId]
-  if (!node) {
-    return (
-      <section className="inspector-section">
-        <h3>
-          <code>{nodeId}</code>
-        </h3>
-        <p className="muted">Unknown node: no bundle entry.</p>
-      </section>
-    )
-  }
-  const iface = node.interface
-  return (
-    <section className="inspector-section">
-      {iface.description ? <p className="description">{iface.description}</p> : null}
-      {state && state.status !== "pending" && state.status !== "ok" ? (
-        <p>
-          <span className={`status-chip status-${state.status}`}>{state.status}</span>
-        </p>
-      ) : null}
-      {node.vm ? <VmSection vm={node.vm} title="VM spec" /> : null}
-      <h4>inputs</h4>
-      <ul className="port-list">
-        {Object.entries(iface.inputs).map(([name, spec]) => {
-          const transfers = run.transfers[`${nodeId}.${name}`] ?? []
-          return (
-            <li key={name}>
-              <button
-                type="button"
-                className={`port-chip ${spec.required ? 'required' : 'optional'}`}
-                onClick={() => onSelect({ kind: 'input', nodeId, port: name })}
-              >
-                <span className="port-name">{name}</span>
-                <span className="muted">{spec.required ? 'required' : 'optional'}</span>
-                {transfers.length > 0 ? (
-                  <span className="count-badge">{transfers.length}</span>
-                ) : null}
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-      <h4>outputs</h4>
-      <ul className="port-list">
-        {Object.entries(iface.outputs).map(([name, spec]) => {
-          let count = 0
-          for (const edge of bundle.graph.edges) {
-            if (endpointId(edge.from) === `${nodeId}.${name}`) {
-              count += (run.transfers[edgeId(edge)] ?? []).length
-            }
-          }
-          return (
-            <li key={name}>
-              <button
-                type="button"
-                className={`port-chip ${spec.required ? 'required' : 'optional'}`}
-                onClick={() => onSelect({ kind: 'output', nodeId, port: name })}
-              >
-                <span className="port-name">{name}</span>
-                <span className="muted">{spec.required ? 'required' : 'optional'}</span>
-                {count > 0 ? <span className="count-badge">{count}</span> : null}
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-      {state && state.logs.length > 0 ? (
-        <>
-          <h4>node log</h4>
-          <div className="log-lines">
-            {state.logs.map((line, index) => (
-              <div key={index} className="log-line">
-                {line}
-              </div>
-            ))}
-          </div>
-        </>
-      ) : null}
-      {state?.error ? (
-        <>
-          <h4>error</h4>
-          <JsonBlock value={state.error} className="error-block" />
-        </>
-      ) : null}
-      {state?.reason ? (
-        <p className="muted">
-          skipped: {state.reason}
-        </p>
-      ) : null}
-      <details className="more">
-        <summary>Details</summary>
-        <dl className="facts">
-          <dt>node</dt>
-          <dd><code>{nodeId}</code></dd>
-          <dt>package</dt>
-          <dd><code>{node.package}</code></dd>
-          <dt>hash</dt>
-          <dd><code className="wrap">{node.hash}</code></dd>
-          <dt>protocol</dt>
-          <dd>{iface.protocol}, {iface.execution}</dd>
-          {iface.category ? (
-            <>
-              <dt>category</dt>
-              <dd>{iface.category}</dd>
-            </>
-          ) : null}
-        </dl>
-      </details>
-    </section>
-  )
-}
-
 function EdgeDetail({
   bundle,
   run,
@@ -375,7 +146,7 @@ export function Inspector({ bundle, run, selection, onSelect, onClose, summary }
   let body: React.ReactNode
   switch (selection?.kind) {
     case 'node':
-      body = <NodeDetail bundle={bundle} run={run} nodeId={selection.nodeId} onSelect={onSelect} />
+      body = <NodeInspector bundle={bundle} run={run} nodeId={selection.nodeId} onSelect={onSelect} />
       break
     case 'edge':
       body = <EdgeDetail bundle={bundle} run={run} edgeKey={selection.edgeId} />
