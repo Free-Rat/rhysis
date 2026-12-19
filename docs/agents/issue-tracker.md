@@ -63,8 +63,9 @@ readable without opening every issue.
 | Drop the edge | `scripts/forgejo-api.sh DELETE issues/12/dependencies '{"index":7,"owner":"Free-Rat","repo":"rhysis"}'` |
 
 The body is a full `IssueMeta`: `index` **plus** `owner` and `repo`. Sending
-`{"index":7}` alone fails with `IsErrRepoNotExist` (it resolves repo id 0), and the
-POST returns that error with a 200-ish shape, so always verify with a follow-up `GET`.
+`{"index":7}` alone fails with `IsErrRepoNotExist` (it resolves repo id 0). The
+script exits non-zero on an HTTP error and prints the server's message; still
+verify a batch of edges with a follow-up `GET`.
 
 The path issue is the **dependent**: `POST issues/12/dependencies {"index":7,...}`
 reads "12 depends on 7", i.e. **7 blocks 12**. Getting this backwards inverts
@@ -135,4 +136,5 @@ is only needed on a new machine.
 `scripts/forgejo-api.sh` selects its token by **matching the host**, not by
 taking the first login in the file, so the other instance's token cannot be
 used here by accident. It honours `FORGEJO_HOST`, `FORGEJO_REPO` and
-`TEA_CONFIG`; `scripts/tea.sh` honours none of them.
+`TEA_CONFIG`; `scripts/tea.sh` honours none of them. Token handling, exit
+status and read-only callers are described in the script's header.
