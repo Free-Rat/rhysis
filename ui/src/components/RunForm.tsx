@@ -5,6 +5,8 @@ import { unconnectedInputs } from '../types'
 
 type Props = {
   bundle: Bundle
+  draft: Record<string, string>
+  onDraft: (draft: Record<string, string>) => void
   onSubmit: (inputs: Record<string, JsonValue>) => void
   submitting: boolean
   error?: string
@@ -102,16 +104,14 @@ function FieldEditor({
   )
 }
 
-export function RunForm({ bundle, onSubmit, submitting, error }: Props) {
+export function RunForm({ bundle, draft, onDraft, onSubmit, submitting, error }: Props) {
   const fields = useMemo(
     () => buildFields(bundle, unconnectedInputs(bundle)),
     [bundle],
   )
-  const [raws, setRaws] = useState<Record<string, string>>(() => {
-    const initial: Record<string, string> = {}
-    for (const field of fields) initial[field.key] = defaultRaw(field)
-    return initial
-  })
+  const raws = Object.fromEntries(
+    fields.map((field) => [field.key, draft[field.key] ?? defaultRaw(field)]),
+  )
   const [errors, setErrors] = useState<Record<string, string>>({})
 
   const handleSubmit = () => {
@@ -149,7 +149,7 @@ export function RunForm({ bundle, onSubmit, submitting, error }: Props) {
           field={field}
           raw={raws[field.key] ?? ''}
           error={errors[field.key]}
-          onChange={(raw) => setRaws((previous) => ({ ...previous, [field.key]: raw }))}
+          onChange={(raw) => onDraft({ ...draft, [field.key]: raw })}
         />
       ))}
       <button

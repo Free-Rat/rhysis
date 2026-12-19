@@ -17,7 +17,7 @@ export type Positions = Record<string, Position>
  * border, a fixed-height header box, the port rows with their padding, the VM
  * rows (vm.ts), and the bottom border.
  *
- * HEADER_HEIGHT = HEAD_BOX + 2 * CARD_BORDER (75 + 3 = 78). Port rows and
+ * HEADER_HEIGHT = HEAD_BOX + 2 * CARD_BORDER. Port rows and
  * their handles are both placed from the card's inner (padding) edge: the
  * rows start after HEAD_BOX + PORTS_PADDING_TOP, and portTop() puts handle i
  * at HEADER_HEIGHT + i * PORT_ROW + PORT_ROW / 2. With PORTS_PADDING_TOP =
@@ -27,10 +27,10 @@ export type Positions = Record<string, Position>
  * rows = HEADER_HEIGHT + rows * PORT_ROW + 10 + VM rows. PORT_ROW reaches
  * CSS as --port-row, set on each card.
  */
-export const NODE_WIDTH = 248
-export const CARD_BORDER = 1.5
-export const PORT_ROW = 22
-export const HEADER_HEIGHT = 78
+export const NODE_WIDTH = 236
+export const CARD_BORDER = 1
+export const PORT_ROW = 26
+export const HEADER_HEIGHT = 60
 /** The header box inside the top border. */
 export const HEAD_BOX = HEADER_HEIGHT - 2 * CARD_BORDER
 export const PORTS_PADDING_TOP = 2 * CARD_BORDER

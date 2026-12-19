@@ -12,7 +12,7 @@ import {
   edgeId,
   endpointId,
 } from '../types'
-import { GRAPH_VM_HEADING_ID, isPrivileged, previewJson, privilegeReasons, vmFacts } from '../vm'
+import { GRAPH_VM_HEADING_ID, isPrivileged, previewJson, privilegeReasons, vmFacts, vmSummaryLine } from '../vm'
 import { InvalidVmBadge, PrivilegedBadge } from './VmBadges'
 import { JsonBlock, formatTimestamp } from './JsonBlock'
 
@@ -21,6 +21,8 @@ type Props = {
   run: RunState
   selection: Selection
   onSelect: (selection: Selection) => void
+  onClose: () => void
+  summary: React.ReactNode
 }
 
 function PortDetail({
@@ -125,7 +127,17 @@ function VmSection({
       ) : privileged ? (
         <p className="privileged-note">May be given {privilegeReasons(vm).join(' and ')}.</p>
       ) : null}
-      {isInvalidVm(vm) ? <InvalidVmDetail vm={vm} /> : <VmFacts spec={vm} />}
+      {isInvalidVm(vm) ? (
+        <InvalidVmDetail vm={vm} />
+      ) : (
+        <>
+          <p className="vm-summary">{vmSummaryLine(vm)}</p>
+          <details className="vm-more">
+            <summary>All fields</summary>
+            <VmFacts spec={vm} />
+          </details>
+        </>
+      )}
     </div>
   )
 }
@@ -192,7 +204,7 @@ function NodeDetail({
   bundle: Bundle
   run: RunState
   nodeId: string
-  onSelect: (selection: Selection) => void
+  onSelect: Props['onSelect']
 }) {
   const node = bundle.nodes[nodeId]
   const state = run.nodes[nodeId]
@@ -209,36 +221,12 @@ function NodeDetail({
   const iface = node.interface
   return (
     <section className="inspector-section">
-      <h3>
-        {iface.label ?? nodeId} <span className={`status-chip status-${state?.status ?? 'pending'}`}>{state?.status ?? 'pending'}</span>
-      </h3>
       {iface.description ? <p className="description">{iface.description}</p> : null}
-      <dl className="facts">
-        <dt>node id</dt>
-        <dd>
-          <code>{nodeId}</code>
-        </dd>
-        <dt>package</dt>
-        <dd>
-          <code>{node.package}</code>
-        </dd>
-        <dt>package hash</dt>
-        <dd>
-          <code className="wrap">{node.hash}</code>
-        </dd>
-        <dt>interface</dt>
-        <dd>
-          protocol {iface.protocol} · execution <code>{iface.execution}</code>
-        </dd>
-        {iface.category ? (
-          <>
-            <dt>category</dt>
-            <dd>
-              <code>{iface.category}</code>
-            </dd>
-          </>
-        ) : null}
-      </dl>
+      {state && state.status !== "pending" && state.status !== "ok" ? (
+        <p>
+          <span className={`status-chip status-${state.status}`}>{state.status}</span>
+        </p>
+      ) : null}
       {node.vm ? <VmSection vm={node.vm} title="VM spec" /> : null}
       <h4>inputs</h4>
       <ul className="port-list">
@@ -308,6 +296,25 @@ function NodeDetail({
           skipped: {state.reason}
         </p>
       ) : null}
+      <details className="more">
+        <summary>Details</summary>
+        <dl className="facts">
+          <dt>node</dt>
+          <dd><code>{nodeId}</code></dd>
+          <dt>package</dt>
+          <dd><code>{node.package}</code></dd>
+          <dt>hash</dt>
+          <dd><code className="wrap">{node.hash}</code></dd>
+          <dt>protocol</dt>
+          <dd>{iface.protocol}, {iface.execution}</dd>
+          {iface.category ? (
+            <>
+              <dt>category</dt>
+              <dd>{iface.category}</dd>
+            </>
+          ) : null}
+        </dl>
+      </details>
     </section>
   )
 }
@@ -351,7 +358,7 @@ function EdgeDetail({
         </dd>
         <dt>schema</dt>
         <dd>
-          <code>{spec?.schema ?? '—'}</code>
+          <code>{spec?.schema ?? 'unknown'}</code>
         </dd>
         <dt>transferred</dt>
         <dd>{transfers.length}×</dd>
@@ -364,7 +371,7 @@ function EdgeDetail({
   )
 }
 
-export function Inspector({ bundle, run, selection, onSelect }: Props) {
+export function Inspector({ bundle, run, selection, onSelect, onClose, summary }: Props) {
   let body: React.ReactNode
   switch (selection?.kind) {
     case 'node':
@@ -401,36 +408,42 @@ export function Inspector({ bundle, run, selection, onSelect }: Props) {
     }
     default:
       body = (
-        <section className="inspector-section">
-          <h3>graph</h3>
-          <dl className="facts">
-            <dt>graph hash</dt>
-            <dd>
-              <code className="wrap">{bundle.hash}</code>
-            </dd>
-            <dt>nodes</dt>
-            <dd>{Object.keys(bundle.graph.nodes).length}</dd>
-            <dt>edges</dt>
-            <dd>{bundle.graph.edges.length}</dd>
-            <dt>schemas</dt>
-            <dd>{Object.keys(bundle.schemas).length}</dd>
-          </dl>
+        <>
           {bundle.graph.vm ? (
-            <VmSection vm={bundle.graph.vm} title="graph VM" headingId={GRAPH_VM_HEADING_ID} />
+            <section className="panel-section">
+              <VmSection vm={bundle.graph.vm} title="graph VM" headingId={GRAPH_VM_HEADING_ID} />
+            </section>
           ) : null}
-          <p className="muted empty-note">
-            Select a node, port or edge on the canvas to inspect its interface, schema and
-            payloads.
-          </p>
-        </section>
+          {summary}
+        </>
       )
   }
+  const heading =
+    selection?.kind === 'node'
+      ? (bundle.nodes[selection.nodeId]?.interface.label ?? selection.nodeId)
+      : selection?.kind === 'edge'
+        ? 'Connection'
+        : selection
+          ? 'Port'
+          : bundle.graph.vm
+            ? "Run and graph VM"
+            : run.outputs.length > 0
+              ? "Result"
+              : "Run"
   // `nokey`: React Flow leaves keys alone in here (its Space-to-pan would
   // otherwise stop Space from scrolling the inspector).
-  // Focusable, so the keyboard can scroll it.
   return (
-    <aside className="inspector nokey" tabIndex={0} aria-label="Inspector">
-      {body}
+    <aside className="inspector nokey" aria-label="Details">
+      <header className="panel-head">
+        <strong>{heading}</strong>
+        <button type="button" className="icon-button" aria-label="Close details" title="Close" onClick={onClose}>
+          ×
+        </button>
+      </header>
+      {/* Focusable, so the keyboard can scroll it. */}
+      <div className="panel-body" tabIndex={0} role="region" aria-label="Details content">
+        {body}
+      </div>
     </aside>
   )
 }

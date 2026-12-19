@@ -4,7 +4,7 @@
  * join/branch marked; edges carry transfer state for the replay animation.
  */
 
-import type { Edge as FlowEdge, Node as FlowNode } from '@xyflow/react'
+import { MarkerType, type Edge as FlowEdge, type Node as FlowNode } from '@xyflow/react'
 import { HEADER_HEIGHT, PORT_ROW, type Positions, nodeSize } from './layout'
 import type { RunState } from './reducer'
 import {
@@ -188,6 +188,7 @@ export function buildFlowElements(
       sourceHandle: edge.from[1],
       targetHandle: edge.to[1],
       type: 'smoothstep',
+      markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: '#4a4a52' },
       animated: flashEdges.has(id),
       className: [
         transfers.length > 0 ? 'edge-transferred' : '',
@@ -211,34 +212,6 @@ export function buildFlowElements(
   })
 
   return { nodes, edges }
-}
-
-export function nodeListRows(bundle: Bundle, run: RunState): {
-  nodeId: string
-  label: string
-  status: string
-  logCount: number
-  join: boolean
-  branch: boolean
-  vm: boolean
-  privileged: boolean
-}[] {
-  return Object.entries(bundle.graph.nodes).map(([nodeId]) => {
-    const iface = bundle.nodes[nodeId]?.interface
-    const vm = bundle.nodes[nodeId]?.vm
-    const inputs = Object.values(iface?.inputs ?? {})
-    const outputs = Object.values(iface?.outputs ?? {})
-    return {
-      nodeId,
-      label: iface?.label ?? nodeId,
-      status: run.nodes[nodeId]?.status ?? 'pending',
-      logCount: run.nodes[nodeId]?.logs.length ?? 0,
-      join: inputs.filter((port) => port.required).length > 1,
-      branch: outputs.length > 1,
-      vm: vm !== undefined,
-      privileged: isPrivileged(vm),
-    }
-  })
 }
 
 /** The canvas node's accessible name: its label, and its VM and privileged state. */

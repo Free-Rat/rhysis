@@ -79,9 +79,9 @@ export async function checkNoVmMarks({ page, check }) {
   check('a document without vm shows no VM marks', vmMarks === 0, `got ${vmMarks}`)
 }
 
-/** The VM demo: cards, node list, graph VM chip, inspector, narrow breakpoint. */
+/** The VM demo: cards, graph VM chip, inspector, narrow breakpoint. */
 export async function checkVmSpecs(ctx) {
-  const { page, base, check, shot, example, shotsDir, cardGeometry, checkGeometry, declaredPorts } =
+  const { page, base, check, shot, openDetails, example, shotsDir, cardGeometry, checkGeometry, declaredPorts } =
     ctx
   await page.goto(`${base}/graphs/vm-demo/view`, { waitUntil: 'networkidle0' })
   await page.waitForSelector('.node-card[data-node-id="agent"]')
@@ -106,18 +106,22 @@ export async function checkVmSpecs(ctx) {
     JSON.stringify(cards.check),
   )
   check(
-    'a node privileged by role is labelled, hatched and shows its role and network',
+    'a node privileged by role is labelled and hatched, with one quiet size row (grants are in the inspector)',
     Boolean(cards.agent?.privileged && cards.agent.labelled && cards.agent.hatched) &&
-      cards.agent.vm.includes('majtek') &&
-      cards.agent.vm.includes('none'),
+      cards.agent.vm.includes('vCPU') &&
+      !cards.agent.vm.includes('majtek'),
     JSON.stringify(cards.agent),
   )
   check(
-    'a node privileged by network only is labelled and shows its network and no roles',
-    Boolean(cards.checkout?.privileged && cards.checkout.labelled) &&
-      cards.checkout.vm.includes('forgejo') &&
-      cards.checkout.vm.includes('no roles'),
+    'a node privileged by network only is labelled',
+    Boolean(cards.checkout?.privileged && cards.checkout.labelled),
     JSON.stringify(cards.checkout),
+  )
+  check(
+    'every VM footer is a single row',
+    (await page.$$eval('.node-vm', (els) => els.map((el) => el.querySelectorAll('.node-vm-row').length))).every(
+      (rows) => rows === 1,
+    ),
   )
   check(
     'a node without vm in the same graph has no VM badge',
@@ -125,8 +129,11 @@ export async function checkVmSpecs(ctx) {
     JSON.stringify(cards.report),
   )
   checkGeometry('VM demo', await cardGeometry(page), declaredPorts(example('vm.bundle.json')))
-  await checkVisible(ctx, 'node list VM labels are fully visible', '.node-list .node-row .topo-chip', '.node-row', 6)
-  await checkVisible(ctx, 'legend VM labels are fully visible', '.node-list .legend .topo-chip', '.legend', 4)
+  await page.click('.legend-wrap .icon-button')
+  await page.waitForSelector('.legend-pop')
+  await checkVisible(ctx, 'legend VM labels are fully visible', '.legend-pop .topo-chip', '.legend-pop', 4)
+  await page.click('.legend-wrap .icon-button')
+  check('the legend closes on a second click', (await page.$('.legend-pop')) === null)
   const ariaLabels = await page.$$eval('.react-flow__node', (els) =>
     Object.fromEntries(els.map((el) => [el.getAttribute('data-id'), el.getAttribute('aria-label')])),
   )
@@ -191,6 +198,9 @@ export async function checkVmSpecs(ctx) {
       graphChip.name.endsWith(': show the spec in the inspector'),
     JSON.stringify(graphChip),
   )
+  check('the VM demo opens with the panel closed', (await page.$('.inspector')) === null)
+  await page.click('.graph-vm-chip')
+  await page.waitForSelector('.inspector')
   const graphInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
   // The args row: the dd after the dt whose text starts with "args".
   const graphArgs = await page.$$eval('.inspector .vm-facts dt', (dts) => {
@@ -245,14 +255,16 @@ export async function checkVmSpecs(ctx) {
   await page.setViewport({ width: 1680, height: 420 })
   await page.click('.graph-vm-chip')
   await page.waitForFunction(() => document.activeElement?.id === 'graph-vm-heading')
+  // The VM table is collapsed ("All fields"); open it so the panel has to scroll.
+  await openDetails(page, '.inspector details.vm-more')
   await recordKeyDefaults(page)
-  const scrollable = await page.$eval('.inspector', (el) => el.scrollHeight > el.clientHeight)
-  await page.$eval('.inspector', (el) => {
+  const scrollable = await page.$eval('.inspector .panel-body', (el) => el.scrollHeight > el.clientHeight)
+  await page.$eval('.inspector .panel-body', (el) => {
     el.scrollTop = 0
   })
   await page.keyboard.press('End')
   await new Promise((resolve) => setTimeout(resolve, 300))
-  const scrolledTo = await page.$eval('.inspector', (el) => el.scrollTop)
+  const scrolledTo = await page.$eval('.inspector .panel-body', (el) => el.scrollTop)
   await page.keyboard.press('Home')
   await page.keyboard.press('Space')
   const keys = await page.evaluate(() => window.__keys)
@@ -286,6 +298,11 @@ export async function checkVmSpecs(ctx) {
   await page.waitForFunction(() =>
     document.querySelector('.inspector')?.textContent?.includes('VM spec'),
   )
+  check(
+    'the inspector shows a node VM as a one-line summary, with the fields collapsed',
+    (await page.$eval('.inspector .vm-summary', (el) => el.textContent ?? '')).includes('2 vCPU') &&
+      (await page.$eval('.inspector details.vm-more', (el) => el.open)) === false,
+  )
   const checkInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
   check(
     'the inspector shows diskMiB 0 as the read-only store, with converted labels',
@@ -308,6 +325,18 @@ export async function checkVmSpecs(ctx) {
       agentInspector.includes('"--max-turns"') &&
       agentInspector.includes('privileged'),
   )
+  await page.click('.node-card[data-node-id="checkout"] .node-head')
+  await page.waitForFunction(() =>
+    document.querySelector('.inspector')?.textContent?.includes('forgejo'),
+  )
+  check(
+    'the inspector shows the network grant of a node privileged by network only',
+    (await page.$eval('.inspector .vm-summary', (el) => el.textContent ?? '')).includes('network forgejo'),
+  )
+  await page.click('.node-card[data-node-id="agent"] .node-head')
+  await page.waitForFunction(() =>
+    document.querySelector('.inspector')?.textContent?.includes('majtek'),
+  )
   await shot(page, '10-vm-inspector.png')
 
   // Narrow breakpoint, with a layout sidecar loaded: labels stay visible, and
@@ -315,8 +344,10 @@ export async function checkVmSpecs(ctx) {
   await page.setViewport({ width: 1000, height: 900 })
   await page.goto(`${base}/graphs/vm-demo/view`, { waitUntil: 'networkidle0' })
   await page.waitForSelector('.node-card[data-node-id="agent"]')
-  await checkVisible(ctx, 'at the narrow breakpoint, node list VM labels stay fully visible', '.node-list .node-row .topo-chip', '.node-row', 6)
-  await checkVisible(ctx, 'at the narrow breakpoint, legend VM labels stay fully visible', '.node-list .legend .topo-chip', '.legend', 4)
+  await page.click('.legend-wrap .icon-button')
+  await page.waitForSelector('.legend-pop')
+  await checkVisible(ctx, 'at the narrow breakpoint, legend VM labels stay fully visible', '.legend-pop .topo-chip', '.legend-pop', 4)
+  await page.click('.legend-wrap .icon-button')
   mkdirSync(shotsDir, { recursive: true })
   const sidecarFile = join(shotsDir, 'vm-demo.layout.json')
   writeFileSync(sidecarFile, JSON.stringify({ checkout: { x: 0, y: 0 } }))
@@ -370,7 +401,7 @@ export async function checkVmSpecs(ctx) {
  * title and package name.
  */
 export async function checkVmStress(ctx) {
-  const { page, base, check, shot, state, shotsDir, cardGeometry, checkGeometry, declaredPorts } = ctx
+  const { page, base, check, shot, openDetails, state, shotsDir, cardGeometry, checkGeometry, declaredPorts } = ctx
   const stressSpec = {
     version: 1,
     kind: 'worker',
@@ -493,41 +524,52 @@ export async function checkVmStress(ctx) {
   const stressCards = await cardGeometry(page)
   checkGeometry('stress bundle (16 ports, long labels, invalid spec, no vm)', stressCards, declaredPorts(stress))
   check(
-    'the 16-port VM card is modelled with every port and both VM rows',
-    stressCards.find((card) => card.id === wide)?.modelled === 78 + 16 * 22 + 10 + 49,
+    'the 16-port VM card is modelled with every port and its one VM row',
+    // HEADER_HEIGHT 60 + 16 rows of 26 + 10 footer + VM row (1 border + 2*2 padding + 22).
+    stressCards.find((card) => card.id === wide)?.modelled === 60 + 16 * 26 + 10 + 27,
     JSON.stringify(stressCards),
   )
   const wideFooter = await page.$eval(`.node-card[data-node-id="${wide}"] .node-vm`, (footer) => {
-    const more = footer.querySelector('.vm-grant-more')
-    const r = more?.getBoundingClientRect()
+    const size = footer.querySelector('.vm-size')
+    const r = size?.getBoundingClientRect()
     const f = footer.getBoundingClientRect()
     return {
       text: footer.textContent,
-      more: more?.textContent,
-      moreVisible: Boolean(
-        r && r.width > 0 && r.left >= f.left && r.right <= f.right && more.scrollWidth <= more.clientWidth,
+      rows: footer.querySelectorAll('.node-vm-row').length,
+      size: size?.textContent,
+      sizeVisible: Boolean(
+        r && r.width > 0 && r.left >= f.left && r.right <= f.right && size.scrollWidth <= size.clientWidth,
       ),
     }
   })
   check(
-    'the privileged label survives big values, and the +2 role count stays visible',
-    wideFooter.text.includes('privileged') && wideFooter.more === '+2' && wideFooter.moreVisible,
+    'the privileged label and the full size text survive big values in the single VM row',
+    wideFooter.text.includes('privileged') &&
+      wideFooter.rows === 1 &&
+      wideFooter.size.includes('16 vCPU') &&
+      wideFooter.sizeVisible,
     JSON.stringify(wideFooter),
   )
   const plainHead = await page.$eval('.node-card[data-node-id="plain"]', (card) => {
     const title = card.querySelector('.node-title')
+    const titleRect = title.getBoundingClientRect()
+    const headRect = card.querySelector('.node-head').getBoundingClientRect()
     const pkg = card.querySelector('.node-package')
     const lineHeight = parseFloat(getComputedStyle(title).lineHeight)
     return {
       lines: Math.round(title.clientHeight / lineHeight),
+      truncated: title.scrollWidth > title.clientWidth,
+      inHead: titleRect.right <= headRect.right + 0.5,
       titleAttr: title.getAttribute('title'),
       packageAttr: pkg.getAttribute('title'),
       packageOneLine: pkg.clientHeight <= parseFloat(getComputedStyle(pkg).lineHeight) + 1,
     }
   })
   check(
-    'a VM-free card wraps a long title to two lines and keeps the full title and package in tooltips',
-    plainHead.lines === 2 &&
+    'a VM-free card truncates a long title to one line inside the header and keeps the full title and package in tooltips',
+    plainHead.lines === 1 &&
+      plainHead.truncated &&
+      plainHead.inHead &&
       plainHead.titleAttr === plainLabel &&
       plainHead.packageAttr === `${plainPackage} · h4` &&
       plainHead.packageOneLine,
@@ -535,42 +577,16 @@ export async function checkVmStress(ctx) {
   )
   const skippedVm = await effectiveOpacity(page, '.node-card[data-node-id="skipper"] .node-vm .privileged-chip')
   const skippedHead = await effectiveOpacity(page, '.node-card[data-node-id="skipper"] .node-title')
+  const okHead = await effectiveOpacity(page, `.node-card[data-node-id="${wide}"] .node-title`)
   check(
-    'a skipped card dims its header but keeps the privileged label at full opacity',
-    skippedVm === 1 && skippedHead < 1,
-    `vm=${skippedVm} head=${skippedHead}`,
+    'a skipped card is dimmed as a whole (privileged label included, still dimmed only to a readable level) while an ok card is not',
+    skippedVm === skippedHead && skippedHead < 1 && skippedHead >= 0.5 && okHead === 1,
+    `vm=${skippedVm} head=${skippedHead} ok=${okHead}`,
   )
-  const listRows = async () =>
-    page.evaluate((id) => {
-      const list = document.querySelector('.node-list')
-      const row = [...document.querySelectorAll('.node-row')].find((el) =>
-        el.textContent.includes(id),
-      )
-      const label = row.querySelector('.node-row-label').getBoundingClientRect()
-      return {
-        labelShare: label.width / row.getBoundingClientRect().width,
-        listOverflow: list.scrollWidth - list.clientWidth,
-        badges: [...row.querySelectorAll('.node-row-badges > *')].map((el) => el.textContent),
-      }
-    }, wide)
-  const wideRow = await listRows()
-  await checkVisible(ctx, 'stress: node list labels fully visible', '.node-list .node-row .topo-chip, .node-list .node-row .count-badge', '.node-row', 10)
+  // The node list is gone; the cards must stay intact at the narrow breakpoint too.
   await page.setViewport({ width: 1000, height: 900 })
-  await new Promise((resolve) => setTimeout(resolve, 200))
-  const narrowWideRow = await listRows()
-  await checkVisible(ctx, 'stress, narrow: node list labels fully visible', '.node-list .node-row .topo-chip, .node-list .node-row .count-badge', '.node-row', 10)
-  check(
-    'a row with every badge (join, branch, log, privileged, VM) keeps most of its width for the label, at both widths',
-    [wideRow, narrowWideRow].every(
-      (row) =>
-        row.labelShare >= 0.5 &&
-        row.listOverflow <= 0 &&
-        ['join', 'branch', '1 log', 'privileged', 'VM'].every((badge) =>
-          row.badges.some((text) => text.includes(badge)),
-        ),
-    ),
-    JSON.stringify({ wideRow, narrowWideRow }),
-  )
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  checkGeometry('stress bundle at 1000 px', await cardGeometry(page), declaredPorts(stress))
   // A long title (the file name) truncates; the graph VM chip next to it keeps
   // its privileged label and badge whole.
   const headerFit = () =>
@@ -584,7 +600,7 @@ export async function checkVmStress(ctx) {
         chip.top >= bar.top - 0.5 &&
         chip.bottom <= bar.bottom + 0.5
       const title = document.querySelector('.top-title strong')
-      const badges = [...document.querySelectorAll('.graph-vm-chip > .topo-chip')].map((el) => {
+      const badges = [...document.querySelectorAll('.graph-vm-chip > .topo-chip, .graph-vm-chip > .vm-size')].map((el) => {
         const r = el.getBoundingClientRect()
         return {
           text: el.textContent,
@@ -607,6 +623,31 @@ export async function checkVmStress(ctx) {
           header.badges.every((badge) => badge.inside && badge.whole),
       ),
     JSON.stringify({ wideHeader, narrowHeader }),
+  )
+  // Below 900 px the chip drops the size but keeps "graph VM" (a plain one has nothing else).
+  await page.setViewport({ width: 860, height: 900 })
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  const tinyChip = await page.$eval('.graph-vm-chip .vm-size', (el) => ({
+    shown: el.getBoundingClientRect().width > 0 ? el.innerText.trim() : '',
+  }))
+  await page.setViewport({ width: 390, height: 844 })
+  await page.click('.graph-vm-chip')
+  await page.waitForSelector('.inspector')
+  const sheet = await page.evaluate(() => {
+    const panel = document.querySelector('.inspector').getBoundingClientRect()
+    const replay = document.querySelector('.replay-bar').getBoundingClientRect()
+    const header = document.querySelector('.top-bar')
+    return panel.left >= 0 && panel.right <= innerWidth && panel.bottom <= replay.top &&
+      panel.top > innerHeight / 3 && header.scrollWidth <= innerWidth
+  })
+  check('on a phone the details sheet clears replay and the header fits', sheet)
+  await shot(page, '13-bottom-sheet.png')
+  await page.setViewport({ width: 1680, height: 1000 })
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  check(
+    'at 860 px the graph VM chip still reads "graph VM", without its size',
+    tinyChip.shown === 'graph VM',
+    JSON.stringify(tinyChip),
   )
   const brokenFooter = await page.$eval('.node-card[data-node-id="broken"] .node-vm', (el) => el.textContent)
   check(
@@ -642,6 +683,8 @@ export async function checkVmStress(ctx) {
     {},
     wide,
   )
+  await page.waitForFunction(() => document.querySelector('.inspector')?.textContent?.includes('VM spec'))
+  await openDetails(page, '.inspector details.vm-more')
   const argsText = await page.$eval('.inspector', (el) => el.innerText)
   check(
     'args keep doubled spaces and empty values visible in the inspector',
