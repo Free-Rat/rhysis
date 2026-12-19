@@ -36,15 +36,20 @@ try {
   assert.equal(await page.$$eval('.node-card',els=>els.length),7)
   const positions=await page.$eval('#rhysis-state',el=>JSON.parse(el.dataset.positions))
   assert(positions.generator.x<positions.square.x && positions.square.x<positions.gather.x)
+  await page.click('.top-actions .tool-button') // Details: the panel with the run form
+  await page.waitForSelector('.run-form')
   await page.type('[id="run-input-generator.value"]','2')
   await page.click('.run-form .tool-button.primary')
   await page.waitForFunction(()=>location.pathname.startsWith('/runs/'))
   await page.waitForFunction(()=>document.querySelector('#rhysis-state')?.dataset.runStatus==='ok')
   const nodes=await page.$eval('#rhysis-state',el=>JSON.parse(el.dataset.nodes))
   assert.equal(nodes.figlet,'skipped');assert.equal(nodes.cowsay,'ok');assert.equal(nodes.gather,'ok')
-  assert.match(await page.$eval('.node-list',el=>el.textContent),/< 8 >/)
+  if(!(await page.$('.inspector'))) await page.click('.top-actions .tool-button') // Result
+  await page.waitForFunction(()=>/< 8 >/.test(document.querySelector('.inspector')?.textContent??''),{timeout:10000})
   const run=await page.evaluate(()=>location.pathname.split('/')[2])
-  const summary=await (await fetch(`${base}/runs/${run}`)).json()
+  // run.json is finalised just after the last event; poll briefly for it.
+  let summary
+  for(let i=0;i<50;i++){summary=await (await fetch(`${base}/runs/${run}`)).json();if(summary.outputs)break;await new Promise(r=>setTimeout(r,100))}
   assert.equal(summary.graph,id);assert.equal(summary.outputs[0].port,'cowsay.text')
   await page.click('.node-card[data-node-id="gather"] .ports.inputs .port-row')
   assert.match(await page.$eval('.inspector',el=>el.textContent),/received payloads/)

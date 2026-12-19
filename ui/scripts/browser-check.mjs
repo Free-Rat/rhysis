@@ -10,8 +10,8 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import puppeteer from 'puppeteer-core'
-import { checkNoVmMarks, checkVmSpecs, checkVmStress } from './browser-check-vm.mjs'
 import { startMockServer } from './mock-server.mjs'
+import { checkNoVmMarks, checkVmSpecs, checkVmStress } from './browser-check-vm.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const uiRoot = resolve(here, '..')
@@ -164,7 +164,7 @@ function checkGeometry(label, cards, expected) {
   const bad = cards.filter(
     (card) =>
       card.height !== card.modelled ||
-      // Never clipped; at most 1 px of slack, from the 1.5 px border snapping
+      // Allow one pixel of slack for rounding
       // to whole device pixels.
       card.bottomGap < -0.5 ||
       card.bottomGap > 1.5 ||
@@ -178,6 +178,17 @@ function checkGeometry(label, cards, expected) {
     cards.length === expectedCards && bad.length === 0,
     JSON.stringify(cards.length === expectedCards ? bad : cards),
   )
+}
+
+/** Opens the right-hand panel through the header button (it is closed by default). */
+async function openPanel(page) {
+  if (!(await page.$('.inspector'))) await page.click('.top-actions .tool-button')
+  await page.waitForSelector('.inspector')
+}
+
+/** Opens every collapsed <details> matching the selector, so innerText sees its content. */
+async function openDetails(page, selector) {
+  await page.$$eval(selector, (els) => els.forEach((el) => (el.open = true)))
 }
 
 if (!skipBuild) {
@@ -214,9 +225,10 @@ try {
       pageErrors.push(`console: ${message.text()}`)
     }
   })
+
   // What the VM checks (browser-check-vm.mjs) use.
   const ctx = {
-    page, base, check, shot, state, example, shotsDir, cardGeometry, checkGeometry, declaredPorts,
+    page, base, check, shot, state, openDetails, example, shotsDir, cardGeometry, checkGeometry, declaredPorts,
   }
 
   // ---------------------------------------------------------------- landing
@@ -224,7 +236,17 @@ try {
   await page.waitForSelector('.drop-zone h2')
   const landingText = await page.evaluate(() => document.body.innerText)
   check('landing shows the bundle picker', landingText.includes('open a bundle file'))
-  check('landing links the server routes', landingText.includes('/runs/'))
+  // The server routes sit in the collapsed "More ways to open" details.
+  const landingMore = await page.$eval('.landing-more', (el) => ({
+    open: el.open,
+    text: el.textContent ?? '',
+  }))
+  check(
+    'landing links the server routes under "More ways to open"',
+    landingMore.text.includes('/runs/') && landingMore.text.includes('load from a URL'),
+    JSON.stringify(landingMore),
+  )
+  check('landing keeps the extra ways collapsed by default', landingMore.open === false)
   await shot(page, '01-landing.png')
 
   // ------------------------------------------- bundle + replay (?bundle=url)
@@ -254,11 +276,24 @@ try {
       Boolean(el.querySelector('.topo-chip.branch')),
     ),
   )
-  const optionalTags = await page.$$eval(
-    '.node-card[data-node-id="generator"] .port-optional-tag',
+  // Optional ports are drawn with a dashed handle (no "optional" tag any more).
+  const optionalHandles = await page.$$eval(
+    '.node-card[data-node-id="generator"] .react-flow__handle.optional',
     (els) => els.length,
   )
-  check('generator ports are labelled optional', optionalTags === 2, `got ${optionalTags}`)
+  const optionalRows = await page.$$eval(
+    '.node-card[data-node-id="generator"] .port-row.optional',
+    (els) => els.length,
+  )
+  check(
+    'generator optional ports have dashed optional handles',
+    optionalHandles === 2 && optionalRows === 2,
+    `handles ${optionalHandles}, rows ${optionalRows}`,
+  )
+  check(
+    'the details panel is closed by default and there is no node sidebar',
+    (await page.$('.inspector')) === null && (await page.$('.node-list')) === null,
+  )
   await checkNoVmMarks(ctx)
   checkGeometry('parallel demo', await cardGeometry(page), declaredPorts(example('parallel.bundle.json')))
 
@@ -287,11 +322,47 @@ try {
     'transferred edges keep their payloads',
     await page.$$eval('.react-flow__edge.edge-transferred', (els) => els.length) >= 5,
   )
+  const marks = await page.$$eval('.node-card', (cards) =>
+    Object.fromEntries(
+      cards.map((card) => {
+        const mark = card.querySelector('.status-mark')
+        return [card.getAttribute('data-node-id'), mark ? mark.getAttribute('aria-label') : null]
+      }),
+    ),
+  )
+  check(
+    'finished cards carry a status mark: ok and skipped',
+    marks.gather === 'ok' && marks.figlet === 'ok' && marks.cowsay === 'skipped',
+    JSON.stringify(marks),
+  )
+  check(
+    'the header names the finished run "Succeeded"',
+    (await page.$eval('.top-title .status-chip', (el) => el.textContent?.trim())) === 'Succeeded',
+  )
+  const resultButton = await page.$eval('.top-actions .tool-button', (el) => el.textContent?.trim())
+  check('the header button reads "Result" when the run has outputs', resultButton === 'Result', resultButton)
+  await page.click('.top-actions .tool-button')
+  await page.waitForSelector('.inspector')
+  const resultPanel = await page.$eval('.inspector', (el) => ({
+    head: el.querySelector('.panel-head strong')?.textContent,
+    text: el.textContent ?? '',
+  }))
+  check(
+    'the header button opens the panel with the run result',
+    resultPanel.head === 'Result' && resultPanel.text.includes('Outputs'),
+    JSON.stringify(resultPanel),
+  )
+  await page.click('.inspector [aria-label="Close details"]')
+  await page.waitForFunction(() => !document.querySelector('.inspector'))
+  check('the close button closes the panel', true)
+  await page.click('.legend-wrap .icon-button')
+  check('the legend opens behind the "?" button', (await page.$('.legend-pop')) !== null)
+  await page.click('.legend-wrap .icon-button')
   await shot(page, '03-replay-end.png')
 
   // scrub back to the start and step
-  await page.waitForSelector('.replay-scrub input')
-  await setInputValue(page, '.replay-scrub input', '0')
+  await page.waitForSelector('input.replay-range')
+  await setInputValue(page, 'input.replay-range', '0')
   await page.waitForFunction(
     () => Number(document.getElementById('rhysis-state')?.getAttribute('data-cursor')) === 0,
   )
@@ -301,8 +372,16 @@ try {
     Object.values(scrubbed.nodes).every((status) => status === 'pending'),
     JSON.stringify(scrubbed.nodes),
   )
+  check(
+    'pending cards show no status mark',
+    (await page.$$eval('.node-card .status-mark', (els) => els.length)) === 0,
+  )
+  check(
+    'the replay counter reads "step 0 / N"',
+    /^step 0 \/ \d+$/.test(await page.$eval('.replay-counter', (el) => el.textContent?.trim() ?? '')),
+  )
   await shot(page, '04-scrub-start.png')
-  await page.click('.replay-controls button:nth-child(4)')
+  await page.click('.replay-controls button[title="Step one event"]')
   await page.waitForFunction(
     () => Number(document.getElementById('rhysis-state')?.getAttribute('data-cursor')) === 1,
   )
@@ -362,8 +441,10 @@ try {
 
   // -------------------------------------------------------------- graph page
   await page.goto(`${base}/graphs/demo/view`, { waitUntil: 'networkidle0' })
-  await page.waitForSelector('.run-form')
   await page.waitForSelector('.node-card')
+  check('the graph page opens with the panel closed', (await page.$('.inspector')) === null)
+  await openPanel(page)
+  await page.waitForSelector('.run-form')
   const formText = await page.$eval('.run-form', (el) => el.textContent ?? '')
   check(
     'graph page generates a run-input form for unconnected inputs',
@@ -388,6 +469,14 @@ try {
     el.dispatchEvent(new Event('input', { bubbles: true }))
   })
   await page.type('[id="run-input-generator.value"]', '17')
+  // The draft survives inspecting a node and closing the panel.
+  await page.click('.node-card[data-node-id="square"] .node-head')
+  await page.waitForFunction(() => !document.querySelector('.run-form'))
+  await page.click('.inspector [aria-label="Close details"]')
+  await openPanel(page)
+  await page.waitForSelector('.run-form')
+  const kept = await page.$eval('[id="run-input-generator.value"]', (el) => el.value)
+  check('typed run inputs survive inspecting a node and closing the panel', kept === '17', kept)
   await shot(page, '07-graph-page.png')
   await page.click('.run-form .tool-button.primary')
   await page.waitForFunction(() => window.location.pathname.startsWith('/runs/'), {
@@ -409,13 +498,18 @@ try {
     { timeout: 30000, polling: 120 },
   )
   const runState = await state(page)
-  const sideText = await page.$eval('.node-list', (el) => el.textContent ?? '')
+  await openPanel(page)
+  const sideText = await page.$eval('.inspector', (el) => el.textContent ?? '')
   check('run page streams the run and folds it with the same reducer', runState.status === 'ok')
   check(
-    'run page shows run inputs and outputs',
-    sideText.includes('run inputs') && sideText.includes('generator.value') && sideText.includes('run outputs') && sideText.includes('figlet.text'),
+    'run page shows run inputs and outputs in the panel',
+    sideText.includes('Inputs') && sideText.includes('generator.value') && sideText.includes('Outputs') && sideText.includes('figlet.text'),
   )
-  const outputBlocks = await page.$$eval('.node-list .json-block', (els) =>
+  check(
+    'run page names the finished run "Succeeded"',
+    (await page.$eval('.top-title .status-chip', (el) => el.textContent?.trim())) === 'Succeeded',
+  )
+  const outputBlocks = await page.$$eval('.inspector .io-row .json-block', (els) =>
     els.map((el) => el.textContent ?? ''),
   )
   check(
@@ -427,14 +521,22 @@ try {
     runState.nodes.cowsay === 'skipped',
     JSON.stringify(runState.nodes),
   )
+  // Wait for the canvas to refit after opening the result panel.
+  await page.waitForFunction(() => {
+    const left = document.querySelector('.inspector').getBoundingClientRect().left
+    const cards = [...document.querySelectorAll('.node-card')]
+    return cards.length === 7 && cards.every((el) => el.getBoundingClientRect().right <= left)
+  }, { timeout: 5000 })
   await shot(page, '08-run-page.png')
 
-  const liveButton = await page.$('.replay-controls .tool-button.active')
+  const liveButton = await page.$('.replay-controls .icon-button.active')
   check('run page offers the live tail while streaming', Boolean(liveButton) || runState.cursor > 0)
 
   // graph page form rejects missing required values on a required port graph
   // (demo has none required: the Run button must work without values)
   await page.goto(`${base}/graphs/demo/view`, { waitUntil: 'networkidle0' })
+  await page.waitForSelector('.node-card')
+  await openPanel(page)
   await page.waitForSelector('.run-form')
   await page.click('.run-form .tool-button.primary')
   await page.waitForFunction(() => window.location.pathname.startsWith('/runs/'), {
@@ -459,8 +561,8 @@ try {
   await page.keyboard.press('Home')
   const afterHome = (await state(page)).cursor
   await page.click('.node-card[data-node-id="gather"] .node-head')
-  await page.waitForSelector('.inspector .port-chip')
-  await page.focus('.inspector .port-chip')
+  await page.waitForSelector('.inspector .panel-head .icon-button')
+  await page.focus('.inspector .panel-head .icon-button')
   await page.keyboard.press('End')
   const afterEndInInspector = (await state(page)).cursor
   check(
@@ -470,8 +572,8 @@ try {
   )
 
   // Space on an active replay: in the background it plays and pauses; on a
-  // focused node-list row or port it selects that item and leaves the replay
-  // alone; in the inspector it scrolls and leaves the replay alone.
+  // focused port it selects that item and leaves the replay alone; in the
+  // inspector it scrolls and leaves the replay alone.
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const selection = () =>
     page.$eval('#rhysis-state', (el) => el.getAttribute('data-selected') ?? '')
@@ -491,25 +593,18 @@ try {
     `played to ${playedTo}, paused at ${pausedAt}, still at ${stillAt}`,
   )
   await page.keyboard.press('Home')
-  await page.focus('.node-list .node-row')
-  await page.keyboard.press('Space')
-  await sleep(500)
-  const rowSpace = { selected: await selection(), cursor: (await state(page)).cursor }
   await page.focus('.node-card[data-node-id="square"] .ports.inputs .port-row')
   await page.keyboard.press('Space')
   await sleep(500)
   const portSpace = { selected: await selection(), cursor: (await state(page)).cursor }
   check(
-    'Space on a focused node-list row or port selects it without advancing the replay',
-    rowSpace.selected.includes('"node"') &&
-      rowSpace.selected.includes('generator') &&
-      rowSpace.cursor === 0 &&
-      portSpace.selected.includes('"input"') &&
+    'Space on a focused port selects it without advancing the replay',
+    portSpace.selected.includes('"input"') &&
       portSpace.selected.includes('square') &&
       portSpace.cursor === 0,
-    JSON.stringify({ rowSpace, portSpace }),
+    JSON.stringify({ portSpace }),
   )
-  // React Flow's own node and edge wrappers handle Space as selection.
+  // The viewer handles Space on React Flow wrappers without starting replay.
   await page.keyboard.press('Home')
   const wrapperSpace = {}
   for (const selector of ['.react-flow__node[tabindex]', '.react-flow__edge[tabindex]']) {
@@ -518,29 +613,56 @@ try {
       wrapperSpace[selector] = 'missing'
       continue
     }
-    const focused = await page.$eval(selector, (el) => {
+    const focusedId = await page.$eval(selector, (el) => {
       el.focus()
-      return document.activeElement === el
+      return document.activeElement === el ? el.getAttribute('data-id') : null
     })
+    const focused = focusedId !== null
     if (!focused) {
       wrapperSpace[selector] = 'not focused'
       continue
     }
     await page.keyboard.press('Space')
     await sleep(500)
-    wrapperSpace[selector] = (await state(page)).cursor
+    wrapperSpace[selector] = {
+      cursor: (await state(page)).cursor,
+      selected: await selection(),
+      // A selected edge moves to another layer, so match by id, not position.
+      stillFocused: await page.evaluate(
+        (sel, id) => document.activeElement?.matches(sel) === true && document.activeElement.getAttribute('data-id') === id,
+        selector,
+        focusedId,
+      ),
+    }
   }
   check(
-    'Space on a focused React Flow node or edge wrapper leaves the replay alone',
-    Object.values(wrapperSpace).every((cursor) => cursor === 0),
+    'Space on a focused React Flow node or edge wrapper opens it in the details, keeps focus and leaves the replay alone',
+    Object.values(wrapperSpace).every((entry) => entry.cursor === 0 && entry.stillFocused) &&
+      wrapperSpace['.react-flow__node[tabindex]'].selected.includes('"node"') &&
+      wrapperSpace['.react-flow__edge[tabindex]'].selected.includes('"edge"'),
     JSON.stringify(wrapperSpace),
   )
-  // Select before shrinking: after a resize the canvas re-lays out and a
-  // coordinate click can land where the node head used to be.
-  await page.click('.node-card[data-node-id="gather"] .node-head')
-  await page.waitForSelector('.inspector .port-chip')
+  // Enter does the same, from a closed panel.
+  await page.click('.inspector [aria-label="Close details"]')
+  await page.waitForFunction(() => !document.querySelector('.inspector'))
+  await page.$eval('.react-flow__node[data-id="gather"]', (el) => el.focus())
+  await page.keyboard.press('Enter')
+  await page.waitForSelector('.inspector .panel-body')
+  const enterOpen = {
+    selected: await selection(),
+    heading: await page.$eval('.inspector .panel-head strong', (el) => el.textContent),
+    cursor: (await state(page)).cursor,
+  }
+  check(
+    'Enter on a focused node opens it in a closed details panel',
+    enterOpen.selected.includes('"gather"') && enterOpen.cursor === 0 && Boolean(enterOpen.heading),
+    JSON.stringify(enterOpen),
+  )
+  await page.waitForSelector('.inspector .panel-body')
   await page.setViewport({ width: 1680, height: 420 })
-  const inspectorFocus = await page.$eval('.inspector', (el) => {
+  // Open the collapsed "Details" so the short panel has something to scroll.
+  await openDetails(page, '.inspector details')
+  const inspectorFocus = await page.$eval('.inspector .panel-body', (el) => {
     el.scrollTop = 0
     // The shipped inspector is in the tab order; no tabindex added here.
     el.focus()
@@ -553,7 +675,7 @@ try {
   await sleep(500)
   const inspectorSpace = {
     ...inspectorFocus,
-    scrollTop: await page.$eval('.inspector', (el) => el.scrollTop),
+    scrollTop: await page.$eval('.inspector .panel-body', (el) => el.scrollTop),
     cursor: (await state(page)).cursor,
   }
   check(
@@ -566,7 +688,6 @@ try {
   )
   await page.setViewport({ width: 1680, height: 1000 })
 
-  // Stress: big, skipped, invalid and VM-free cards side by side.
   await checkVmStress(ctx)
 
   check('no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '))

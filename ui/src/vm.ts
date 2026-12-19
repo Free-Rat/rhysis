@@ -44,16 +44,9 @@ export function privilegeReasons(vm: VmDeclaration | undefined): string[] {
   return reasons
 }
 
-/** Number of VM rows on a card: one, plus one for the grants when privileged. */
-export function vmRows(vm: VmDeclaration | undefined): number {
-  if (vm === undefined) return 0
-  return isPrivileged(vm) ? 2 : 1
-}
-
-/** Extra card height for a node's VM rows; 0 for a node without a VM. */
+/** The card has one VM row whenever a spec is present. */
 export function vmFooterHeight(vm: VmDeclaration | undefined): number {
-  const rows = vmRows(vm)
-  return rows === 0 ? 0 : VM_BORDER + 2 * VM_PADDING + rows * VM_ROW
+  return vm === undefined ? 0 : VM_BORDER + 2 * VM_PADDING + VM_ROW
 }
 
 export function formatMiB(mib: number): string {
@@ -73,20 +66,6 @@ export function formatDisk(mib: number): string {
 /** The card's size text: vCPU and memory. */
 export function vmSize(spec: VmSpec): string {
   return `${spec.vcpu} vCPU · ${formatMiB(spec.memMiB)}`
-}
-
-/**
- * The card's grants for a privileged spec. Roles show as the first one and a
- * count of the rest (`majtek` `+2`), kept apart so only the name truncates.
- * `role` is null when the spec declares no roles, so an empty list never
- * reads like a role named `none`.
- */
-export function vmGrants(spec: VmSpec): { role: string | null; moreRoles: number; network: string } {
-  return {
-    role: spec.roles[0] ?? null,
-    moreRoles: Math.max(0, spec.roles.length - 1),
-    network: spec.network,
-  }
 }
 
 /** One inspector row: a field of the spec with its value or list of values. */
@@ -206,4 +185,10 @@ export function previewJson(
   }
   walk(value, 0, '')
   return full() || cut ? `${out.slice(0, maxChars)}\n… (cut at ${maxChars} characters)` : out
+}
+
+/** The inspector's one-line summary of a valid spec. */
+export function vmSummaryLine(spec: VmSpec): string {
+  const roles = spec.roles.length === 0 ? 'no roles' : `${spec.roles.length === 1 ? 'role' : 'roles'} ${spec.roles.join(', ')}`
+  return `${vmSize(spec)} · ${formatSeconds(spec.deadlineS)} · network ${spec.network} · ${roles}`
 }

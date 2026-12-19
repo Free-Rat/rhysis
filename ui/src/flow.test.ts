@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { buildFlowElements, nodeListRows } from './flow'
+import { buildFlowElements } from './flow'
 import { nodeSize, parseLayoutSidecar } from './layout'
 import { replay } from './reducer'
 import { type Event, parseBundle } from './types'
@@ -76,15 +76,15 @@ describe('buildFlowElements', () => {
   })
 })
 
-describe('nodeListRows', () => {
+describe('canvas node data', () => {
   it('reports labels, statuses and topology badges', () => {
     const run = replay(bundle.graph, events)
-    const rows = nodeListRows(bundle, run)
-    const gather = rows.find((row) => row.nodeId === 'gather')
-    expect(gather?.label).toBe('Gather')
-    expect(gather?.join).toBe(true)
-    const figlet = rows.find((row) => row.nodeId === 'figlet')
-    expect(figlet?.logCount).toBe(1)
+    const { nodes } = buildFlowElements(bundle, run, {}, null)
+    const gather = nodes.find((node) => node.id === 'gather')
+    expect(gather?.data.label).toBe('Gather')
+    expect(gather?.data.join).toBe(true)
+    const figlet = nodes.find((node) => node.id === 'figlet')
+    expect(figlet?.data.logCount).toBe(1)
   })
 })
 

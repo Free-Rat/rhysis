@@ -45,6 +45,8 @@ function GraphPage({ graphId }: { graphId: string }) {
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [runError, setRunError] = useState<string | undefined>(undefined)
+  // GraphPage is keyed by graph ID. The draft survives closing the panel.
+  const [draft, setDraft] = useState<Record<string, string>>({})
 
   useEffect(() => {
     let cancelled = false
@@ -82,7 +84,14 @@ function GraphPage({ graphId }: { graphId: string }) {
       title={`graph ${graphId}`}
       subtitle={bundle.hash}
       runForm={
-        <RunForm bundle={bundle} onSubmit={run} submitting={submitting} error={runError} />
+        <RunForm
+          bundle={bundle}
+          draft={draft}
+          onDraft={setDraft}
+          onSubmit={run}
+          submitting={submitting}
+          error={runError}
+        />
       }
       onOpenOther={() => navigate('/')}
     />
