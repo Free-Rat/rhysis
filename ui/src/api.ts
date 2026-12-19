@@ -3,6 +3,7 @@
  * serves the UI and the API together.
  */
 
+import { type PackageInspection, parsePackageInspection } from './inspection'
 import { parseBundle, type Bundle, type JsonValue } from './types'
 
 export type RunSummary = {
@@ -107,4 +108,19 @@ export async function startRun(
 
 export function runEventsUrl(runId: string): string {
   return `/runs/${encodeURIComponent(runId)}/events`
+}
+
+/**
+ * The server's review of a catalog package (`GET /catalog/{name}`). Throws an
+ * `ApiError` when the server is unreachable, refuses, or answers with
+ * something that is not a package description.
+ */
+export async function fetchPackageInspection(
+  name: string,
+  signal?: AbortSignal,
+): Promise<PackageInspection> {
+  const body = await request(`/catalog/${encodeURIComponent(name)}`, { signal })
+  const info = parsePackageInspection(body)
+  if (!info) throw new ApiError('the server did not answer with a package description', 502)
+  return info
 }

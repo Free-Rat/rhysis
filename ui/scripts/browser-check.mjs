@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import puppeteer from 'puppeteer-core'
 import { startMockServer } from './mock-server.mjs'
 import { checkNoVmMarks, checkVmSpecs, checkVmStress } from './browser-check-vm.mjs'
+import { checkPackageReview } from './browser-check-inspection.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const uiRoot = resolve(here, '..')
@@ -221,14 +222,18 @@ try {
   await page.setViewport({ width: 1680, height: 1000 })
   page.on('pageerror', (error) => pageErrors.push(String(error)))
   page.on('console', (message) => {
-    if (message.type() === 'error' && !message.text().includes('favicon')) {
+    // The package review checks make /catalog/<name> fail on purpose; the
+    // browser logs each failed request.
+    const reviewFailure = message.location()?.url === base + '/catalog/double' &&
+      /Failed to load resource.*(404|503)/.test(message.text())
+    if (message.type() === 'error' && !message.text().includes('favicon') && !reviewFailure) {
       pageErrors.push(`console: ${message.text()}`)
     }
   })
 
   // What the VM checks (browser-check-vm.mjs) use.
   const ctx = {
-    page, base, check, shot, state, openDetails, example, shotsDir, cardGeometry, checkGeometry, declaredPorts,
+    page, base, check, shot, state, openDetails, example, shotsDir, cardGeometry, checkGeometry, declaredPorts, server,
   }
 
   // ---------------------------------------------------------------- landing
@@ -546,6 +551,9 @@ try {
 
   // ---------------------------------------------------------------- VM specs
   await checkVmSpecs(ctx)
+
+  // ---------------------------------------------------------- package review
+  await checkPackageReview(ctx)
 
   // Replay pages keep their shortcuts, except while focus is in the inspector.
   await page.goto(`${base}/?bundle=examples/parallel-run.bundle.json`, { waitUntil: 'networkidle0' })

@@ -13,7 +13,7 @@ const [serverPath,enginePath,catalogPath,graphPath]=process.argv.slice(2).map(p=
 assert(graphPath,'expected SERVER ENGINE CATALOG GRAPH')
 const uiRoot=fileURLToPath(new URL('..',import.meta.url))
 const state=await mkdtemp(join(tmpdir(),'rhysis-browser-'))
-const server=spawn(serverPath,['--engine',enginePath,'--catalog',catalogPath,'--ui',join(uiRoot,'dist'),'--state-dir',state,'--listen','127.0.0.1:0'],{stdio:['ignore','ignore','pipe']})
+const server=spawn(serverPath,['--engine',enginePath,'--catalog',catalogPath,'--ui',join(uiRoot,'dist'),'--state-dir',state,'--listen','127.0.0.1:0'],{env:{...process.env,RHYSIS_ROOT:resolve(uiRoot,'..')},stdio:['ignore','ignore','pipe']})
 let browser
 let log=''
 try {
@@ -54,6 +54,25 @@ try {
   await page.click('.node-card[data-node-id="gather"] .ports.inputs .port-row')
   assert.match(await page.$eval('.inspector',el=>el.textContent),/received payloads/)
   await page.screenshot({path:'/tmp/rhysis-real-server.png'})
+  // Inspect a real catalog executable and both files from this checkout.
+  await page.click('.node-card[data-node-id="square"] .node-head')
+  await page.click('.package-review .review-load')
+  await page.waitForSelector('.review-body')
+  assert.equal(await page.$('.review-warnings'),null)
+  const openPart=async title=>{
+    const summary=await page.waitForSelector('summary::-p-text('+title+')')
+    await summary.click()
+  }
+  await openPart('Executable source')
+  const source=await page.$eval('.review-part[open] pre',el=>el.textContent)
+  assert.match(source,/^#!\/nix\/store\//)
+  assert(source.endsWith(await readFile(join(uiRoot,'../nodes/square/main.py'),'utf8')))
+  await openPart('Nix definition')
+  assert.match(await page.$eval('.review-part .review-warning',el=>el.textContent),/checkout/)
+  for(const path of ['nodes/square/default.nix','nodes/package.nix']){
+    const text=await page.$eval('pre[aria-label="'+path+'"]',el=>el.textContent)
+    assert.equal(text,await readFile(join(uiRoot,'..',path),'utf8'))
+  }
   // File-picker uses an actual CLI-produced bundle, with store schemas inlined.
   const bundlePath=join(state,'parallel.bundle.json')
   const bundle=execFileSync(enginePath,['bundle',graphPath,'--catalog',catalogPath,'--events',join(state,'runs',run,'events.jsonl')],{encoding:'utf8'})
@@ -64,7 +83,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('#rhysis-state')?.dataset.runStatus==='ok',{timeout:30000})
   assert.equal(await page.$$eval('.node-card',els=>els.length),7)
   assert.deepEqual(errors,[])
-  console.log('PASS: real-server graph form, run, SSE statuses/payloads, ELK layout, port inspector, CLI bundle replay; no browser errors')
+  console.log('PASS: real-server graph form, run, SSE statuses/payloads, ELK layout, port inspector, package source and definition, CLI bundle replay; no browser errors')
 } finally {
   if(browser) await browser.close()
   server.kill('SIGTERM')
