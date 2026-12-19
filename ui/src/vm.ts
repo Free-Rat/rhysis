@@ -4,7 +4,8 @@
  * The viewer only shows specs; it neither hashes them nor evaluates policy.
  */
 
-import { type VmDeclaration, type VmSpec, isInvalidVm, quoteForDisplay } from './types'
+import { type VmDeclaration, type VmSpec, isInvalidVm } from './types'
+import { quoteForDisplay } from './vm-validation'
 
 /** The network profile that grants no network access. */
 export const NO_NETWORK = 'none'

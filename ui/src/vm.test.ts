@@ -12,8 +12,8 @@ import {
   isInvalidVm,
   parseBundle,
   parseJsonBytes,
-  parseVmSpec,
 } from './types'
+import { parseVmSpec } from './vm-validation'
 import {
   formatDisk,
   formatMiB,
@@ -487,7 +487,7 @@ describe('an invalid vm as parsed', () => {
   })
 })
 
-describe('JSON shapes outside ADR 0010 (TODO #35)', () => {
+describe('JSON shapes outside ADR 0010', () => {
   it('refuses a positional spec, a positional entrypoint and a tagged kind', () => {
     const base = rawSpec()
     const entrypoint = base.entrypoint as { path: string; args: string[] }
