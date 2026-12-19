@@ -297,6 +297,7 @@ The state directory defaults to `$XDG_STATE_HOME/rhysis` (or
 | Request | Result |
 | --- | --- |
 | `GET /catalog` | Live package interfaces, hashes and schemas |
+| `GET /catalog/{name}` | Inspect package source, definition, references, derivation and signatures |
 | `POST /graphs` | Validate and store a graph; return `{id, link}` |
 | `GET /graphs/{id}` | Self-contained bundle |
 | `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess |
@@ -309,6 +310,13 @@ Identical pushes collapse. Send `{graph: DOCUMENT, parent: HASH}` to record
 ancestry; the first stored parent is retained. Layout and ancestry do not change
 the content hash. Storage is `graphs/<hash>.json` with optional `.meta.json`
 ancestry, and `runs/<id>/{run.json,inputs.json,events.jsonl,outputs.jsonl,engine.log}`.
+
+Anyone with server access can read source for packages in the loaded catalog.
+The definition comes from the current checkout (`RHYSIS_ROOT` or the working
+directory) and may differ from the build. Inspection queries Nix on demand.
+If Nix is unavailable, `references_note` flags any references inferred from
+the executable text. See [inspection.rs](engine/crates/server/src/inspection.rs)
+for limits and partial results.
 
 Graph links open `/graphs/{id}/view`, with schema-derived run input forms. Run
 links open `/runs/{id}/view`, using the same event reducer as recorded replay.
