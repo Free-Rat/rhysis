@@ -7,7 +7,9 @@ import { type Selection, buildFlowElements, nodeListRows } from '../flow'
 import { layoutGraph, parseLayoutSidecar, type Positions } from '../layout'
 import { nextStep, nextTick, replay, upsertEvent, type RunState } from '../reducer'
 import { openRunEvents } from '../sse'
-import { type Bundle, type Event } from '../types'
+import { type Bundle, type Event, isInvalidVm } from '../types'
+import { GRAPH_VM_HEADING_ID, isPrivileged, vmSize } from '../vm'
+import { InvalidVmBadge, PrivilegedBadge } from '../components/VmBadges'
 
 export type ViewerProps = {
   bundle: Bundle
@@ -52,6 +54,26 @@ export function Viewer({
   const [liveError, setLiveError] = useState<string | null>(null)
   const layoutInput = useRef<HTMLInputElement>(null)
   const startedRef = useRef(false)
+
+  const graphVm = bundle.graph.vm
+  const graphVmPrivileged = isPrivileged(graphVm)
+  // The chip's accessible name starts with its visible text (label in name).
+  const graphVmName = graphVm
+    ? [
+        ...(graphVmPrivileged ? ['privileged'] : []),
+        'graph VM',
+        isInvalidVm(graphVm) ? 'invalid VM spec' : vmSize(graphVm),
+      ].join(' ') + ': show the spec in the inspector'
+    : ''
+  // Clearing the selection shows the graph VM in the inspector; focus follows.
+  const [graphVmFocus, setGraphVmFocus] = useState(0)
+  const showGraphVm = useCallback(() => {
+    setSelection(null)
+    setGraphVmFocus((count) => count + 1)
+  }, [])
+  useEffect(() => {
+    if (graphVmFocus > 0) document.getElementById(GRAPH_VM_HEADING_ID)?.focus()
+  }, [graphVmFocus])
 
   const run: RunState = useMemo(() => replay(bundle.graph, events, cursor), [bundle, events, cursor])
   const elements = useMemo(
@@ -185,11 +207,22 @@ export function Viewer({
     setFollowing(true)
   }, [liveRunId])
 
-  // Keyboard: space plays/pauses, arrows step, Home/End jump.
+  // Keyboard: space plays/pauses, arrows step, Home/End jump. Only when there
+  // is something to replay, and never while focus is in the inspector (whose
+  // content scrolls with these keys) or on a control that handles Space itself.
+  const hasReplay = total > 0 || Boolean(liveRunId)
   useEffect(() => {
+    if (!hasReplay) return
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
+      if (target?.closest('.inspector')) return
+      const control = target?.closest(
+        // React Flow selects a focused node or edge wrapper with Space.
+        'button, a[href], summary, [role="button"], [contenteditable="true"], ' +
+          '.react-flow__node[tabindex], .react-flow__edge[tabindex]',
+      )
+      if (event.key === ' ' && control) return
       if (event.key === ' ') {
         event.preventDefault()
         playToggle()
@@ -210,7 +243,7 @@ export function Viewer({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [playToggle, step, restart, follow, scrub, total, liveRunId])
+  }, [hasReplay, playToggle, step, restart, follow, scrub, total, liveRunId])
 
   const onSidecarFile = async (file: File | null) => {
     if (!file) return
@@ -240,6 +273,23 @@ export function Viewer({
         <div className="top-title">
           <strong>{title}</strong>
           {subtitle ? <span className="muted mono">{subtitle}</span> : null}
+          {graphVm ? (
+            <button
+              type="button"
+              className={`graph-vm-chip ${graphVmPrivileged ? 'privileged privileged-edge' : 'plain'}`}
+              aria-label={graphVmName}
+              title="Show the graph VM spec in the inspector"
+              onClick={showGraphVm}
+            >
+              {graphVmPrivileged ? <PrivilegedBadge /> : null}
+              <span className="topo-chip vm-badge">graph VM</span>
+              {isInvalidVm(graphVm) ? (
+                <InvalidVmBadge />
+              ) : (
+                <span className="vm-size">{vmSize(graphVm)}</span>
+              )}
+            </button>
+          ) : null}
           {statusHint ? (
             <span className={`status-chip run-${run.status === 'idle' ? statusHint : run.status}`}>run {run.status === 'idle' ? statusHint : run.status}</span>
           ) : null}

@@ -1,12 +1,19 @@
+import { Fragment } from 'react'
 import { type Selection } from '../flow'
 import type { RunState, Transfer } from '../reducer'
 import {
   type Bundle,
   type JsonSchema,
   type Port,
+  type InvalidVmSpec,
+  type VmDeclaration,
+  type VmSpec,
+  isInvalidVm,
   edgeId,
   endpointId,
 } from '../types'
+import { GRAPH_VM_HEADING_ID, isPrivileged, previewJson, privilegeReasons, vmFacts } from '../vm'
+import { InvalidVmBadge, PrivilegedBadge } from './VmBadges'
 import { JsonBlock, formatTimestamp } from './JsonBlock'
 
 type Props = {
@@ -91,6 +98,91 @@ function TransferList({ transfers }: { transfers: Transfer[] }) {
   )
 }
 
+/**
+ * A VM spec (ADR 0010) with every field in the ADR's order. A privileged spec
+ * (a role, or a network other than `none`) is labelled in words, not only
+ * marked by colour.
+ */
+function VmSection({
+  vm,
+  title,
+  headingId,
+}: {
+  vm: VmDeclaration
+  title: string
+  headingId?: string
+}) {
+  const privileged = isPrivileged(vm)
+  return (
+    <div className={`vm-section ${privileged ? 'privileged privileged-edge' : 'plain'}`}>
+      <h4 id={headingId} tabIndex={headingId ? -1 : undefined}>
+        {title}{' '}
+        {privileged ? <PrivilegedBadge /> : <span className="topo-chip">no roles, no network</span>}
+        {isInvalidVm(vm) ? <> <InvalidVmBadge /></> : null}
+      </h4>
+      {isInvalidVm(vm) ? (
+        <p className="privileged-note">Marked privileged because the VM spec is invalid.</p>
+      ) : privileged ? (
+        <p className="privileged-note">May be given {privilegeReasons(vm).join(' and ')}.</p>
+      ) : null}
+      {isInvalidVm(vm) ? <InvalidVmDetail vm={vm} /> : <VmFacts spec={vm} />}
+    </div>
+  )
+}
+
+function InvalidVmDetail({ vm }: { vm: InvalidVmSpec }) {
+  return (
+    <>
+      <p className="invalid-vm-note">
+        This <code>vm</code> is not a valid VM spec, so no values are shown as if it were:
+      </p>
+      <ul className="invalid-vm-problems">
+        {vm.problems.map((problem, index) => (
+          <li key={index}>{problem}</li>
+        ))}
+      </ul>
+      <h4>as parsed</h4>
+      <pre className="json-block vm-raw">{previewJson(vm.raw ?? null)}</pre>
+    </>
+  )
+}
+
+function VmFacts({ spec }: { spec: VmSpec }) {
+  return (
+    <dl className="facts vm-facts">
+      {vmFacts(spec).map((fact) => (
+        <Fragment key={fact.field}>
+          <dt>
+            {fact.label}
+            {fact.label !== fact.field && !fact.field.startsWith(fact.label) ? (
+              <span className="vm-wire-name">{fact.field}</span>
+            ) : null}
+          </dt>
+          <dd>
+            {fact.list !== undefined ? (
+              fact.list.length === 0 ? (
+                <span className="muted">{fact.empty ?? 'empty'}</span>
+              ) : (
+                <ul className="vm-list">
+                  {fact.list.map((item, index) => (
+                    <li key={`${index}-${item}`}>
+                      {fact.code ? <code className="wrap">{item}</code> : item}
+                    </li>
+                  ))}
+                </ul>
+              )
+            ) : fact.code ? (
+              <code className="wrap">{fact.value}</code>
+            ) : (
+              fact.value
+            )}
+          </dd>
+        </Fragment>
+      ))}
+    </dl>
+  )
+}
+
 function NodeDetail({
   bundle,
   run,
@@ -147,6 +239,7 @@ function NodeDetail({
           </>
         ) : null}
       </dl>
+      {node.vm ? <VmSection vm={node.vm} title="VM spec" /> : null}
       <h4>inputs</h4>
       <ul className="port-list">
         {Object.entries(iface.inputs).map(([name, spec]) => {
@@ -322,6 +415,9 @@ export function Inspector({ bundle, run, selection, onSelect }: Props) {
             <dt>schemas</dt>
             <dd>{Object.keys(bundle.schemas).length}</dd>
           </dl>
+          {bundle.graph.vm ? (
+            <VmSection vm={bundle.graph.vm} title="graph VM" headingId={GRAPH_VM_HEADING_ID} />
+          ) : null}
           <p className="muted empty-note">
             Select a node, port or edge on the canvas to inspect its interface, schema and
             payloads.
@@ -329,7 +425,14 @@ export function Inspector({ bundle, run, selection, onSelect }: Props) {
         </section>
       )
   }
-  return <aside className="inspector">{body}</aside>
+  // `nokey`: React Flow leaves keys alone in here (its Space-to-pan would
+  // otherwise stop Space from scrolling the inspector).
+  // Focusable, so the keyboard can scroll it.
+  return (
+    <aside className="inspector nokey" tabIndex={0} aria-label="Inspector">
+      {body}
+    </aside>
+  )
 }
 
 function sentTransfers(bundle: Bundle, run: RunState, nodeId: string, portName: string): Transfer[] {

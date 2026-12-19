@@ -6,16 +6,19 @@
  *   nix run path:.#ui-browser-check  # from the repository root
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import puppeteer from 'puppeteer-core'
+import { checkNoVmMarks, checkVmSpecs, checkVmStress } from './browser-check-vm.mjs'
 import { startMockServer } from './mock-server.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const uiRoot = resolve(here, '..')
 const shotsDir = process.env.SHOTS_DIR ?? '/tmp/rhysis-viewer-task/shots'
 const skipBuild = process.argv.includes('--no-build')
+const example = (name) =>
+  JSON.parse(readFileSync(join(uiRoot, 'public', 'examples', name), 'utf8'))
 
 const results = []
 let failures = 0
@@ -76,6 +79,107 @@ async function setInputValue(page, selector, value) {
   )
 }
 
+/**
+ * Card geometry in canvas units (the screen size divided by the zoom): the
+ * rendered card must have exactly its modelled height, the last content row
+ * must end on the inner bottom edge, the header must not overflow, and each
+ * port row must have a handle of the same name sitting on it. Port names are
+ * also returned, for checking against the bundle (checkGeometry).
+ */
+async function cardGeometry(page) {
+  return page.$$eval('.node-card', (cards) =>
+    cards.map((card) => {
+      const rect = card.getBoundingClientRect()
+      const scale = rect.height / card.offsetHeight
+      const border = parseFloat(getComputedStyle(card).borderBottomWidth)
+      const innerBottom = rect.bottom - border * scale
+      const footer = card.querySelector('.node-vm')
+      const last = footer ?? card.querySelector('.node-body')
+      const head = card.querySelector('.node-head')
+      const name = (el) => el.querySelector('.port-name')?.textContent ?? ''
+      const handleId = (el) => el.getAttribute('data-handleid') ?? ''
+      const drift = (rows, handles) =>
+        rows.map((row) => {
+          const handle = handles.find((candidate) => handleId(candidate) === name(row))
+          if (!handle) return Infinity
+          const r = row.getBoundingClientRect()
+          const h = handle.getBoundingClientRect()
+          return Math.abs((r.top + r.bottom) / 2 - (h.top + h.bottom) / 2) / scale
+        })
+      const inputs = [...card.querySelectorAll('.ports.inputs .port-row')]
+      const outputs = [...card.querySelectorAll('.ports.outputs .port-row')]
+      const left = [...card.querySelectorAll('.react-flow__handle-left')]
+      const right = [...card.querySelectorAll('.react-flow__handle-right')]
+      const chip = footer?.querySelector('.privileged-chip')
+      const chipRect = chip?.getBoundingClientRect()
+      const footerRect = footer?.getBoundingClientRect()
+      return {
+        id: card.getAttribute('data-node-id'),
+        height: card.offsetHeight,
+        modelled: Number(card.getAttribute('data-height')),
+        bottomGap: (innerBottom - last.getBoundingClientRect().bottom) / scale,
+        headOverflow: head.scrollHeight - head.clientHeight,
+        ports: {
+          inputs: inputs.map(name),
+          outputs: outputs.map(name),
+          inputHandles: left.map(handleId),
+          outputHandles: right.map(handleId),
+        },
+        maxHandleDrift: Math.max(0, ...drift(inputs, left), ...drift(outputs, right)),
+        chipInside: chipRect
+          ? chipRect.left >= footerRect.left - 0.5 &&
+            chipRect.right <= footerRect.right + 0.5 &&
+            chipRect.top >= footerRect.top - 0.5 &&
+            chipRect.bottom <= footerRect.bottom + 0.5 &&
+            chip.scrollWidth <= chip.clientWidth
+          : null,
+      }
+    }),
+  )
+}
+
+/** Ports per node as the bundle declares them, the reference for checkGeometry. */
+function declaredPorts(bundle) {
+  return Object.fromEntries(
+    Object.entries(bundle.nodes).map(([id, node]) => [
+      id,
+      { inputs: Object.keys(node.interface.inputs), outputs: Object.keys(node.interface.outputs) },
+    ]),
+  )
+}
+
+function checkGeometry(label, cards, expected) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const portsMatch = (card) => {
+    const want = expected[card.id]
+    return (
+      want !== undefined &&
+      same(card.ports.inputs, want.inputs) &&
+      same(card.ports.inputHandles, want.inputs) &&
+      same(card.ports.outputs, want.outputs) &&
+      same(card.ports.outputHandles, want.outputs)
+    )
+  }
+  const expectedCards = Object.keys(expected).length
+  const bad = cards.filter(
+    (card) =>
+      card.height !== card.modelled ||
+      // Never clipped; at most 1 px of slack, from the 1.5 px border snapping
+      // to whole device pixels.
+      card.bottomGap < -0.5 ||
+      card.bottomGap > 1.5 ||
+      card.headOverflow > 0 ||
+      !portsMatch(card) ||
+      card.maxHandleDrift > 1 ||
+      card.chipInside === false,
+  )
+  check(
+    `${label}: ${expectedCards} cards render at their modelled size, content and handles in place`,
+    cards.length === expectedCards && bad.length === 0,
+    JSON.stringify(cards.length === expectedCards ? bad : cards),
+  )
+}
+
 if (!skipBuild) {
   console.log('building…')
   const build = spawnSync(process.execPath,
@@ -110,6 +214,10 @@ try {
       pageErrors.push(`console: ${message.text()}`)
     }
   })
+  // What the VM checks (browser-check-vm.mjs) use.
+  const ctx = {
+    page, base, check, shot, state, example, shotsDir, cardGeometry, checkGeometry, declaredPorts,
+  }
 
   // ---------------------------------------------------------------- landing
   await page.goto(`${base}/`, { waitUntil: 'networkidle0' })
@@ -151,6 +259,8 @@ try {
     (els) => els.length,
   )
   check('generator ports are labelled optional', optionalTags === 2, `got ${optionalTags}`)
+  await checkNoVmMarks(ctx)
+  checkGeometry('parallel demo', await cardGeometry(page), declaredPorts(example('parallel.bundle.json')))
 
   // auto-play through the recorded log
   await page.waitForFunction(
@@ -331,6 +441,133 @@ try {
     timeout: 10000,
   })
   check('run button works with every run input optional', true)
+
+  // ---------------------------------------------------------------- VM specs
+  await checkVmSpecs(ctx)
+
+  // Replay pages keep their shortcuts, except while focus is in the inspector.
+  await page.goto(`${base}/?bundle=examples/parallel-run.bundle.json`, { waitUntil: 'networkidle0' })
+  await page.waitForFunction(
+    () => {
+      const el = document.getElementById('rhysis-state')
+      return el && Number(el.getAttribute('data-cursor')) === Number(el.getAttribute('data-total'))
+        && Number(el.getAttribute('data-total')) > 0
+    },
+    { timeout: 30000, polling: 120 },
+  )
+  await page.evaluate(() => document.activeElement?.blur())
+  await page.keyboard.press('Home')
+  const afterHome = (await state(page)).cursor
+  await page.click('.node-card[data-node-id="gather"] .node-head')
+  await page.waitForSelector('.inspector .port-chip')
+  await page.focus('.inspector .port-chip')
+  await page.keyboard.press('End')
+  const afterEndInInspector = (await state(page)).cursor
+  check(
+    'replay shortcuts work on the page but not while focus is in the inspector',
+    afterHome === 0 && afterEndInInspector === 0,
+    `after Home ${afterHome}, after End in the inspector ${afterEndInInspector}`,
+  )
+
+  // Space on an active replay: in the background it plays and pauses; on a
+  // focused node-list row or port it selects that item and leaves the replay
+  // alone; in the inspector it scrolls and leaves the replay alone.
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const selection = () =>
+    page.$eval('#rhysis-state', (el) => el.getAttribute('data-selected') ?? '')
+  await page.evaluate(() => document.activeElement?.blur())
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Space')
+  await sleep(700)
+  const playedTo = (await state(page)).cursor
+  await page.keyboard.press('Space')
+  await sleep(150)
+  const pausedAt = (await state(page)).cursor
+  await sleep(500)
+  const stillAt = (await state(page)).cursor
+  check(
+    'Space in the background plays and pauses the replay',
+    playedTo > 0 && pausedAt === stillAt,
+    `played to ${playedTo}, paused at ${pausedAt}, still at ${stillAt}`,
+  )
+  await page.keyboard.press('Home')
+  await page.focus('.node-list .node-row')
+  await page.keyboard.press('Space')
+  await sleep(500)
+  const rowSpace = { selected: await selection(), cursor: (await state(page)).cursor }
+  await page.focus('.node-card[data-node-id="square"] .ports.inputs .port-row')
+  await page.keyboard.press('Space')
+  await sleep(500)
+  const portSpace = { selected: await selection(), cursor: (await state(page)).cursor }
+  check(
+    'Space on a focused node-list row or port selects it without advancing the replay',
+    rowSpace.selected.includes('"node"') &&
+      rowSpace.selected.includes('generator') &&
+      rowSpace.cursor === 0 &&
+      portSpace.selected.includes('"input"') &&
+      portSpace.selected.includes('square') &&
+      portSpace.cursor === 0,
+    JSON.stringify({ rowSpace, portSpace }),
+  )
+  // React Flow's own node and edge wrappers handle Space as selection.
+  await page.keyboard.press('Home')
+  const wrapperSpace = {}
+  for (const selector of ['.react-flow__node[tabindex]', '.react-flow__edge[tabindex]']) {
+    const found = await page.$(selector)
+    if (!found) {
+      wrapperSpace[selector] = 'missing'
+      continue
+    }
+    const focused = await page.$eval(selector, (el) => {
+      el.focus()
+      return document.activeElement === el
+    })
+    if (!focused) {
+      wrapperSpace[selector] = 'not focused'
+      continue
+    }
+    await page.keyboard.press('Space')
+    await sleep(500)
+    wrapperSpace[selector] = (await state(page)).cursor
+  }
+  check(
+    'Space on a focused React Flow node or edge wrapper leaves the replay alone',
+    Object.values(wrapperSpace).every((cursor) => cursor === 0),
+    JSON.stringify(wrapperSpace),
+  )
+  // Select before shrinking: after a resize the canvas re-lays out and a
+  // coordinate click can land where the node head used to be.
+  await page.click('.node-card[data-node-id="gather"] .node-head')
+  await page.waitForSelector('.inspector .port-chip')
+  await page.setViewport({ width: 1680, height: 420 })
+  const inspectorFocus = await page.$eval('.inspector', (el) => {
+    el.scrollTop = 0
+    // The shipped inspector is in the tab order; no tabindex added here.
+    el.focus()
+    return {
+      focused: document.activeElement === el && el.tabIndex === 0,
+      scrollable: el.scrollHeight > el.clientHeight,
+    }
+  })
+  await page.keyboard.press('Space')
+  await sleep(500)
+  const inspectorSpace = {
+    ...inspectorFocus,
+    scrollTop: await page.$eval('.inspector', (el) => el.scrollTop),
+    cursor: (await state(page)).cursor,
+  }
+  check(
+    'Space in the inspector scrolls it without advancing the replay',
+    inspectorSpace.focused &&
+      inspectorSpace.scrollable &&
+      inspectorSpace.scrollTop > 0 &&
+      inspectorSpace.cursor === 0,
+    JSON.stringify(inspectorSpace),
+  )
+  await page.setViewport({ width: 1680, height: 1000 })
+
+  // Stress: big, skipped, invalid and VM-free cards side by side.
+  await checkVmStress(ctx)
 
   check('no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '))
 } finally {

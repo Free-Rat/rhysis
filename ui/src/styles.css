@@ -15,6 +15,7 @@
   --running: #4aa3ff;
   --skipped: #d7a44a;
   --pending: #77819a;
+  --privileged: #f07ad8;
   --mono: 'JetBrains Mono', 'Fira Code', 'SF Mono', Menlo, Consolas, monospace;
   --sans: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
 }
@@ -201,8 +202,9 @@ p {
 
 .top-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 8px 16px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-panel);
@@ -231,19 +233,43 @@ p {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  flex: 1;
+  /* Sized to its content, so the actions move to a second line before the
+     title truncates. Inside, items that do not fit move to a new line (the
+     graph VM chip never overflows); a line too narrow for its item truncates
+     the hash first, then the title. */
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
 
 .top-title strong {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: 0 1 auto;
+  min-width: 6em;
+}
+
+/* The graph hash and the graph VM size give way first when space is short. */
+.top-title > .mono {
+  flex: 0 1000 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.graph-vm-chip > .topo-chip {
+  flex: none;
 }
 
 .top-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
   align-items: center;
+  flex: 0 1 auto;
 }
 
 .tool-button {
@@ -342,7 +368,8 @@ p {
 .node-row {
   width: 100%;
   display: grid;
-  grid-template-columns: 12px 1fr auto;
+  /* minmax(0, …): a long unbroken label or id wraps instead of widening the row. */
+  grid-template-columns: 12px minmax(0, 1fr) auto;
   grid-template-areas: 'dot label badges' 'dot id badges';
   align-items: center;
   gap: 2px 8px;
@@ -366,6 +393,22 @@ p {
 .node-row-label {
   grid-area: label;
   font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/*
+ * A row with a VM puts its whole badge group (topology, log count, VM) on a
+ * wrapping line under the label, so no set of badges squeezes the label.
+ */
+.node-row.has-vm {
+  grid-template-columns: 12px minmax(0, 1fr);
+  grid-template-areas: 'dot label' 'dot id' 'dot badges';
+}
+
+.node-row.has-vm .node-row-badges {
+  flex-wrap: wrap;
+  margin-top: 2px;
 }
 
 .node-row-id {
@@ -373,6 +416,8 @@ p {
   color: var(--text-muted);
   font-family: var(--mono);
   font-size: 11px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .node-row-badges {
@@ -539,6 +584,12 @@ textarea:focus {
 
 .node-card.status-skipped {
   border-color: var(--skipped);
+}
+
+/* Dim a skipped card, but keep its VM rows (the privileged label) at full contrast. */
+.node-card.status-skipped:not(.has-vm),
+.node-card.status-skipped.has-vm .node-head,
+.node-card.status-skipped.has-vm .node-body {
   opacity: 0.72;
 }
 
@@ -556,8 +607,14 @@ textarea:focus {
   animation: pulse 1.1s ease-in-out infinite;
 }
 
+/* Fixed height (HEAD_BOX in layout.ts, set inline): it never wraps, so ports
+   line up with their handles and the card size matches nodeSize. */
 .node-head {
-  padding: 10px 12px 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 12px;
+  overflow: hidden;
   border-bottom: 1px solid var(--border);
 }
 
@@ -571,6 +628,14 @@ textarea:focus {
 .node-title {
   font-weight: 700;
   font-size: 13.5px;
+  line-height: 1.3;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 .node-sub {
@@ -578,13 +643,18 @@ textarea:focus {
   align-items: center;
   gap: 6px;
   margin-top: 3px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .node-package {
   color: var(--text-muted);
   font-family: var(--mono);
   font-size: 10.5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .status-chip {
@@ -654,13 +724,12 @@ textarea:focus {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 2px;
-  padding: 4px 0 8px;
+  padding: 3px 0 7px;
 }
 
 .ports {
   display: flex;
   flex-direction: column;
-  gap: 2px;
 }
 
 .ports.outputs {
@@ -668,7 +737,7 @@ textarea:focus {
 }
 
 .port-row {
-  height: 22px;
+  height: var(--port-row);
   width: 100%;
   display: flex;
   align-items: center;
@@ -853,6 +922,11 @@ textarea:focus {
   color: #cfe0ff;
 }
 
+/* The invalid-VM preview is already bounded; it scrolls with the inspector. */
+.json-block.vm-raw {
+  max-height: none;
+}
+
 .json-block.error-block {
   color: var(--failed);
 }
@@ -1016,4 +1090,217 @@ textarea:focus {
   .viewer-body {
     grid-template-columns: 220px 1fr 300px;
   }
+}
+
+/* --------------------------------------------------------------- VM specs */
+
+/*
+ * One privileged sign everywhere: the word "privileged" (PrivilegedBadge) and,
+ * on containers (card, header chip, inspector section), a hatched left edge.
+ * Neither relies on colour alone.
+ */
+
+.privileged-edge {
+  position: relative;
+}
+
+.privileged-edge::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  pointer-events: none;
+  border-radius: inherit;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  background: repeating-linear-gradient(
+    135deg,
+    var(--privileged) 0 4px,
+    transparent 4px 8px
+  );
+}
+
+.topo-chip.vm-badge {
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 700;
+}
+
+.topo-chip.privileged-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--privileged);
+  border-color: var(--privileged);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.topo-chip.invalid-vm-chip {
+  color: var(--failed);
+  border-color: var(--failed);
+  border-style: dashed;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Heights, border and padding are set inline from vm.ts. */
+/*
+ * Height, padding and the top border's width are set inline from vm.ts. The
+ * border is declared here with width 0 so its style and colour apply only
+ * once the inline width turns it on.
+ */
+.node-vm {
+  padding-left: 12px;
+  padding-right: 10px;
+  border-top: 0 dashed var(--border-strong);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.node-vm-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+/* Labels never shrink; the size text and the grants truncate instead. */
+.node-vm-row > .topo-chip {
+  flex: none;
+}
+
+.vm-size {
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vm-grants {
+  color: var(--privileged);
+}
+
+.vm-grant {
+  flex: 1 1 50%;
+  min-width: 0;
+  display: flex;
+  gap: 4px;
+}
+
+/* Only the name truncates; the "+N" count of further roles never does. */
+.vm-grant-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vm-grant-more {
+  flex: none;
+  font-weight: 700;
+}
+
+.graph-vm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  /* Keeps its full width, so a long title truncates instead of squeezing
+     the privileged label; it only clips once the bar itself is narrower. */
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.graph-vm-chip.privileged {
+  border-color: var(--privileged);
+  padding-left: 12px;
+}
+
+.graph-vm-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.vm-section {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.vm-section.privileged {
+  border-color: var(--privileged);
+  padding-left: 16px;
+}
+
+.vm-section h4 {
+  margin-top: 0;
+}
+
+.vm-section h4:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.privileged-note {
+  color: var(--privileged);
+  font-size: 12px;
+  margin: 0 0 8px;
+}
+
+.invalid-vm-note {
+  font-size: 12px;
+  margin: 0 0 6px;
+}
+
+.invalid-vm-problems {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  color: var(--failed);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.vm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.vm-list li + li {
+  margin-top: 2px;
+}
+
+/* Args keep runs of spaces and tabs visible, and still wrap. */
+.vm-list code {
+  white-space: break-spaces;
+}
+
+/* Spec fields keep their wire names (memMiB, deadlineS) next to any label. */
+.vm-facts dt {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.vm-wire-name {
+  display: block;
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+/* The graph hash in the sidebar wraps instead of running past its edge. */
+.node-list .wrap {
+  overflow-wrap: anywhere;
 }

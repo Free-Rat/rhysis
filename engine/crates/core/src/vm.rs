@@ -445,13 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn packages_stay_top_level_store_paths() {
-        let mut v = json();
-        v["packages"] = serde_json::json!([format!("{SH}/bin/agent")]);
-        assert!(parse(v).is_err());
-    }
-
-    #[test]
     fn hash_ignores_input_key_order_and_whitespace() {
         let a = parse(json()).unwrap();
         let text = serde_json::to_string_pretty(&a).unwrap();
@@ -475,50 +468,27 @@ mod tests {
         assert_eq!(serde_json::to_value(&spec).unwrap(), json());
     }
 
-    fn rejects(mutate: impl FnOnce(&mut serde_json::Value)) {
-        let mut v = json();
-        mutate(&mut v);
-        assert!(parse(v.clone()).is_err(), "accepted {v}");
-    }
-
+    /// The corpus the viewer's tests (ui/src/vm.test.ts) check as well, so
+    /// both sides accept and refuse the same specs.
     #[test]
-    fn rejects_bad_specs() {
-        let path = |v: &mut serde_json::Value, p: &str| v["entrypoint"]["path"] = p.into();
-        rejects(|v| v["extra"] = 1.into());
-        rejects(|v| v["entrypoint"]["extra"] = 1.into());
-        rejects(|v| {
-            v.as_object_mut().unwrap().remove("workspace");
-        });
-        rejects(|v| v["version"] = 2.into());
-        rejects(|v| v["kind"] = "daemon".into());
-        rejects(|v| path(v, "/bin/sh"));
-        rejects(|v| path(v, "/nix/store/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-x"));
-        rejects(|v| path(v, "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-x"));
-        rejects(|v| path(v, "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-"));
-        rejects(|v| path(v, "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-x y"));
-        rejects(|v| v["packages"] = serde_json::json!(["x"]));
-        rejects(|v| v["vcpu"] = 0.into());
-        rejects(|v| v["vcpu"] = (MAX_VCPU + 1).into());
-        rejects(|v| v["memMiB"] = (MAX_MEM_MIB + 1).into());
-        rejects(|v| v["diskMiB"] = (MAX_DISK_MIB + 1).into());
-        rejects(|v| v["deadlineS"] = (MAX_DEADLINE_S + 1).into());
-        rejects(|v| v["vcpu"] = 1.5.into());
-        rejects(|v| v["vcpu"] = (-1).into());
-        rejects(|v| v["network"] = "Net".into());
-        rejects(|v| v["network"] = "".into());
-        rejects(|v| v["network"] = "-a".into());
-        rejects(|v| v["roles"] = serde_json::json!(["a".repeat(32)]));
-        rejects(|v| v["entrypoint"]["args"] = serde_json::json!(["a\u{0}b"]));
-    }
-
-    #[test]
-    fn accepts_upper_bounds() {
-        let mut v = json();
-        v["vcpu"] = MAX_VCPU.into();
-        v["memMiB"] = MAX_MEM_MIB.into();
-        v["diskMiB"] = MAX_DISK_MIB.into();
-        v["deadlineS"] = MAX_DEADLINE_S.into();
-        assert!(parse(v).is_ok());
+    fn shared_corpus() {
+        let corpus: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/vm-specs.json")).unwrap();
+        for (name, raw) in corpus["valid"].as_object().unwrap() {
+            let spec = parse(raw.clone()).unwrap_or_else(|err| panic!("refused {name}: {err}"));
+            assert_eq!(&serde_json::to_value(&spec).unwrap(), raw, "{name}");
+        }
+        for (name, raw) in corpus["invalid"].as_object().unwrap() {
+            assert!(parse(raw.clone()).is_err(), "accepted {name}");
+        }
+        for (name, fields) in corpus["invalidWorkerOverrides"].as_object().unwrap() {
+            let mut worker = corpus["valid"]["worker"].clone();
+            worker
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert!(parse(worker).is_err(), "accepted {name}");
+        }
     }
 
     #[test]
@@ -580,17 +550,6 @@ mod tests {
     fn rejects_spec_as_array() {
         let err = parse(positional()).unwrap_err();
         assert!(err.to_string().contains("VM spec"), "{err}");
-    }
-
-    #[test]
-    fn rejects_entrypoint_as_array() {
-        rejects(|v| v["entrypoint"] = serde_json::json!([SH, ["--fast"]]));
-    }
-
-    #[test]
-    fn rejects_kind_as_tagged_map() {
-        rejects(|v| v["kind"] = serde_json::json!({"worker": null}));
-        rejects(|v| v["kind"] = serde_json::json!({"service": null}));
     }
 
     #[test]

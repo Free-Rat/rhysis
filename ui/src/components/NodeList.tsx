@@ -2,6 +2,7 @@ import { type Selection } from '../flow'
 import type { RunState } from '../reducer'
 import { type Bundle, type JsonValue } from '../types'
 import { JsonBlock } from './JsonBlock'
+import { PrivilegedBadge } from './VmBadges'
 
 type Row = {
   nodeId: string
@@ -10,6 +11,8 @@ type Row = {
   logCount: number
   join: boolean
   branch: boolean
+  vm: boolean
+  privileged: boolean
 }
 
 type Props = {
@@ -51,7 +54,9 @@ export function NodeList({ bundle, run, rows, selection, onSelect, extra }: Prop
               <li key={row.nodeId}>
                 <button
                   type="button"
-                  className={`node-row ${selected ? 'selected' : ''}`}
+                  className={['node-row', selected ? 'selected' : '', row.vm ? 'has-vm' : '']
+                    .filter(Boolean)
+                    .join(' ')}
                   onClick={() => onSelect({ kind: 'node', nodeId: row.nodeId })}
                 >
                   <span className={`status-dot status-${row.status}`} aria-hidden="true" />
@@ -61,6 +66,8 @@ export function NodeList({ bundle, run, rows, selection, onSelect, extra }: Prop
                     {row.join ? <span className="topo-chip join">join</span> : null}
                     {row.branch ? <span className="topo-chip branch">branch</span> : null}
                     {row.logCount > 0 ? <span className="count-badge">{row.logCount} log</span> : null}
+                    {row.privileged ? <PrivilegedBadge /> : null}
+                    {row.vm ? <span className="topo-chip vm-badge">VM</span> : null}
                   </span>
                 </button>
               </li>
@@ -94,6 +101,17 @@ export function NodeList({ bundle, run, rows, selection, onSelect, extra }: Prop
           <li>
             <span className="topo-chip branch">branch</span> one of several outputs is selected
           </li>
+          {bundle.graph.vm || rows.some((row) => row.vm) ? (
+            <>
+              <li>
+                <span className="topo-chip vm-badge">VM</span> declares a VM spec
+              </li>
+              <li>
+                <PrivilegedBadge /> may get a role or network access (or the spec is
+                invalid)
+              </li>
+            </>
+          ) : null}
         </ul>
       </section>
       <section className="side-section">

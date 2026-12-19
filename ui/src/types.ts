@@ -5,6 +5,8 @@
  * docs/adr/0003-runtime-event-stream.md and docs/adr/0005-viewer-and-server-architecture.md.
  */
 
+import { parseVmSpec } from './vm-validation'
+
 export type JsonValue =
   | string
   | number
@@ -58,10 +60,60 @@ export type Edge = {
   to: Endpoint
 }
 
+/**
+ * The VM spec of ADR 0010: the microVM a node (or the graph itself) asks for.
+ * Field order follows the ADR table; names match the wire format.
+ */
+export type VmSpec = {
+  version: number
+  /** `worker` (transient) or `service` (persistent). */
+  kind: VmKind
+  entrypoint: { path: string; args: string[] }
+  /** Extra store paths beyond the entrypoint's own closure. */
+  packages: string[]
+  vcpu: number
+  memMiB: number
+  /** Writable store layer, MiB; `0` means the read-only store only. */
+  diskMiB: number
+  deadlineS: number
+  /** Network profile name; `none` means no network. */
+  network: string
+  /** Roles (OpenBao AppRoles) the VM may get an identity for. */
+  roles: string[]
+  workspace: boolean
+}
+
+export type VmKind = 'worker' | 'service'
+
+/**
+ * A `vm` value that is not a valid spec: kept as written with what is wrong,
+ * so the viewer never shows made-up values for it.
+ */
+export type InvalidVmSpec = {
+  invalid: true
+  problems: string[]
+  raw: unknown
+}
+
+/** What a document says about a VM: a valid spec, or an invalid one. */
+export type VmDeclaration = VmSpec | InvalidVmSpec
+
+export function isInvalidVm(vm: VmDeclaration | undefined): vm is InvalidVmSpec {
+  return vm !== undefined && 'invalid' in vm && vm.invalid === true
+}
+
+/** A node of a graph document: its catalog package and, optionally, its VM spec. */
+export type DocumentNode = {
+  package: string
+  vm?: VmDeclaration
+}
+
 /** The declarative graph as authored: nodes named by catalog package, and edges. */
 export type Document = {
   version: number
-  nodes: Record<string, { package: string }>
+  /** The graph's own execution host (the graph VM, ADR 0007 and 0010). */
+  vm?: VmDeclaration
+  nodes: Record<string, DocumentNode>
   edges: Edge[]
 }
 
@@ -70,6 +122,8 @@ export type BundleNode = {
   package: string
   hash: string
   interface: Interface
+  /** The node's VM spec, always the one in the graph document (ADR 0010). */
+  vm?: VmDeclaration
 }
 
 export type Bundle = {
@@ -224,15 +278,18 @@ function normalizeEndpoint(raw: unknown): Endpoint {
 
 export function normalizeDocument(raw: unknown): Document {
   const doc = asRecord(raw)
-  const nodes: Record<string, { package: string }> = {}
+  const nodes: Record<string, DocumentNode> = {}
   for (const [id, value] of Object.entries(asRecord(doc.nodes))) {
-    nodes[id] = { package: asString(asRecord(value).package) }
+    const node = asRecord(value)
+    const vm = parseVmSpec(node.vm)
+    nodes[id] = { package: asString(node.package), ...(vm ? { vm } : {}) }
   }
   const edges: Edge[] = (Array.isArray(doc.edges) ? doc.edges : []).map((rawEdge) => {
     const edge = asRecord(rawEdge)
     return { from: normalizeEndpoint(edge.from), to: normalizeEndpoint(edge.to) }
   })
-  return { version: asNumber(doc.version, 1), nodes, edges }
+  const vm = parseVmSpec(doc.vm)
+  return { version: asNumber(doc.version, 1), ...(vm ? { vm } : {}), nodes, edges }
 }
 
 /**
@@ -244,13 +301,18 @@ export function parseBundle(raw: unknown): Bundle {
   if (root.graph === undefined || root.nodes === undefined) {
     throw new Error('not a bundle: expected { version, graph, hash, nodes, schemas }')
   }
+  const graph = normalizeDocument(root.graph)
   const nodes: Record<string, BundleNode> = {}
   for (const [id, value] of Object.entries(asRecord(root.nodes))) {
     const node = asRecord(value)
+    // The spec lives in the graph document (ADR 0010), which the graph hash
+    // covers; any `vm` on the bundle node itself is ignored.
+    const vm = graph.nodes[id]?.vm
     nodes[id] = {
       package: asString(node.package),
       hash: asString(node.hash),
       interface: normalizeInterface(node.interface),
+      ...(vm ? { vm } : {}),
     }
   }
   const schemas: Record<string, JsonSchema> = {}
@@ -267,7 +329,7 @@ export function parseBundle(raw: unknown): Bundle {
   }
   return {
     version: 1,
-    graph: normalizeDocument(root.graph),
+    graph,
     hash: asString(root.hash),
     nodes,
     schemas,
@@ -276,10 +338,25 @@ export function parseBundle(raw: unknown): Bundle {
   }
 }
 
-export async function parseBundleFile(file: File): Promise<Bundle> {
-  const text = await file.text()
+/**
+ * JSON from bytes, refusing malformed UTF-8 and a leading BOM as the engine
+ * (serde_json) does; a lenient decode would turn the first into U+FFFD and
+ * drop the second, and accept the bundle.
+ */
+export function parseJsonBytes(bytes: ArrayBuffer, name: string): unknown {
+  let text: string
   try {
-    return parseBundle(JSON.parse(text))
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    throw new Error(`${name} is not valid UTF-8`)
+  }
+  return JSON.parse(text)
+}
+
+export async function parseBundleFile(file: File): Promise<Bundle> {
+  const bytes = await file.arrayBuffer()
+  try {
+    return parseBundle(parseJsonBytes(bytes, file.name))
   } catch (error) {
     if (error instanceof SyntaxError) {
       throw new Error(`${file.name} is not valid JSON: ${error.message}`)
