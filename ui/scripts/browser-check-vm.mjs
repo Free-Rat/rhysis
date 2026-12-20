@@ -304,6 +304,8 @@ export async function checkVmSpecs(ctx) {
       (await page.$eval('.inspector details.vm-more', (el) => el.open)) === false,
   )
   const checkInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
+  check('the inspector distinguishes requested isolation from current host access',
+    checkInspector.includes('Requested VM spec') && checkInspector.includes('does not enforce VM settings'))
   check(
     'the inspector shows diskMiB 0 as the read-only store, with converted labels',
     checkInspector.includes('Disk') &&

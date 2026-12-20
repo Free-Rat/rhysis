@@ -1,7 +1,7 @@
 import type { Selection } from '../flow'
-import { type RunState, payloadErrorsOf } from '../reducer'
+import { type NodeRunState, type RunState, payloadErrorsOf } from '../reducer'
 import { type Bundle, edgeId, endpointId } from '../types'
-import { JsonBlock } from './JsonBlock'
+import { JsonBlock, formatTimestamp } from './JsonBlock'
 import { PayloadErrors } from './PayloadErrors'
 import { PackageReview } from './PackageReview'
 import { VmSection } from './VmSection'
@@ -11,6 +11,37 @@ type Props = {
   run: RunState
   nodeId: string
   onSelect: (selection: Selection) => void
+}
+
+function Execution({ state }: { state: NodeRunState }) {
+  const { status, startedAt, finishedAt, exitCode } = state
+  const duration = startedAt !== undefined && finishedAt !== undefined && finishedAt >= startedAt
+    ? finishedAt - startedAt
+    : undefined
+  return (
+    <dl className="facts execution">
+      <dt>status</dt>
+      <dd><span className={`status-chip status-${status}`}>{status}</span></dd>
+      {startedAt !== undefined ? (
+        <>
+          <dt>started</dt>
+          <dd>{formatTimestamp(startedAt)}</dd>
+        </>
+      ) : null}
+      {duration !== undefined ? (
+        <>
+          <dt>duration</dt>
+          <dd>{duration < 1000 ? `${duration} ms` : `${duration / 1000} s`}</dd>
+        </>
+      ) : null}
+      {exitCode != null ? (
+        <>
+          <dt>exit code</dt>
+          <dd>{exitCode}</dd>
+        </>
+      ) : null}
+    </dl>
+  )
 }
 
 /**
@@ -35,12 +66,14 @@ export function NodeInspector({ bundle, run, nodeId, onSelect }: Props) {
   return (
     <section className="inspector-section">
       {iface.description ? <p className="description">{iface.description}</p> : null}
-      {state && state.status !== 'pending' && state.status !== 'ok' ? (
-        <p>
-          <span className={`status-chip status-${state.status}`}>{state.status}</span>
-        </p>
-      ) : null}
-      {node.vm ? <VmSection vm={node.vm} title="VM spec" /> : null}
+      {state && state.status !== 'pending' ? <Execution state={state} /> : null}
+      <h4>Permissions</h4>
+      <p className="description">
+        The current engine runs nodes as its own user, with that user’s filesystem and
+        network access. Nodes inherit the engine’s environment.
+        {node.vm || bundle.graph.vm ? ' The engine does not enforce VM settings.' : null}
+      </p>
+      {node.vm ? <VmSection vm={node.vm} title="Requested VM spec" /> : null}
       <PortList
         title="inputs"
         ports={iface.inputs}

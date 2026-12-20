@@ -366,6 +366,22 @@ try {
   await page.click('.legend-wrap .icon-button')
   await shot(page, '03-replay-end.png')
 
+  await page.click('.node-card[data-node-id="gather"] .node-head')
+  await shot(page, "32-node-execution.png")
+  const execution = await page.$eval('.inspector .execution', (el) =>
+    Object.fromEntries([...el.querySelectorAll('dt')].map((dt) => [dt.textContent, dt.nextElementSibling.textContent])),
+  )
+  check(
+    'the completed node shows its recorded start, duration and zero exit code',
+    execution.status === 'ok' && execution.started.endsWith('.120') &&
+      execution.duration === '20 ms' && execution['exit code'] === '0',
+    JSON.stringify(execution),
+  )
+  await page.click('.node-card[data-node-id="cowsay"] .node-head')
+  const skipped = await page.$eval('.inspector .execution', (el) => el.textContent)
+  check('a skipped node has no process timing or exit code', skipped === 'statusskipped', skipped)
+  await page.click('.inspector [aria-label="Close details"]')
+
   // scrub back to the start and step
   await page.waitForSelector('input.replay-range')
   await setInputValue(page, 'input.replay-range', '0')
@@ -399,6 +415,9 @@ try {
     document.querySelector('.inspector')?.textContent?.includes('3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60'),
   )
   const nodeInspector = await page.$eval('.inspector', (el) => el.textContent ?? '')
+  check('pending nodes show host access without execution results',
+    nodeInspector.includes('filesystem and network access') && nodeInspector.includes('environment') &&
+      !(await page.$('.inspector .execution')))
   check('node inspection shows package, hash and interface', nodeInspector.includes('gather')
     && nodeInspector.includes('Gather')
     && nodeInspector.includes('Joins two number records'))
