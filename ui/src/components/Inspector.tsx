@@ -2,8 +2,10 @@ import { type Selection } from '../flow'
 import type { RunState, Transfer } from '../reducer'
 import { type Bundle, type JsonSchema, type Port, edgeId, endpointId } from '../types'
 import { GRAPH_VM_HEADING_ID } from '../vm'
-import { JsonBlock, formatTimestamp } from './JsonBlock'
+import { formatTimestamp } from './JsonBlock'
 import { NodeInspector } from './NodeInspector'
+import { SchemaOutline } from './SchemaOutline'
+import { ValueView } from './ValueView'
 import { VmSection } from './VmSection'
 
 type Props = {
@@ -59,7 +61,7 @@ function PortDetail({
         </dd>
       </dl>
       <h4>schema</h4>
-      <JsonBlock value={schema ?? { missing: spec.schema }} className="schema-block" />
+      <SchemaSection path={spec.schema} schema={schema} />
       <h4>
         {side === 'input' ? 'received' : 'sent'} payloads{' '}
         <span className="muted">({transfers.length})</span>
@@ -83,11 +85,25 @@ function TransferList({ transfers }: { transfers: Transfer[] }) {
               {transfer.from} → {transfer.to}
             </span>
           </div>
-          <JsonBlock value={transfer.data} />
+          <ValueView
+            value={transfer.data}
+            label={`payload ${transfer.from} → ${transfer.to} at ${formatTimestamp(transfer.timestamp)}`}
+          />
         </li>
       ))}
     </ul>
   )
+}
+
+function SchemaSection({ path, schema }: { path: string; schema: JsonSchema | undefined }) {
+  if (!schema) {
+    return (
+      <p className="muted empty-note">
+        The bundle has no schema <code>{path}</code>.
+      </p>
+    )
+  }
+  return <SchemaOutline schema={schema} label={`schema ${path}`} />
 }
 
 function EdgeDetail({
@@ -137,7 +153,7 @@ function EdgeDetail({
       <h4>payloads</h4>
       <TransferList transfers={transfers} />
       <h4>schema</h4>
-      <JsonBlock value={schema ?? { missing: spec?.schema }} className="schema-block" />
+      <SchemaSection path={spec?.schema ?? 'unknown'} schema={schema} />
     </section>
   )
 }

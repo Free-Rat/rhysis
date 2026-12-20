@@ -3,8 +3,11 @@ import { showHidden } from '../inspection'
 
 type CopyState = 'idle' | 'copied' | 'failed'
 
-/** A button copying `text` exactly, saying whether it worked. */
-export function CopyButton({ text, label }: { text: string; label: string }) {
+/**
+ * A button copying `text` exactly, saying whether it worked. A function is
+ * called on click, so text that is costly to make is made only then.
+ */
+export function CopyButton({ text, label }: { text: string | (() => string); label: string }) {
   const [state, setState] = useState<CopyState>('idle')
   const timer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(timer.current), [])
@@ -15,7 +18,13 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   }
   const copy = () => {
     if (!navigator.clipboard) return show('failed')
-    navigator.clipboard.writeText(text).then(
+    let value: string
+    try {
+      value = typeof text === 'function' ? text() : text
+    } catch {
+      return show('failed')
+    }
+    navigator.clipboard.writeText(value).then(
       () => show('copied'),
       () => show('failed'),
     )

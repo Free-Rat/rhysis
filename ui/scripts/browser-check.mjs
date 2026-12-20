@@ -13,6 +13,7 @@ import puppeteer from 'puppeteer-core'
 import { startMockServer } from './mock-server.mjs'
 import { checkNoVmMarks, checkVmSpecs, checkVmStress } from './browser-check-vm.mjs'
 import { checkPackageReview } from './browser-check-inspection.mjs'
+import { checkValueViews } from './browser-check-values.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const uiRoot = resolve(here, '..')
@@ -554,6 +555,9 @@ try {
 
   // ---------------------------------------------------------- package review
   await checkPackageReview(ctx)
+
+  // ------------------------------------------------------ payloads and schemas
+  await checkValueViews(ctx)
 
   // Replay pages keep their shortcuts, except while focus is in the inspector.
   await page.goto(`${base}/?bundle=examples/parallel-run.bundle.json`, { waitUntil: 'networkidle0' })
