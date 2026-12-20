@@ -1,7 +1,8 @@
 import type { Selection } from '../flow'
-import type { RunState } from '../reducer'
+import { type RunState, payloadErrorsOf } from '../reducer'
 import { type Bundle, edgeId, endpointId } from '../types'
 import { JsonBlock } from './JsonBlock'
+import { PayloadErrors } from './PayloadErrors'
 import { PackageReview } from './PackageReview'
 import { VmSection } from './VmSection'
 
@@ -30,6 +31,7 @@ export function NodeInspector({ bundle, run, nodeId, onSelect }: Props) {
     )
   }
   const iface = node.interface
+  const rejected = payloadErrorsOf(run, { node: nodeId })
   return (
     <section className="inspector-section">
       {iface.description ? <p className="description">{iface.description}</p> : null}
@@ -43,12 +45,14 @@ export function NodeInspector({ bundle, run, nodeId, onSelect }: Props) {
         title="inputs"
         ports={iface.inputs}
         count={(name) => (run.transfers[`${nodeId}.${name}`] ?? []).length}
+        rejected={(name) => rejected.some((e) => e.direction === 'input' && e.port === name)}
         onOpen={(port) => onSelect({ kind: 'input', nodeId, port })}
       />
       <PortList
         title="outputs"
         ports={iface.outputs}
         count={(name) => sentCount(bundle, run, `${nodeId}.${name}`)}
+        rejected={(name) => rejected.some((e) => e.direction === 'output' && e.port === name)}
         onOpen={(port) => onSelect({ kind: 'output', nodeId, port })}
       />
       {state && state.logs.length > 0 ? (
@@ -63,10 +67,16 @@ export function NodeInspector({ bundle, run, nodeId, onSelect }: Props) {
           </div>
         </>
       ) : null}
-      {state?.error ? (
+      {state?.error && !state.payloadError ? (
         <>
           <h4>error</h4>
           <JsonBlock value={state.error} className="error-block" />
+        </>
+      ) : null}
+      {rejected.length > 0 ? (
+        <>
+          <h4>rejected payloads</h4>
+          <PayloadErrors errors={rejected} showPort />
         </>
       ) : null}
       {state?.reason ? <p className="muted">skipped: {state.reason}</p> : null}
@@ -107,11 +117,13 @@ function PortList({
   title,
   ports,
   count,
+  rejected,
   onOpen,
 }: {
   title: string
   ports: Record<string, { required: boolean }>
   count: (name: string) => number
+  rejected: (name: string) => boolean
   onOpen: (port: string) => void
 }) {
   return (
@@ -124,11 +136,12 @@ function PortList({
             <li key={name}>
               <button
                 type="button"
-                className={`port-chip ${spec.required ? 'required' : 'optional'}`}
+                className={`port-chip ${spec.required ? 'required' : 'optional'}${rejected(name) ? ' rejected' : ''}`}
                 onClick={() => onOpen(name)}
               >
                 <span className="port-name">{name}</span>
                 <span className="muted">{spec.required ? 'required' : 'optional'}</span>
+                {rejected(name) ? <span className="rejected-tag">rejected</span> : null}
                 {transfers > 0 ? <span className="count-badge">{transfers}</span> : null}
               </button>
             </li>

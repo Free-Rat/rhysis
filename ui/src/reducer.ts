@@ -14,7 +14,10 @@ import {
   type Event,
   type JsonValue,
   type NodeStatus,
+  type PayloadError,
   edgeId,
+  parsePayloadError,
+  parsePayloadErrors,
 } from './types'
 
 export type Transfer = {
@@ -28,6 +31,8 @@ export type NodeRunState = {
   status: NodeStatus
   logs: string[]
   error?: string
+  /** The payload the engine rejected for this node, if that failed it. */
+  payloadError?: PayloadError
   exitCode?: number | null
   reason?: string
   startedAt?: number
@@ -41,6 +46,8 @@ export type RunState = {
   inputs: Record<string, JsonValue>
   outputs: { port: string; data: JsonValue }[]
   error?: string
+  /** Payloads the engine rejected that failed the run (`run.finished`). */
+  payloadErrors: PayloadError[]
   nodes: Record<string, NodeRunState>
   /** Payloads that crossed each edge, keyed by edge id (the destination endpoint). */
   transfers: Record<string, Transfer[]>
@@ -72,6 +79,7 @@ export function initialRunState(graph: Document): RunState {
     status: 'idle',
     inputs: {},
     outputs: [],
+    payloadErrors: [],
     nodes,
     transfers,
     cursor: 0,
@@ -156,6 +164,7 @@ export function applyEvent(state: RunState, event: Event): RunState {
           status: event.status === 'ok' ? 'ok' : 'failed',
           exitCode: event.exit_code,
           error: event.error,
+          payloadError: parsePayloadError(event.payload_error),
           finishedAt: event.timestamp,
         })),
         cursor,
@@ -178,6 +187,7 @@ export function applyEvent(state: RunState, event: Event): RunState {
         status: event.status,
         outputs: event.outputs ?? [],
         error: event.error,
+        payloadErrors: parsePayloadErrors(event.payload_errors),
         finishedAt: event.timestamp,
         cursor,
         inWave: false,
@@ -232,6 +242,33 @@ export function upsertEvent(events: Event[], event: Event, offset: number): Even
     return next
   }
   return [...events, event]
+}
+
+/**
+ * Every payload rejection the run reported so far, node ones first, without
+ * duplicates (a node's rejection may also be among the run's). Filter by
+ * node, port and direction to place them at one port.
+ */
+export function payloadErrorsOf(
+  state: RunState,
+  where: { node?: string; port?: string; direction?: 'input' | 'output' } = {},
+): PayloadError[] {
+  const seen = new Set<string>()
+  const result: PayloadError[] = []
+  const all = [
+    ...Object.values(state.nodes).flatMap((node) => (node.payloadError ? [node.payloadError] : [])),
+    ...state.payloadErrors,
+  ]
+  for (const error of all) {
+    if (where.node !== undefined && error.node !== where.node) continue
+    if (where.port !== undefined && error.port !== where.port) continue
+    if (where.direction !== undefined && error.direction !== where.direction) continue
+    const key = JSON.stringify(error)
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(error)
+  }
+  return result
 }
 
 export function isFinished(state: RunState): boolean {

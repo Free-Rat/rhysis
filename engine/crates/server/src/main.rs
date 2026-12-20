@@ -418,7 +418,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .join("rhysis")
     });
     let catalog_path = catalog_path.ok_or("--catalog is required")?;
-    let catalog: Catalog = validation::read_json(&catalog_path).map_err(|e| e.message)?;
+    let catalog: Catalog =
+        validation::read_json(&catalog_path).map_err(|e| e.message.into_string())?;
     for kind in ["graphs", "runs"] {
         tokio::fs::create_dir_all(root.join(kind)).await?;
     }
