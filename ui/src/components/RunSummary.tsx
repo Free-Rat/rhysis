@@ -1,6 +1,7 @@
 import type { RunState } from '../reducer'
 import { type Bundle, type JsonValue } from '../types'
 import { JsonBlock } from './JsonBlock'
+import { ValueView } from './ValueView'
 
 function Values({ values, title }: { values: Record<string, JsonValue>; title: string }) {
   const entries = Object.entries(values)
@@ -11,7 +12,7 @@ function Values({ values, title }: { values: Record<string, JsonValue>; title: s
       {entries.map(([key, value]) => (
         <div key={key} className="io-row">
           <code>{key}</code>
-          <JsonBlock value={value} />
+          <ValueView value={value} label={`${title.toLowerCase().replace(/s$/, '')} ${key}`} />
         </div>
       ))}
     </section>
