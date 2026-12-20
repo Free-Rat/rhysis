@@ -252,8 +252,18 @@ print(json.dumps({{"port": "value", "data": record}}))
         catalog = copy.deepcopy(self.catalog)
         message = json.dumps({"port": "value", "data": record})
         self.package(catalog, self.parity, "generator")["executable"] = self.script("invalid-record", f"import sys\nsys.stdin.read()\nprint({message!r})\n")
-        result = self.run_graph(self.parity, catalog=catalog)
+        events = self.root / "events.jsonl"
+        result = self.engine(self.parity, catalog, "--input", "generator.value", "17", "--events", str(events))
         self.assertNotEqual(result.returncode, 0)
+        log = [json.loads(line) for line in events.read_text().splitlines()]
+        self.assertFalse(any(e["type"] == "edge.transferred" for e in log))
+        failure = next(e["payload_error"] for e in log if e["type"] == "node.finished")
+        self.assertEqual(log[-1]["payload_errors"], [failure])
+        self.assertEqual((failure["node"], failure["direction"], failure["port"]), ("generator", "output", "value"))
+        self.assertEqual(failure["pointer"], "/metadata/tags/0")
+        self.assertTrue(failure["keyword"].endswith("/type"))
+        self.assertIn(failure["reason"], result.stderr)
+        self.assertNotIn("data", failure)
         self.assertIn("generator: output value: schema validation failed at /metadata/tags/0", result.stderr)
         self.assertNotIn("[rhysis] start condition", result.stderr)
 
@@ -381,6 +391,12 @@ print(json.dumps({{"port": "value", "data": record}}))
         self.assertEqual(result.returncode,0)
         result, errors = self.check_graph(self.parity,None,"--input","generator.value",'"wrong"')
         self.assertEqual(errors[0]["error"],"invalid-input")
+        payload = errors[0]["payload"]
+        self.assertEqual(payload["pointer"], "")
+        self.assertEqual(payload["direction"], "input")
+        self.assertEqual(payload["node"], "generator")
+        self.assertEqual(payload["port"], "value")
+        self.assertIn(payload["schema"], errors[0]["message"])
 
     def test_check_paths_schemas_and_port_limits(self):
         for kind in ("invalid-path","invalid-schema","limits"):

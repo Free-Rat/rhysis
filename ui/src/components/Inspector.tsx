@@ -1,9 +1,10 @@
 import { type Selection } from '../flow'
-import type { RunState, Transfer } from '../reducer'
+import { type RunState, type Transfer, payloadErrorsOf } from '../reducer'
 import { type Bundle, type JsonSchema, type Port, edgeId, endpointId } from '../types'
 import { GRAPH_VM_HEADING_ID } from '../vm'
 import { formatTimestamp } from './JsonBlock'
 import { NodeInspector } from './NodeInspector'
+import { PayloadErrors } from './PayloadErrors'
 import { SchemaOutline } from './SchemaOutline'
 import { ValueView } from './ValueView'
 import { VmSection } from './VmSection'
@@ -24,6 +25,7 @@ function PortDetail({
   spec,
   side,
   transfers,
+  run,
   onSelect,
 }: {
   bundle: Bundle
@@ -32,9 +34,16 @@ function PortDetail({
   spec: Port
   side: 'input' | 'output'
   transfers: Transfer[]
+  run: RunState
   onSelect: (selection: Selection) => void
 }) {
   const schema = bundle.schemas[spec.schema]
+  const endpoint = `${nodeId}.${portName}`
+  const rejected = payloadErrorsOf(run, { node: nodeId, port: portName, direction: side })
+  const runInput =
+    side === 'input' && Object.prototype.hasOwnProperty.call(run.inputs, endpoint)
+      ? run.inputs[endpoint]
+      : undefined
   return (
     <section className="inspector-section">
       <h3>
@@ -60,6 +69,24 @@ function PortDetail({
           <code>{spec.schema}</code>
         </dd>
       </dl>
+      {runInput !== undefined ? (
+        <>
+          <h4>run input</h4>
+          <ValueView value={runInput} label={`run input ${endpoint}`} rejections={rejected} />
+        </>
+      ) : rejected.length > 0 ? (
+        <>
+          <h4>rejected payload</h4>
+          <PayloadErrors
+            errors={rejected}
+            note={
+              side === 'output'
+                ? 'Schema validation stopped this output before transfer.'
+                : 'The engine rejected this input against its schema.'
+            }
+          />
+        </>
+      ) : null}
       <h4>schema</h4>
       <SchemaSection path={spec.schema} schema={schema} />
       <h4>
@@ -188,6 +215,7 @@ export function Inspector({ bundle, run, selection, onSelect, onClose, summary }
               ? (run.transfers[`${selection.nodeId}.${selection.port}`] ?? [])
               : sentTransfers(bundle, run, selection.nodeId, selection.port)
           }
+          run={run}
           onSelect={onSelect}
         />
       )

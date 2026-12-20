@@ -4,7 +4,7 @@
  */
 
 import { type PackageInspection, parsePackageInspection } from './inspection'
-import { parseBundle, type Bundle, type JsonValue } from './types'
+import { parseBundle, parsePayloadErrors, type Bundle, type JsonValue, type PayloadError } from './types'
 
 export type RunSummary = {
   id: string
@@ -19,11 +19,14 @@ export type RunSummary = {
 
 export class ApiError extends Error {
   readonly status: number
+  /** Payloads the engine rejected (`errors[].payload`), when the server says so. */
+  readonly payloadErrors: PayloadError[]
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, payloadErrors: PayloadError[] = []) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.payloadErrors = payloadErrors
   }
 }
 
@@ -51,14 +54,17 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
   }
   if (!response.ok) {
     const errors = typeof body === 'object' && body !== null && 'errors' in body
-      ? (body as { errors: { message?: string }[] }).errors : undefined
-    const detail = Array.isArray(errors) ? errors.map(error => error.message ?? 'Validation failed').join('; ') :
+      ? (body as { errors: { message?: string; payload?: unknown }[] }).errors : undefined
+    const detail = Array.isArray(errors) ? errors.map(error => error?.message ?? 'Validation failed').join('; ') :
       typeof body === 'object' && body !== null && 'error' in body
         ? String((body as { error: unknown }).error)
         : typeof body === 'string' && body
           ? body
           : response.statusText
-    throw new ApiError(`${response.status}: ${detail}`, response.status)
+    const payloadErrors = Array.isArray(errors)
+      ? parsePayloadErrors(errors.map((error) => error?.payload))
+      : []
+    throw new ApiError(`${response.status}: ${detail}`, response.status, payloadErrors)
   }
   return body
 }

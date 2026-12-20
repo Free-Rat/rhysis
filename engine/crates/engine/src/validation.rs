@@ -1,5 +1,6 @@
 use rhysis_core::{
-    Bundle, BundleNode, Catalog, Document, Graph, Interface, Port, ValidationError as Error,
+    Bundle, BundleNode, Catalog, Document, Graph, Interface, PayloadError, Port,
+    ValidationError as Error,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -26,13 +27,44 @@ pub fn read_json<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
     serde_json::from_slice(&bytes)
         .map_err(|e| Error::new("invalid-document", format!("{path}: {e}")))
 }
-pub fn payload(value: &Value, port: &Port, schemas: &Schemas, context: &str) -> Result<(), String> {
+/// A payload rejected by its port's schema: the human message as before, and
+/// the structured location of the failure.
+#[derive(Clone, Debug)]
+pub struct Rejected {
+    pub message: String,
+    pub payload: Box<PayloadError>,
+}
+/// Where a payload is checked: node, port, and whether it is an input or output.
+pub struct Site<'a> {
+    pub node: &'a str,
+    pub port: &'a str,
+    pub output: bool,
+}
+pub fn payload(
+    value: &Value,
+    port: &Port,
+    schemas: &Schemas,
+    site: Site,
+    context: &str,
+) -> Result<(), Rejected> {
     schemas[&port.schema].validate(value).map_err(|e| {
-        format!(
-            "{context}: schema validation failed at {}: {e} (schema {})",
-            e.instance_path(),
-            port.schema
-        )
+        let pointer = e.instance_path().to_string();
+        let reason = e.to_string();
+        Rejected {
+            message: format!(
+                "{context}: schema validation failed at {pointer}: {reason} (schema {})",
+                port.schema
+            ),
+            payload: Box::new(PayloadError {
+                node: site.node.into(),
+                port: site.port.into(),
+                direction: if site.output { "output" } else { "input" }.into(),
+                pointer,
+                schema: port.schema.clone(),
+                keyword: e.schema_path().to_string(),
+                reason,
+            }),
+        }
     })
 }
 fn valid_name(name: &str) -> bool {
@@ -312,8 +344,23 @@ pub fn check_inputs(
                 .port(&ep.port),
             );
         }
-        if let Err(e) = payload(value, def, &checked.schemas, &format!("input {}", ep.id())) {
-            errors.push(Error::new("invalid-input", e).node(&ep.node).port(&ep.port));
+        let site = Site {
+            node: &ep.node,
+            port: &ep.port,
+            output: false,
+        };
+        if let Err(e) = payload(
+            value,
+            def,
+            &checked.schemas,
+            site,
+            &format!("input {}", ep.id()),
+        ) {
+            let mut error = Error::new("invalid-input", e.message)
+                .node(&ep.node)
+                .port(&ep.port);
+            error.payload = Some(e.payload);
+            errors.push(error);
         }
     }
     if require {

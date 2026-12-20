@@ -171,12 +171,48 @@ export type EdgeTransferred = EventBase & {
   data: JsonValue
 }
 
+/**
+ * A payload the engine rejected against its port's JSON Schema. The engine is
+ * the only validator: the viewer shows these as given, never re-validates and
+ * never reads them out of `message` or `error` strings.
+ */
+export type PayloadError = {
+  node: string
+  port: string
+  direction: 'input' | 'output'
+  /** RFC 6901 JSON Pointer into the payload; `''` is the payload itself. */
+  pointer: string
+  /** The port's schema file. */
+  schema: string
+  /** JSON Pointer of the failing keyword inside the schema. */
+  keyword: string
+  reason: string
+}
+
+/** A wire payload error, or undefined when it is not one (old logs have none). */
+export function parsePayloadError(raw: unknown): PayloadError | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const value = raw as Record<string, unknown>
+  const keys = ['node', 'port', 'direction', 'pointer', 'schema', 'keyword', 'reason'] as const
+  if (!keys.every((key) => typeof value[key] === 'string')) return undefined
+  if (value.direction !== 'input' && value.direction !== 'output') return undefined
+  const result = {} as Record<string, string>
+  for (const key of keys) result[key] = value[key] as string
+  return result as PayloadError
+}
+
+export function parsePayloadErrors(raw: unknown): PayloadError[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map(parsePayloadError).filter((error): error is PayloadError => error !== undefined)
+}
+
 export type NodeFinished = EventBase & {
   type: 'node.finished'
   node: string
   status: RunStatus
   exit_code: number | null
   error?: string
+  payload_error?: unknown
 }
 
 export type NodeSkipped = EventBase & {
@@ -190,6 +226,7 @@ export type RunFinished = EventBase & {
   status: RunStatus
   outputs: { port: string; data: JsonValue }[]
   error?: string
+  payload_errors?: unknown
 }
 
 export type Event =

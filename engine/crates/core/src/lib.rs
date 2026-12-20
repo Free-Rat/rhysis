@@ -312,7 +312,7 @@ mod tests {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ValidationError {
     pub error: Box<str>,
-    pub message: String,
+    pub message: Box<str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -323,17 +323,38 @@ pub struct ValidationError {
     pub from: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<Box<str>>,
+    /// Set when a payload failed its port's JSON Schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Box<PayloadError>>,
+}
+/// A payload the engine rejected against its port's JSON Schema. The engine is
+/// the only validator; readers locate the failure with these fields and never
+/// parse `message` strings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PayloadError {
+    pub node: String,
+    pub port: String,
+    /// `input` or `output`.
+    pub direction: String,
+    /// RFC 6901 JSON Pointer into the payload; `""` is the payload itself.
+    pub pointer: String,
+    /// The schema file of the port.
+    pub schema: String,
+    /// JSON Pointer of the failing keyword inside that schema.
+    pub keyword: String,
+    pub reason: String,
 }
 impl ValidationError {
     pub fn new(kind: &str, message: impl Into<String>) -> Self {
         Self {
             error: kind.into(),
-            message: message.into(),
+            message: message.into().into_boxed_str(),
             node: None,
             port: None,
             edge: None,
             from: None,
             to: None,
+            payload: None,
         }
     }
     pub fn node(mut self, node: &str) -> Self {

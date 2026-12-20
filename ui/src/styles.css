@@ -1726,6 +1726,56 @@ summary::-webkit-details-marker {
   align-items: baseline;
 }
 
+/* Engine payload rejections: the marked field and its reason. */
+.vv-row.vv-marked,
+.vv-nest.vv-marked > summary {
+  outline: 1px solid var(--failed);
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+
+.vv-mark-note {
+  grid-column: 1 / -1;
+  color: var(--failed);
+  font-size: 11px;
+  margin-left: 6px;
+  overflow-wrap: anywhere;
+}
+
+.payload-errors ul {
+  list-style: none;
+  margin: 4px 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.payload-error {
+  border-left: 2px solid var(--failed);
+  padding: 2px 0 2px 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.payload-error-reason {
+  color: var(--failed);
+}
+
+.payload-errors-note {
+  font-size: 12px;
+  margin: 4px 0 0;
+}
+
+.port-chip.rejected {
+  border-color: var(--failed);
+}
+
+.rejected-tag {
+  color: var(--failed);
+  font-size: 11px;
+}
+
 .vv-key {
   color: var(--text-muted);
   font-family: var(--mono);

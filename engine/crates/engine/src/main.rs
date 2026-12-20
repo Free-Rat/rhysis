@@ -156,8 +156,20 @@ fn main_result() -> Result<()> {
         )
         .map_err(|e| error("events", e))?;
     let result = rhysis::run(&checked, seeds, &events);
-    events.emit("run.finished", json!({"status":if result.is_ok() {"ok"} else {"failed"},"outputs":result.as_ref().ok().cloned().unwrap_or_default(),"error":result.as_ref().err()})).map_err(|e| error("events", e))?;
-    let messages = result.map_err(|e| error("run-failed", e))?;
+    let fields = match &result {
+        Ok(outputs) => json!({"status":"ok","outputs":outputs,"error":null}),
+        Err(failure) => {
+            let mut fields = json!({"status":"failed","outputs":[],"error":failure.message});
+            if !failure.payload.is_empty() {
+                fields["payload_errors"] = json!(failure.payload);
+            }
+            fields
+        }
+    };
+    events
+        .emit("run.finished", fields)
+        .map_err(|e| error("events", e))?;
+    let messages = result.map_err(|e| error("run-failed", e.message))?;
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for message in messages {
