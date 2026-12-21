@@ -173,15 +173,18 @@
                 --catalog ${packages.implement-catalog} --json "$@"
             '';
           };
-          # Local, supervised use: directory nodes (local-nodes/) merged into the
-          # catalog without a Nix build per edit. Needs the checkout as the cwd.
+          # Local, supervised use: directory nodes merged into a catalog without a
+          # Nix build per edit, from local-nodes/ (checkout as the cwd) or named
+          # with --node NAME=DIR (any cwd). The merge helper is the packaged copy.
           # The rules and the process model are in scripts/rhysis-local.py.
           local = pkgs.writeShellApplication {
             name = "rhysis-local";
             runtimeInputs = [ pkgs.python3 pkgs.git pkgs.curl pkgs.gawk pkgs.coreutils ];
             text = ''
-              exec python3 ${./scripts/rhysis-local.py} ${packages.engine}/bin \
-                ${packages.catalog} ${packages.schemas} ${packages.ui} "$@"
+              export RHYSIS_FORGEJO_API=${./scripts/forgejo-api.sh}
+              exec python3 -I ${./scripts/rhysis-local.py} ${packages.engine}/bin \
+                ${packages.catalog} ${packages.schemas} ${packages.ui} \
+                ${./scripts/local-catalog.py} "$@"
             '';
           };
           issues = pkgs.writeShellApplication {
@@ -246,7 +249,7 @@
             type = "app";
             program = "${implement}/bin/implement-issues";
           };
-          # nix run path:.#local -- serve|run GRAPH ...|check GRAPH
+          # nix run path:.#local -- serve|run GRAPH ...|check GRAPH [--node NAME=DIR]...
           local = {
             type = "app";
             program = "${local}/bin/rhysis-local";
@@ -329,6 +332,7 @@
               --catalog ${packages.catalog} \
               --schemas ${packages.schemas} \
               --script ${./scripts/local-catalog.py} \
+              --supervisor ${./scripts/rhysis-local.py} \
               --nodes ${./local-nodes} \
               --graph ${./graphs/local-toy.json} \
               --launcher ${self.apps.${system}.local.program} -v

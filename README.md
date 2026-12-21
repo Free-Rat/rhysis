@@ -119,9 +119,7 @@ cat result-catalog
 nix run path:.#engine -- run graphs/parity.json --catalog result-catalog --input generator.value 17
 ```
 
-Adding a node means adding it to `rhysisNodes` and rebuilding the catalog. For
-local, supervised use only, a node can also live in `local-nodes/` without a
-rebuild (see [Local nodes](#local-nodes-no-catalog-rebuild)).
+Adding a node means adding it to `rhysisNodes` and rebuilding the catalog.
 
 Nodes exchange one JSON object per line, with no IDs or correlation keys:
 
@@ -329,9 +327,18 @@ is intended for local use and has no authentication. There is no storage GC yet.
 ### Local nodes (no catalog rebuild)
 
 For local, supervised use, a node can be a directory with an executable `node`
-and an `interface.json` whose port schemas are names (`text`). `nix run
+and an `interface.json` whose port schemas are names (`text`). Pass each trusted directory
+explicitly from any working directory. Only the named nodes are available unless
+you add `--with-catalog`. The graph still refers to packages by name.
+
+```sh
+nix run /path/to/rhysis#local -- run ./graph.json --node greet=../my-node
+```
+
+From the repository root, without explicit bindings, `nix run
 path:.#local` merges every `local-nodes/*/` into the built catalog and runs the
 engine or the server against the result, so editing a node needs no Nix build.
+Use an executable temporary filesystem (set `TMPDIR` if needed).
 Each invocation copies the nodes into a private snapshot, so edits take effect
 on the next `run`, or after restarting `serve`. Only `node` and `interface.json`
 are copied: a node cannot load sibling files from its directory. The merge rules

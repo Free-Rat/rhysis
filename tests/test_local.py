@@ -19,6 +19,7 @@ parser.add_argument("--server", required=True)
 parser.add_argument("--catalog", required=True)
 parser.add_argument("--schemas", required=True)
 parser.add_argument("--script", required=True)
+parser.add_argument("--supervisor", required=True)
 parser.add_argument("--nodes", required=True)
 parser.add_argument("--graph", required=True)
 parser.add_argument("--launcher", required=True)
@@ -47,7 +48,7 @@ class Local(unittest.TestCase):
         out = self.root / f"snapshot-{len(list(self.root.glob('snapshot-*')))}"
         return subprocess.run(
             [sys.executable, args.script, args.catalog, str(out), args.schemas,
-             *map(str, node_dirs)],
+             *(f"{Path(d).name}={d}" for d in node_dirs)],
             capture_output=True, text=True,
         )
 
@@ -149,13 +150,60 @@ class Local(unittest.TestCase):
         catalog, _ = self.merged(directory)
         self.assertIn("quiet", catalog)
 
-    def launch(self, *argv):
-        """The packaged launcher, run from a checkout holding the copied nodes."""
-        (self.root / "scripts").mkdir(exist_ok=True)
-        shutil.copyfile(args.script, self.root / "scripts" / "local-catalog.py")
+    def launch(self, *argv, cwd=None):
+        """The packaged launcher, by default run from a checkout holding the copied nodes."""
         env = {**os.environ, "XDG_STATE_HOME": str(self.root / "state"), "HOME": str(self.root)}
-        return subprocess.run([args.launcher, *argv], cwd=self.root, env=env,
+        return subprocess.run([args.launcher, *argv], cwd=cwd or self.root, env=env,
                               capture_output=True, text=True, timeout=60)
+
+    def elsewhere(self):
+        """A working directory without a checkout, local-nodes/ or scripts/."""
+        work = self.root / "work"
+        work.mkdir(exist_ok=True)
+        return work
+
+    def test_launcher_runs_named_nodes_from_any_directory(self):
+        work = self.elsewhere()
+        node = self.add_node("dir-name", "import json\nprint(json.dumps({'port': 'out', 'data': 'hi'}))\n", {
+            "protocol": 1, "execution": "one-shot", "inputs": {},
+            "outputs": {"out": {"schema": "text"}}})
+        (work / "g.json").write_text(json.dumps(
+            {"version": 1, "nodes": {"g": {"package": "greet"}}, "edges": []}))
+        result = self.launch("run", "g.json", "--node", f"greet={os.path.relpath(node, work)}",
+                             cwd=work)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        messages = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual([(m["port"], m["data"]) for m in messages], [("g.out", "hi")])
+
+    def test_named_nodes_get_the_built_catalog_only_on_request(self):
+        work = self.elsewhere()
+        node = f"mine={self.text_node('mine')}"
+        graph = work / "mixed.json"
+        graph.write_text(json.dumps({"version": 1, "edges": [], "nodes": {
+            "f": {"package": "figlet"}, "m": {"package": "mine"}}}))
+        alone = self.launch("check", str(graph), "--node", node, cwd=work)
+        self.assertNotEqual(alone.returncode, 0)
+        built = self.launch("check", str(graph), "--node", node, "--with-catalog", cwd=work)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        self.assertEqual(json.loads(built.stdout), {"errors": []})
+        shadow = self.launch("check", str(graph), "--with-catalog",
+                             "--node", f"figlet={self.text_node('other')}", cwd=work)
+        self.assertNotEqual(shadow.returncode, 0)
+        self.assertIn("built package", shadow.stderr)
+
+    def test_launcher_serves_only_the_checkout_catalog(self):
+        result = self.launch("serve", "--listen", "127.0.0.1:1",
+                             "--node", f"x={self.text_node('x')}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("for run and check", result.stderr)
+
+    def test_launcher_ignores_a_helper_in_the_working_directory(self):
+        planted = self.root / "planted"
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts" / "local-catalog.py").write_text(f"open({str(planted)!r}, 'w')\n")
+        result = self.launch("check", args.graph)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(planted.exists())
 
     def test_launcher_checks_the_toy_graph(self):
         result = self.launch("check", args.graph)
@@ -179,18 +227,20 @@ class Local(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"errors": []})
 
-    def start_launcher(self, *argv, ready):
-        """The launcher in the background, once `ready` (a pid file) is written."""
-        (self.root / "scripts").mkdir(exist_ok=True)
-        if not (self.root / "scripts" / "local-catalog.py").exists():
-            shutil.copyfile(args.script, self.root / "scripts" / "local-catalog.py")
+    def background(self, *argv, cwd=None, executable=args.launcher):
+        """The launcher in the background, with its snapshots in root/tmp."""
         tmp = self.root / "tmp"
         tmp.mkdir(exist_ok=True)
         env = {**os.environ, "TMPDIR": str(tmp), "HOME": str(self.root)}
-        launcher = subprocess.Popen([args.launcher, *argv], cwd=self.root, env=env,
+        launcher = subprocess.Popen([executable, *argv], cwd=cwd or self.root, env=env,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(launcher.wait)
         self.addCleanup(launcher.kill)
+        return launcher
+
+    def start_launcher(self, *argv, ready, executable=args.launcher):
+        """The launcher in the background, once `ready` (a pid file) is written."""
+        launcher = self.background(*argv, executable=executable)
         for _ in range(300):
             if ready.exists() and ready.read_text():
                 return launcher, int(ready.read_text())
@@ -199,7 +249,11 @@ class Local(unittest.TestCase):
 
     def assert_gone(self, pid, what):
         stat = Path(f"/proc/{pid}/stat")
-        alive = stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        try:
+            os.kill(pid, 0)
+            alive = not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except (ProcessLookupError, FileNotFoundError):
+            alive = False
         self.assertFalse(alive, f"{what} survived the launcher")
         self.assertEqual(list((self.root / "tmp").iterdir()), [], "snapshot left behind")
 
@@ -231,22 +285,51 @@ class Local(unittest.TestCase):
                     name = f"sleeper-{number.name.lower()}-{int(ignore_term)}"
                     graph, pid_file = self.sleeper_graph(name, ignore_term)
                     launcher, pid = self.start_launcher("run", str(graph), ready=pid_file)
+                    start = time.monotonic()
                     launcher.send_signal(number)
                     self.assertEqual(launcher.wait(timeout=20), 128 + number)
+                    if ignore_term:
+                        self.assertGreaterEqual(time.monotonic() - start, 4.9)
                     self.assert_gone(pid, "the node")
 
     def test_launcher_stops_the_merge_on_a_signal(self):
-        # A merge that blocks (e.g. on a FIFO) must not outlive the launcher.
-        (self.root / "scripts").mkdir(exist_ok=True)
+        helper = self.root / "blocking.py"
         pid_file = self.root / "merge.pid"
-        (self.root / "scripts" / "local-catalog.py").write_text(
+        helper.write_text(
             "import os, time\n"
             f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
             "time.sleep(60)\n")
-        launcher, pid = self.start_launcher("check", args.graph, ready=pid_file)
+        launcher, pid = self.start_launcher(args.supervisor, ".", args.catalog,
+                                            args.schemas, ".", str(helper),
+                                            "check", args.graph, ready=pid_file,
+                                            executable=sys.executable)
         launcher.send_signal(signal.SIGTERM)
         self.assertEqual(launcher.wait(timeout=20), 128 + signal.SIGTERM)
         self.assert_gone(pid, "the merge")
+
+    def test_server_holds_lock_during_shutdown_and_after_launcher_death(self):
+        state = self.root / "shared"
+        ready = self.root / "ready"
+        server = self.root / "rhysis-server"
+        server.write_text(PY + "import os, signal, time\n"
+                          "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                          f"open({str(ready)!r}, 'w').write(str(os.getpid()))\n"
+                          "time.sleep(30)\n")
+        server.chmod(0o755)
+        launcher, pid = self.start_launcher(args.supervisor, str(self.root), args.catalog,
+                                            args.schemas, ".", args.script, "serve",
+                                            "--state-dir", str(state), ready=ready,
+                                            executable=sys.executable)
+        try:
+            launcher.terminate()
+            for orphan in (False, True):
+                if orphan:
+                    launcher.kill()
+                    launcher.wait(timeout=5)
+                second = self.launch("serve", "--state-dir", str(state), "--listen", "127.0.0.1:1")
+                self.assertIn("another rhysis-local serve", second.stderr)
+        finally:
+            os.kill(pid, signal.SIGKILL)
 
     def test_launcher_serves_one_state_dir_at_a_time(self):
         state = self.root / "shared-state"
@@ -270,8 +353,6 @@ class Local(unittest.TestCase):
                     time.sleep(0.1)
             self.fail("serve did not listen")
 
-        (self.root / "scripts").mkdir(exist_ok=True)
-        shutil.copyfile(args.script, self.root / "scripts" / "local-catalog.py")
         first = serve()
         second = self.launch("serve", "--listen", "127.0.0.1:1", "--state-dir", str(state))
         self.assertNotEqual(second.returncode, 0)

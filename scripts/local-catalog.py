@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Merge directory nodes into a catalog, for local use only (no Nix build per edit).
 
-usage: local-catalog.py BASE_CATALOG OUT_DIR SCHEMAS_DIR [NODE_DIR...]
+usage: local-catalog.py BASE_CATALOG|- OUT_DIR SCHEMAS_DIR [NAME=NODE_DIR...]
 
-Each NODE_DIR holds an executable `node` and an `interface.json` whose port
-schemas are names (`text`) that SCHEMAS_DIR resolves to `<name>.schema.json`.
-The directory name is the package name; it must not shadow a built package.
+`-` is an empty base catalog. Each NODE_DIR holds an executable `node` and an
+`interface.json` whose port schemas are names (`text`) that SCHEMAS_DIR resolves
+to `<name>.schema.json`. NAME is the package name; it must not shadow a package
+of the base catalog.
 
 OUT_DIR becomes a snapshot: each node's executable and resolved interface are
 copied into it, so later edits in the node directory do not change what an
@@ -72,18 +73,21 @@ def check_interface(name, interface):
 def main():
     if len(sys.argv) < 4:
         sys.exit(__doc__)
-    base, out_dir, schemas_dir, *node_dirs = sys.argv[1:]
+    base, out_dir, schemas_dir, *nodes = sys.argv[1:]
     catalog = json.load(open(base)) if base != "-" else {}
     built = set(catalog)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    for directory in map(Path, node_dirs):
-        name = directory.name
+    for node in nodes:
+        name, separator, directory = node.partition("=")
+        if not separator or not directory:
+            fail(f"{node}: expected NAME=DIR")
+        directory = Path(directory)
         if not NAME.match(name):
             fail(f"{directory}: package names are letters, digits, - and _")
         if name in built:
-            fail(f"{directory}: {name!r} is a built package; rename the directory")
+            fail(f"{directory}: {name!r} is a built package; choose another name")
         if name in catalog:
             fail(f"{directory}: package {name!r} appears twice")
         source = directory / "node"
@@ -122,7 +126,7 @@ def main():
         resolved.write_bytes(encoded)
         code = executable.read_bytes()
         # Length-prefixed, so no bytes can move between executable and interface.
-        digest = hashlib.sha256(len(code).to_bytes(8, "big") + code + raw).hexdigest()
+        digest = hashlib.sha256(len(code).to_bytes(8, "big") + code + encoded).hexdigest()
         catalog[name] = {
             "executable": str(executable.resolve()),
             "interface": str(resolved.resolve()),

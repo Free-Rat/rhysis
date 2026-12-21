@@ -14,10 +14,13 @@ This keeps Nix evaluation off the request path of the server and preserves the e
 - **Any flake package with `share/rhysis/interface.json`.** Rejected: no single list for the UI palette and agent discovery; legacy packages leak in.
 - **Arbitrary flake refs (`github:x/y#node`).** Later extension; it means running code from anywhere and needs the remote-deployment security story first.
 
+## Local exception (issue #31)
+
+Trusted local nodes run with the caller's environment. The local launcher
+creates a private snapshot from explicit directories or the checkout.
+Only the supervised loopback server accepts the checkout overlay.
+See `scripts/rhysis-local.py` and `scripts/local-catalog.py`.
+
 ## Consequences
 
 Name-based lookup is a stopgap. The intended next step is referencing packages by their Nix store hash, so a graph pins the exact build it was designed against.
-
-## Local exception (issue #31)
-
-For local, supervised use, `nix run .#local` merges directory nodes from `local-nodes/` into a private snapshot of the built catalog, so editing a node needs no Nix build. The engine and server are unchanged: they read the snapshot like any catalog. The server it starts listens on loopback only; the merge and launcher rules are in `scripts/local-catalog.py` and `scripts/rhysis-local.py`. Local nodes run unsandboxed with the caller's environment, which is why this stays a dev path: the remote case keeps the rule above.

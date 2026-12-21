@@ -12,10 +12,14 @@ number = inputs["number"].strip()
 if not (number.isascii() and number.isdigit()):
     sys.exit(f"issue number must be digits, got {number!r}")
 
-root = os.environ["RHYSIS_ROOT"]
+helper = os.environ.get("RHYSIS_FORGEJO_API")
+if not helper:
+    if "RHYSIS_ROOT" not in os.environ:
+        sys.exit("forgejo-issue needs RHYSIS_FORGEJO_API or RHYSIS_ROOT")
+    helper = os.path.join(os.environ["RHYSIS_ROOT"], "scripts", "forgejo-api.sh")
 print(f"reading issue #{number}", file=sys.stderr, flush=True)
 result = subprocess.run(
-    [f"{root}/scripts/forgejo-api.sh", "GET", f"issues/{number}"],
+    [helper, "GET", f"issues/{number}"],
     stdout=subprocess.PIPE, text=True,
 )
 if result.returncode:
