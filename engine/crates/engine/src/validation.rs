@@ -1,6 +1,6 @@
 use rhysis_core::{
-    Bundle, BundleNode, Catalog, Document, Graph, Interface, PayloadError, Port,
-    ValidationError as Error,
+    Bundle, BundleNode, Catalog, Document, Graph, Interface, PackageRef, PayloadError,
+    PinnedPackage, Port, ValidationError as Error,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -102,18 +102,8 @@ pub fn check(document: &Document, catalog: &Catalog) -> Result<Checked, Vec<Erro
                 .node(name),
             );
         }
-        if !catalog.contains_key(node.package.name()) {
-            errors.push(
-                Error::new(
-                    "unknown-package",
-                    format!(
-                        "{name}: unknown package {:?}; the catalog has: {}",
-                        node.package.name(),
-                        catalog.keys().cloned().collect::<Vec<_>>().join(", ")
-                    ),
-                )
-                .node(name),
-            );
+        if let Err(e) = node.package.lookup(name, catalog) {
+            errors.push(e);
         }
     }
     if !errors.is_empty() {
@@ -396,7 +386,7 @@ pub fn bundle(document: &Document, catalog: &Catalog, checked: &Checked) -> Resu
     let mut nodes = BTreeMap::new();
     let mut schemas = BTreeMap::new();
     for (name, node) in &document.nodes {
-        let package = &catalog[node.package.name()];
+        let package = node.package.lookup(name, catalog)?;
         let interface = checked.interfaces[name].clone();
         for def in interface.inputs.values().chain(interface.outputs.values()) {
             if !schemas.contains_key(&def.schema) {
@@ -421,4 +411,33 @@ pub fn bundle(document: &Document, catalog: &Catalog, checked: &Checked) -> Resu
         events: None,
         layout: None,
     })
+}
+/// The checked document with every node pinned to its catalog hash. Existing
+/// pins must already match (see `check`); none is ever replaced.
+pub fn pin(document: &Document, catalog: &Catalog) -> Result<Document, Vec<Error>> {
+    check(document, catalog)?;
+    let mut pinned = document.clone();
+    for (name, node) in &mut pinned.nodes {
+        let hash = node
+            .package
+            .lookup(name, catalog)
+            .map_err(|e| vec![e])?
+            .hash
+            .clone();
+        if hash.is_empty() {
+            return Err(vec![Error::new(
+                "invalid-package",
+                format!(
+                    "{name}: cannot pin package {:?} without a catalog hash",
+                    node.package.name()
+                ),
+            )
+            .node(name)]);
+        }
+        node.package = PackageRef::Pinned(PinnedPackage {
+            name: node.package.name().into(),
+            hash,
+        });
+    }
+    Ok(pinned)
 }

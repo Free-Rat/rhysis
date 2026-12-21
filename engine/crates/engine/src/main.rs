@@ -8,10 +8,10 @@ fn error(kind: &str, message: impl Into<String>) -> Vec<ValidationError> {
     vec![ValidationError::new(kind, message)]
 }
 fn main_result() -> Result<()> {
-    const USAGE: &str = "usage: rhysis run|check|bundle GRAPH.json --catalog CATALOG.json [--input NODE.PORT JSON | --inputs INPUTS.json] [--events PATH] [--require-inputs] [--text|--json]";
+    const USAGE: &str = "usage: rhysis run|check|bundle|pin GRAPH.json --catalog CATALOG.json [--input NODE.PORT JSON | --inputs INPUTS.json] [--events PATH] [--require-inputs] [--text|--json]";
     let mut args = std::env::args().skip(1);
     let command = args.next().ok_or_else(|| error("arguments", USAGE))?;
-    if !["run", "check", "bundle"].contains(&command.as_str()) {
+    if !["run", "check", "bundle", "pin"].contains(&command.as_str()) {
         return Err(error("arguments", USAGE));
     }
     let path = args.next().ok_or_else(|| error("arguments", USAGE))?;
@@ -22,6 +22,9 @@ fn main_result() -> Result<()> {
     let mut run_id = None;
     let mut require_inputs = false;
     while let Some(arg) = args.next() {
+        if command == "pin" && (arg != "--catalog" || catalog.is_some()) {
+            return Err(error("arguments", "pin only accepts GRAPH and --catalog"));
+        }
         match arg.as_str() {
             "--text" => text = true,
             "--json" => text = false,
@@ -92,6 +95,11 @@ fn main_result() -> Result<()> {
         validation::read_json(&catalog.ok_or_else(|| error("arguments", USAGE))?)
             .map_err(|e| vec![e])?;
     let document: Document = validation::read_json(&path).map_err(|e| vec![e])?;
+    if command == "pin" {
+        let pinned = validation::pin(&document, &catalog)?;
+        println!("{}", rhysis_core::normalized_document(&pinned));
+        return Ok(());
+    }
     let checked = validation::check(&document, &catalog)?;
     if command == "check" {
         validation::check_inputs(&checked, &seeds, require_inputs)?;
