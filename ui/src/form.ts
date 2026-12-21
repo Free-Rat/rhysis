@@ -3,7 +3,7 @@
  * text into JSON values, and validate required ports before a run starts.
  */
 
-import type { Bundle, JsonSchema, JsonValue, Port } from './types'
+import type { Bundle, JsonSchema, JsonValue, PayloadError, Port } from './types'
 
 export type FieldKind = 'string' | 'number' | 'integer' | 'boolean' | 'json' | 'enum'
 
@@ -107,6 +107,26 @@ export function parseField(field: Field, raw: string): ParseResult {
     default:
       return { ok: false, error: 'unsupported field kind' }
   }
+}
+
+/**
+ * The engine's rejections of a field's submitted value, while the field still
+ * holds that value. Once the text is edited to anything else they are stale
+ * and are not shown.
+ */
+export function rejectionsFor(
+  field: Field,
+  raw: string,
+  rejection: { draft: Record<string, string>; inputs: Record<string, JsonValue>; errors: PayloadError[] },
+): { value: JsonValue; errors: PayloadError[] } | undefined {
+  const errors = rejection.errors.filter(
+    (error) => error.direction === 'input' && `${error.node}.${error.port}` === field.key,
+  )
+  if (errors.length === 0) return undefined
+  if (!Object.prototype.hasOwnProperty.call(rejection.inputs, field.key)) return undefined
+  const submitted = rejection.inputs[field.key]
+  if (raw !== (rejection.draft[field.key] ?? defaultRaw(field))) return undefined
+  return { value: submitted, errors }
 }
 
 export type CollectResult =

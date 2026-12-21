@@ -299,6 +299,7 @@ The state directory defaults to `$XDG_STATE_HOME/rhysis` (or
 | Request | Result |
 | --- | --- |
 | `GET /catalog` | Live package interfaces, hashes and schemas |
+| `GET /catalog/{name}` | Inspect package source, definition, references, derivation and signatures |
 | `POST /graphs` | Validate and store a graph; return `{id, link}` |
 | `GET /graphs/{id}` | Self-contained bundle |
 | `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess |
@@ -311,6 +312,13 @@ Identical pushes collapse. Send `{graph: DOCUMENT, parent: HASH}` to record
 ancestry; the first stored parent is retained. Layout and ancestry do not change
 the content hash. Storage is `graphs/<hash>.json` with optional `.meta.json`
 ancestry, and `runs/<id>/{run.json,inputs.json,events.jsonl,outputs.jsonl,engine.log}`.
+
+Anyone with server access can read source for packages in the loaded catalog.
+The definition comes from the current checkout (`RHYSIS_ROOT` or the working
+directory) and may differ from the build. Inspection queries Nix on demand.
+If Nix is unavailable, `references_note` flags any references inferred from
+the executable text. See [inspection.rs](engine/crates/server/src/inspection.rs)
+for limits and partial results.
 
 Graph links open `/graphs/{id}/view`, with schema-derived run input forms. Run
 links open `/runs/{id}/view`, using the same event reducer as recorded replay.
@@ -367,6 +375,12 @@ reads the prompt on stdin; the presets and their restrictions are in
 `local-nodes/harness/node`. The codex preset can still read local files, and a
 custom command is trusted and not restricted.
 
+The viewer shows VM specs (ADR 0010) read-only: on node cards, in the inspector
+and as a graph chip in the header. Validation is `parseVmSpec` in
+`ui/src/vm-validation.ts`. The privileged rule is `isPrivileged` in `ui/src/vm.ts`.
+With the mock API, `/graphs/vm-demo/view` shows a view-only demo graph with VM
+specs.
+
 The checked-in agent workflow is `.claude/skills/rhysis/SKILL.md`. It discovers
 nodes from `GET /catalog`, pushes graphs, corrects structured errors and gives
 the human a graph or run link.
@@ -395,8 +409,9 @@ Pass tool arguments after `--`, for example
 Browser checks require system Chromium; `CHROMIUM_PATH` overrides its location.
 
 `nix flake check path:.` checks the engine demos, server API/SSE integration,
-Rust unit tests and viewer reducer/form tests. Node is only needed to build the
-viewer, not to run the packaged server.
+Rust unit tests, viewer reducer/form tests and (on Linux) the `login` app and
+`scripts/forgejo-api.sh` against a stub Forgejo. Node is only needed to build
+the viewer, not to run the packaged server.
 
 `main` is locked and takes no direct pushes: every change lands through a pull
 request. Work on a branch (`issue/<n>` for issue work, `<type>/<short-topic>`
@@ -406,7 +421,7 @@ otherwise), push it, and open the request against `main`:
 git push -u origin <branch>
 scripts/tea.sh pulls create --base main --head <branch> --title "..."
 # Or open it in the web UI:
-# https://git.free-rat.dev/Free-Rat/paipes/compare/main...<branch>
+# https://git.free-rat.dev/Free-Rat/rhysis/compare/main...<branch>
 ```
 
 Run `nix flake check path:.` before asking for review.

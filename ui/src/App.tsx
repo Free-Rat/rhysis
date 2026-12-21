@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { type RunSummary, ApiError, fetchGraphBundle, fetchRun, startRun } from './api'
-import { RunForm } from './components/RunForm'
+import { RunForm, type RunRejection } from './components/RunForm'
 import { navigate, onRouteChange, parseRoute, type Route } from './router'
 import type { Bundle, JsonValue } from './types'
 import { Home } from './views/Home'
@@ -45,6 +45,9 @@ function GraphPage({ graphId }: { graphId: string }) {
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [runError, setRunError] = useState<string | undefined>(undefined)
+  const [rejection, setRejection] = useState<RunRejection | undefined>(undefined)
+  // GraphPage is keyed by graph ID. The draft survives closing the panel.
+  const [draft, setDraft] = useState<Record<string, string>>({})
 
   useEffect(() => {
     let cancelled = false
@@ -66,12 +69,19 @@ function GraphPage({ graphId }: { graphId: string }) {
     (inputs: Record<string, JsonValue>) => {
       setSubmitting(true)
       setRunError(undefined)
+      setRejection(undefined)
       startRun(graphId, inputs)
         .then(({ id }) => navigate(`/runs/${id}/view`))
-        .catch((cause: unknown) => setRunError(errorText(cause)))
+        .catch((cause: unknown) => {
+          if (cause instanceof ApiError && cause.payloadErrors.length > 0) {
+            setRejection({ inputs, draft, errors: cause.payloadErrors })
+          } else {
+            setRunError(errorText(cause))
+          }
+        })
         .finally(() => setSubmitting(false))
     },
-    [graphId],
+    [graphId, draft],
   )
 
   if (error) return <ErrorView message={`graph ${graphId}: ${error}`} />
@@ -82,7 +92,15 @@ function GraphPage({ graphId }: { graphId: string }) {
       title={`graph ${graphId}`}
       subtitle={bundle.hash}
       runForm={
-        <RunForm bundle={bundle} onSubmit={run} submitting={submitting} error={runError} />
+        <RunForm
+          bundle={bundle}
+          draft={draft}
+          onDraft={setDraft}
+          onSubmit={run}
+          submitting={submitting}
+          error={runError}
+          rejection={rejection}
+        />
       }
       onOpenOther={() => navigate('/')}
     />

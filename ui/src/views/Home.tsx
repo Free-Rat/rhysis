@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { resolveAssetUrl } from '../router'
-import { type Bundle, parseBundle, parseBundleFile } from '../types'
+import { type Bundle, parseBundle, parseBundleFile, parseJsonBytes } from '../types'
 import { Viewer } from './Viewer'
 
 type Props = {
@@ -20,6 +20,11 @@ const DEMOS = [
     detail: 'the same graph with a recorded event log to replay',
     url: 'examples/parallel-run.bundle.json',
   },
+  {
+    title: 'VM spec demo',
+    detail: 'checkout → agent → check → report, with node and graph VM specs',
+    url: 'examples/vm.bundle.json',
+  },
 ]
 
 export function Home({ bundleUrl }: Props) {
@@ -36,7 +41,7 @@ export function Home({ bundleUrl }: Props) {
     try {
       const response = await fetch(resolveAssetUrl(value))
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
-      const bundle = parseBundle(await response.json())
+      const bundle = parseBundle(parseJsonBytes(await response.arrayBuffer(), 'the bundle'))
       setLoaded({ bundle, title: label ?? value })
     } catch (cause) {
       setError(`failed to load bundle: ${cause instanceof Error ? cause.message : String(cause)}`)
@@ -85,14 +90,28 @@ export function Home({ bundleUrl }: Props) {
         <h1>
           rhysis <span className="muted">viewer</span>
         </h1>
-        <p className="lede">
-          Open a <strong>bundle</strong> — a graph document with its interfaces and schemas
-          inlined, optionally with a run's event log — and inspect the canvas, the ports and the
-          replay.
-        </p>
+        <p className="lede">Open a bundle: a graph with its interfaces, optionally with a run, to inspect and replay.</p>
       </header>
 
       {error ? <div className="banner error">{error}</div> : null}
+
+      <section className="landing-card">
+        <h2>demo bundles</h2>
+        <div className="demo-row">
+          {DEMOS.map((demo) => (
+            <button
+              key={demo.url}
+              type="button"
+              className="demo-button"
+              disabled={busy}
+              onClick={() => void loadFromUrl(demo.url, demo.title)}
+            >
+              <strong>{demo.title}</strong>
+              <span className="muted">{demo.detail}</span>
+            </button>
+          ))}
+        </div>
+      </section>
 
       <div
         className={`drop-zone ${dragOver ? 'drag-over' : ''}`}
@@ -133,58 +152,43 @@ export function Home({ bundleUrl }: Props) {
         />
       </div>
 
-      <section className="landing-card">
-        <h2>load from a URL</h2>
-        <p className="muted">
-          or open the viewer with <code>?bundle=&lt;url&gt;</code> in the address bar.
-        </p>
-        <div className="url-row">
-          <input
-            type="text"
-            value={urlText}
-            placeholder="https://…/graph.bundle.json"
-            onChange={(event) => setUrlText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && urlText.trim()) void loadFromUrl(urlText.trim())
-            }}
-          />
-          <button
-            type="button"
-            className="tool-button primary"
-            disabled={busy || !urlText.trim()}
-            onClick={() => void loadFromUrl(urlText.trim())}
-          >
-            open
-          </button>
-        </div>
-      </section>
-
-      <section className="landing-card">
-        <h2>demo bundles</h2>
-        <div className="demo-row">
-          {DEMOS.map((demo) => (
+      <details className="landing-more">
+        <summary>More ways to open</summary>
+        <section className="landing-card">
+          <h2>load from a URL</h2>
+          <p className="muted">
+            or open the viewer with <code>?bundle=&lt;url&gt;</code> in the address bar.
+          </p>
+          <div className="url-row">
+            <input
+              type="text"
+              value={urlText}
+              placeholder="https://…/graph.bundle.json"
+              onChange={(event) => setUrlText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && urlText.trim()) void loadFromUrl(urlText.trim())
+              }}
+            />
             <button
-              key={demo.url}
               type="button"
-              className="demo-button"
-              disabled={busy}
-              onClick={() => void loadFromUrl(demo.url, demo.title)}
+              className="tool-button primary"
+              disabled={busy || !urlText.trim()}
+              onClick={() => void loadFromUrl(urlText.trim())}
             >
-              <strong>{demo.title}</strong>
-              <span className="muted">{demo.detail}</span>
+              open
             </button>
-          ))}
-        </div>
-      </section>
+          </div>
+        </section>
 
-      <section className="landing-card">
-        <h2>server routes</h2>
-        <p className="muted">
-          served by <code>rhysis-server</code>: <code>/graphs/&#123;id&#125;/view</code> shows a
-          pushed graph with a run-input form; <code>/runs/&#123;id&#125;/view</code> streams a live
-          run over Server-Sent Events and replays it with the same reducer.
-        </p>
-      </section>
+        <section className="landing-card">
+          <h2>server routes</h2>
+          <p className="muted">
+            served by <code>rhysis-server</code>: <code>/graphs/&#123;id&#125;/view</code> shows a
+            pushed graph with a run-input form; <code>/runs/&#123;id&#125;/view</code> streams a live
+            run over Server-Sent Events and replays it with the same reducer.
+          </p>
+        </section>
+      </details>
     </div>
   )
 }

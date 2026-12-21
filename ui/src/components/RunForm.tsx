@@ -1,24 +1,46 @@
 import { useMemo, useState } from 'react'
-import { type Field, buildFields, collectInputs, defaultRaw } from '../form'
-import type { Bundle, JsonValue } from '../types'
+import { type Field, buildFields, collectInputs, defaultRaw, rejectionsFor } from '../form'
+import type { Bundle, JsonValue, PayloadError } from '../types'
 import { unconnectedInputs } from '../types'
+import { PayloadErrors } from './PayloadErrors'
+import { ValueView } from './ValueView'
+
+/** Inputs the server refused, and what the engine said was wrong with them. */
+export type RunRejection = {
+  draft: Record<string, string>
+  inputs: Record<string, JsonValue>
+  errors: PayloadError[]
+}
 
 type Props = {
   bundle: Bundle
+  draft: Record<string, string>
+  onDraft: (draft: Record<string, string>) => void
   onSubmit: (inputs: Record<string, JsonValue>) => void
   submitting: boolean
   error?: string
+  rejection?: RunRejection
+}
+
+/** The engine's rejection of a field, shown in place: a tree for structured values. */
+function Rejection({ field, value, errors }: { field: Field; value: JsonValue; errors: PayloadError[] }) {
+  if (field.kind === 'json' && typeof value === 'object' && value !== null) {
+    return <ValueView value={value} label={`rejected input ${field.key}`} rejections={errors} />
+  }
+  return <PayloadErrors errors={errors} note="The engine rejected this value." />
 }
 
 function FieldEditor({
   field,
   raw,
   error,
+  rejected,
   onChange,
 }: {
   field: Field
   raw: string
   error?: string
+  rejected?: { value: JsonValue; errors: PayloadError[] }
   onChange: (raw: string) => void
 }) {
   const id = `run-input-${field.key}`
@@ -85,7 +107,7 @@ function FieldEditor({
       )
   }
   return (
-    <div className={`form-field ${error ? 'has-error' : ''}`}>
+    <div className={`form-field ${error || rejected ? 'has-error' : ''}`}>
       <label htmlFor={id}>
         <code>{field.key}</code>
         <span className={`required-tag ${field.spec.required ? 'required' : 'optional'}`}>
@@ -98,20 +120,19 @@ function FieldEditor({
       ) : null}
       {editor}
       {error ? <p className="field-error">{error}</p> : null}
+      {rejected ? <Rejection field={field} value={rejected.value} errors={rejected.errors} /> : null}
     </div>
   )
 }
 
-export function RunForm({ bundle, onSubmit, submitting, error }: Props) {
+export function RunForm({ bundle, draft, onDraft, onSubmit, submitting, error, rejection }: Props) {
   const fields = useMemo(
     () => buildFields(bundle, unconnectedInputs(bundle)),
     [bundle],
   )
-  const [raws, setRaws] = useState<Record<string, string>>(() => {
-    const initial: Record<string, string> = {}
-    for (const field of fields) initial[field.key] = defaultRaw(field)
-    return initial
-  })
+  const raws = Object.fromEntries(
+    fields.map((field) => [field.key, draft[field.key] ?? defaultRaw(field)]),
+  )
   const [errors, setErrors] = useState<Record<string, string>>({})
 
   const handleSubmit = () => {
@@ -149,7 +170,8 @@ export function RunForm({ bundle, onSubmit, submitting, error }: Props) {
           field={field}
           raw={raws[field.key] ?? ''}
           error={errors[field.key]}
-          onChange={(raw) => setRaws((previous) => ({ ...previous, [field.key]: raw }))}
+          rejected={rejection ? rejectionsFor(field, raws[field.key] ?? '', rejection) : undefined}
+          onChange={(raw) => onDraft({ ...draft, [field.key]: raw })}
         />
       ))}
       <button

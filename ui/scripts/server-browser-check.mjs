@@ -13,7 +13,7 @@ const [serverPath,enginePath,catalogPath,graphPath]=process.argv.slice(2).map(p=
 assert(graphPath,'expected SERVER ENGINE CATALOG GRAPH')
 const uiRoot=fileURLToPath(new URL('..',import.meta.url))
 const state=await mkdtemp(join(tmpdir(),'rhysis-browser-'))
-const server=spawn(serverPath,['--engine',enginePath,'--catalog',catalogPath,'--ui',join(uiRoot,'dist'),'--state-dir',state,'--listen','127.0.0.1:0'],{stdio:['ignore','ignore','pipe']})
+const server=spawn(serverPath,['--engine',enginePath,'--catalog',catalogPath,'--ui',join(uiRoot,'dist'),'--state-dir',state,'--listen','127.0.0.1:0'],{env:{...process.env,RHYSIS_ROOT:resolve(uiRoot,'..')},stdio:['ignore','ignore','pipe']})
 let browser
 let log=''
 try {
@@ -36,19 +36,43 @@ try {
   assert.equal(await page.$$eval('.node-card',els=>els.length),7)
   const positions=await page.$eval('#rhysis-state',el=>JSON.parse(el.dataset.positions))
   assert(positions.generator.x<positions.square.x && positions.square.x<positions.gather.x)
+  await page.click('.top-actions .tool-button') // Details: the panel with the run form
+  await page.waitForSelector('.run-form')
   await page.type('[id="run-input-generator.value"]','2')
   await page.click('.run-form .tool-button.primary')
   await page.waitForFunction(()=>location.pathname.startsWith('/runs/'))
   await page.waitForFunction(()=>document.querySelector('#rhysis-state')?.dataset.runStatus==='ok')
   const nodes=await page.$eval('#rhysis-state',el=>JSON.parse(el.dataset.nodes))
   assert.equal(nodes.figlet,'skipped');assert.equal(nodes.cowsay,'ok');assert.equal(nodes.gather,'ok')
-  assert.match(await page.$eval('.node-list',el=>el.textContent),/< 8 >/)
+  if(!(await page.$('.inspector'))) await page.click('.top-actions .tool-button') // Result
+  await page.waitForFunction(()=>/< 8 >/.test(document.querySelector('.inspector')?.textContent??''),{timeout:10000})
   const run=await page.evaluate(()=>location.pathname.split('/')[2])
-  const summary=await (await fetch(`${base}/runs/${run}`)).json()
+  // run.json is finalised just after the last event; poll briefly for it.
+  let summary
+  for(let i=0;i<50;i++){summary=await (await fetch(`${base}/runs/${run}`)).json();if(summary.outputs)break;await new Promise(r=>setTimeout(r,100))}
   assert.equal(summary.graph,id);assert.equal(summary.outputs[0].port,'cowsay.text')
   await page.click('.node-card[data-node-id="gather"] .ports.inputs .port-row')
   assert.match(await page.$eval('.inspector',el=>el.textContent),/received payloads/)
   await page.screenshot({path:'/tmp/rhysis-real-server.png'})
+  // Inspect a real catalog executable and both files from this checkout.
+  await page.click('.node-card[data-node-id="square"] .node-head')
+  await page.click('.package-review .review-load')
+  await page.waitForSelector('.review-body')
+  assert.equal(await page.$('.review-warnings'),null)
+  const openPart=async title=>{
+    const summary=await page.waitForSelector('summary::-p-text('+title+')')
+    await summary.click()
+  }
+  await openPart('Executable source')
+  const source=await page.$eval('.review-part[open] pre',el=>el.textContent)
+  assert.match(source,/^#!\/nix\/store\//)
+  assert(source.endsWith(await readFile(join(uiRoot,'../nodes/square/main.py'),'utf8')))
+  await openPart('Nix definition')
+  assert.match(await page.$eval('.review-part .review-warning',el=>el.textContent),/checkout/)
+  for(const path of ['nodes/square/default.nix','nodes/package.nix']){
+    const text=await page.$eval('pre[aria-label="'+path+'"]',el=>el.textContent)
+    assert.equal(text,await readFile(join(uiRoot,'..',path),'utf8'))
+  }
   // File-picker uses an actual CLI-produced bundle, with store schemas inlined.
   const bundlePath=join(state,'parallel.bundle.json')
   const bundle=execFileSync(enginePath,['bundle',graphPath,'--catalog',catalogPath,'--events',join(state,'runs',run,'events.jsonl')],{encoding:'utf8'})
@@ -58,8 +82,38 @@ try {
   await (await page.$('.drop-zone input[type=file]')).uploadFile(bundlePath)
   await page.waitForFunction(()=>document.querySelector('#rhysis-state')?.dataset.runStatus==='ok',{timeout:30000})
   assert.equal(await page.$$eval('.node-card',els=>els.length),7)
+  // Square accepts 1001, but its square exceeds the output schema maximum.
+  // First reject a nested input beyond the tree's first page.
+  const single={version:1,nodes:{square:{package:'square'}},edges:[]}
+  const response=await fetch(base+'/graphs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(single)})
+  assert.equal(response.status,200)
+  await page.goto(base+(await response.json()).link)
+  await page.waitForSelector('.node-card')
+  await page.click('.top-actions .tool-button')
+  const editor=await page.waitForSelector('[id="run-input-square.value"]')
+  const record={value:1001,metadata:{label:'test',tags:[...Array.from({length:500},(_,i)=>String(i)),false]},history:[{operation:'seed',inputs:[1001]}]}
+  await editor.focus()
+  await page.keyboard.sendCharacter(JSON.stringify(record))
+  await page.click('.run-form .tool-button.primary')
+  await page.waitForSelector('.form-field .vv-marked')
+  assert.equal(await page.$eval('.vv-marked .vv-key',el=>el.textContent),'500')
+  assert.equal(await page.$eval('.payload-error-pointer',el=>el.textContent),'/metadata/tags/500')
+  assert((await page.$$('.vv-row')).length<70)
+  record.metadata.tags.pop()
+  await editor.focus()
+  await page.keyboard.down('Control')
+  await page.keyboard.press('a')
+  await page.keyboard.up('Control')
+  await page.keyboard.sendCharacter(JSON.stringify(record))
+  await page.waitForSelector('.payload-errors',{hidden:true})
+  await page.click('.run-form .tool-button.primary')
+  await page.waitForSelector('#rhysis-state[data-run-status="failed"]')
+  await page.click('.node-card .ports.outputs .port-row')
+  await page.waitForSelector('.inspector .payload-error-pointer')
+  assert.equal(await page.$eval('.payload-error-pointer',el=>el.textContent),'/value')
+  assert.equal(await page.$('.transfer-list'),null)
   assert.deepEqual(errors,[])
-  console.log('PASS: real-server graph form, run, SSE statuses/payloads, ELK layout, port inspector, CLI bundle replay; no browser errors')
+  console.log('PASS: real-server graph form, run, SSE statuses/payloads, ELK layout, port inspector, package source and definition, CLI bundle replay; no browser errors')
 } finally {
   if(browser) await browser.close()
   server.kill('SIGTERM')

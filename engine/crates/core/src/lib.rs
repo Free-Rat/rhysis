@@ -1,10 +1,11 @@
 //! Graph, catalog, interface and message types shared by the rhysis engine and tools.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub mod vm;
+use vm::object;
 pub use vm::VmSpec;
 
 /// A node's package reference. Only a catalog name today; an object form
@@ -23,13 +24,27 @@ impl PackageRef {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+/// A graph document node. Only a JSON object is accepted.
+#[derive(Clone, Serialize)]
 pub struct DocumentNode {
     pub package: PackageRef,
     /// The VM this node asks for (ADR 0010). The engine ignores it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub vm: Option<VmSpec>,
+}
+
+impl<'de> Deserialize<'de> for DocumentNode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            package: PackageRef,
+            #[serde(default)]
+            vm: Option<VmSpec>,
+        }
+        let Raw { package, vm } = object(deserializer, "a document node object")?;
+        Ok(DocumentNode { package, vm })
+    }
 }
 
 /// A node's port, written `[node, port]` in a graph document.
@@ -57,23 +72,62 @@ impl Endpoint {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+/// Only a JSON object is accepted.
+#[derive(Clone, Serialize)]
 pub struct Edge {
     pub from: Endpoint,
     pub to: Endpoint,
 }
 
+impl<'de> Deserialize<'de> for Edge {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            from: Endpoint,
+            to: Endpoint,
+        }
+        let Raw { from, to } = object(deserializer, "an edge object")?;
+        Ok(Edge { from, to })
+    }
+}
+
 /// The declarative graph as authored: nodes named by catalog package, and edges.
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+/// Only a JSON object is accepted.
+#[derive(Clone, Serialize)]
 pub struct Document {
     pub version: u32,
     /// The graph's own execution host (the graph VM, ADR 0007 and 0010). The engine ignores it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub vm: Option<VmSpec>,
     pub nodes: BTreeMap<String, DocumentNode>,
     pub edges: Vec<Edge>,
+}
+
+impl<'de> Deserialize<'de> for Document {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            version: u32,
+            #[serde(default)]
+            vm: Option<VmSpec>,
+            nodes: BTreeMap<String, DocumentNode>,
+            edges: Vec<Edge>,
+        }
+        let Raw {
+            version,
+            vm,
+            nodes,
+            edges,
+        } = object(deserializer, "a graph document object")?;
+        Ok(Document {
+            version,
+            vm,
+            nodes,
+            edges,
+        })
+    }
 }
 
 /// One catalog package, built by `nix build .#catalog`.
@@ -209,12 +263,56 @@ mod tests {
             r#"a: unknown package "sqare"; the catalog has: square"#
         );
     }
+
+    #[test]
+    fn graph_hash_is_stable() {
+        let document: Document = serde_json::from_str(
+            r#"{"version": 1, "nodes": {"a": {"package": "square"}, "b": {"package": "square"}},
+                "edges": [{"from": ["a", "value"], "to": ["b", "value"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            graph_hash(&document),
+            "e36d84f43626ea260f5cbfeb0b83d50e6d0c6390f994ab29ff69c7c4aa5af92d"
+        );
+    }
+
+    /// The error serde_json gives for `json` read as `T`.
+    fn array_error<T: serde::de::DeserializeOwned>(json: &str) -> String {
+        serde_json::from_str::<T>(json).err().unwrap().to_string()
+    }
+
+    // Only the object shapes are graph documents; serde's derived impls would
+    // also take a positional array, which the viewer and other readers don't.
+    #[test]
+    fn document_node_refuses_an_array() {
+        assert_eq!(
+            array_error::<DocumentNode>(r#"["square"]"#),
+            "invalid type: sequence, expected a document node object at line 1 column 0"
+        );
+    }
+
+    #[test]
+    fn edge_refuses_an_array() {
+        assert_eq!(
+            array_error::<Edge>(r#"[["a", "value"], ["b", "value"]]"#),
+            "invalid type: sequence, expected an edge object at line 1 column 0"
+        );
+    }
+
+    #[test]
+    fn document_refuses_an_array() {
+        assert_eq!(
+            array_error::<Document>(r#"[1, null, {"a": {"package": "square"}}, []]"#),
+            "invalid type: sequence, expected a graph document object at line 1 column 0"
+        );
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ValidationError {
     pub error: Box<str>,
-    pub message: String,
+    pub message: Box<str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -225,17 +323,38 @@ pub struct ValidationError {
     pub from: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<Box<str>>,
+    /// Set when a payload failed its port's JSON Schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Box<PayloadError>>,
+}
+/// A payload the engine rejected against its port's JSON Schema. The engine is
+/// the only validator; readers locate the failure with these fields and never
+/// parse `message` strings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PayloadError {
+    pub node: String,
+    pub port: String,
+    /// `input` or `output`.
+    pub direction: String,
+    /// RFC 6901 JSON Pointer into the payload; `""` is the payload itself.
+    pub pointer: String,
+    /// The schema file of the port.
+    pub schema: String,
+    /// JSON Pointer of the failing keyword inside that schema.
+    pub keyword: String,
+    pub reason: String,
 }
 impl ValidationError {
     pub fn new(kind: &str, message: impl Into<String>) -> Self {
         Self {
             error: kind.into(),
-            message: message.into(),
+            message: message.into().into_boxed_str(),
             node: None,
             port: None,
             edge: None,
             from: None,
             to: None,
+            payload: None,
         }
     }
     pub fn node(mut self, node: &str) -> Self {

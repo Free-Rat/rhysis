@@ -12,9 +12,11 @@ Protocol 1 vocabulary; every event carries `run` and a timestamp:
 - `node.started` {node}
 - `node.log` {node, line}
 - `edge.transferred` {edge, from, to, data}
-- `node.finished` {node, status: `ok` | `failed`, exit_code, error?}
+- `node.finished` {node, status: `ok` | `failed`, exit_code, error?, payload_error?}
 - `node.skipped` {node, reason}
-- `run.finished` {status, outputs, error?}
+- `run.finished` {status, outputs, error?, payload_errors?}
+
+A schema rejection identifies the port and failing JSON Pointer using `PayloadError` in [rhysis-core](../../engine/crates/core/src/lib.rs). A failed run can report several rejections. Preflight errors expose the same object under `errors[].payload`. An invalid output never generates a transfer.
 
 Decisions inside it:
 

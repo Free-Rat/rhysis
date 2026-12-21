@@ -5,21 +5,46 @@
  */
 
 import ELK from 'elkjs/lib/elk.bundled.js'
-import type { Bundle, Interface } from './types'
+import type { Bundle, Interface, VmDeclaration } from './types'
+import { vmFooterHeight } from './vm'
 
 export type Position = { x: number; y: number }
 export type Size = { width: number; height: number }
 export type Positions = Record<string, Position>
 
-export const NODE_WIDTH = 248
-const PORT_ROW = 22
-const HEADER_HEIGHT = 78
-const FOOTER_HEIGHT = 10
+/*
+ * Card geometry. NodeCard renders exactly this, top to bottom: the card's top
+ * border, a fixed-height header box, the port rows with their padding, the VM
+ * rows (vm.ts), and the bottom border.
+ *
+ * HEADER_HEIGHT = HEAD_BOX + 2 * CARD_BORDER. Port rows and
+ * their handles are both placed from the card's inner (padding) edge: the
+ * rows start after HEAD_BOX + PORTS_PADDING_TOP, and portTop() puts handle i
+ * at HEADER_HEIGHT + i * PORT_ROW + PORT_ROW / 2. With PORTS_PADDING_TOP =
+ * 2 * CARD_BORDER those two offsets are equal, so each handle sits on the
+ * centre of its row. The outer height adds up to nodeSize: 2 * CARD_BORDER +
+ * HEAD_BOX + PORTS_PADDING_TOP + rows * PORT_ROW + PORTS_PADDING_BOTTOM + VM
+ * rows = HEADER_HEIGHT + rows * PORT_ROW + 10 + VM rows. PORT_ROW reaches
+ * CSS as --port-row, set on each card.
+ */
+export const NODE_WIDTH = 236
+export const CARD_BORDER = 1
+export const PORT_ROW = 26
+export const HEADER_HEIGHT = 60
+/** The header box inside the top border. */
+export const HEAD_BOX = HEADER_HEIGHT - 2 * CARD_BORDER
+export const PORTS_PADDING_TOP = 2 * CARD_BORDER
+/** Space under the port rows; with PORTS_PADDING_TOP, the old 10 px footer. */
+export const PORTS_PADDING_BOTTOM = 10 - PORTS_PADDING_TOP
+const FOOTER_HEIGHT = PORTS_PADDING_TOP + PORTS_PADDING_BOTTOM
 
-/** Node height follows its port count so ELK and the canvas agree. */
-export function nodeSize(iface: Interface): Size {
+/** Node height follows its port count and VM rows so ELK and the canvas agree. */
+export function nodeSize(iface: Interface, vm?: VmDeclaration): Size {
   const rows = Math.max(Object.keys(iface.inputs).length, Object.keys(iface.outputs).length)
-  return { width: NODE_WIDTH, height: HEADER_HEIGHT + Math.max(rows, 1) * PORT_ROW + FOOTER_HEIGHT }
+  return {
+    width: NODE_WIDTH,
+    height: HEADER_HEIGHT + Math.max(rows, 1) * PORT_ROW + FOOTER_HEIGHT + vmFooterHeight(vm),
+  }
 }
 
 /**
@@ -34,12 +59,15 @@ export async function layoutGraph(
   const ids = Object.keys(bundle.graph.nodes)
   const sizes: Record<string, Size> = {}
   for (const id of ids) {
-    sizes[id] = nodeSize(bundle.nodes[id]?.interface ?? {
-      protocol: 1,
-      execution: 'one-shot',
-      inputs: {},
-      outputs: {},
-    })
+    sizes[id] = nodeSize(
+      bundle.nodes[id]?.interface ?? {
+        protocol: 1,
+        execution: 'one-shot',
+        inputs: {},
+        outputs: {},
+      },
+      bundle.nodes[id]?.vm,
+    )
   }
 
   const explicit: Positions = {}
@@ -54,11 +82,17 @@ export async function layoutGraph(
   if (free.length === 0) return explicit
   if (Object.keys(explicit).length === 0) return automatic
 
-  // Partial sidecar: keep explicit nodes exactly where they are and move the
-  // auto-laid-out ones clear of them.
+  // Partial sidecar: keep explicit nodes exactly where they are and park the
+  // auto-laid-out block below them. The long-standing placement (a fixed
+  // 64 px under the lowest pinned top edge) stays when it already clears every
+  // pinned card; only when it would overlap one is the block pushed below the
+  // pinned cards' real bottom edge.
+  const gap = 80
+  let usualTop = 0
   let explicitBottom = 0
-  for (const position of Object.values(explicit)) {
-    explicitBottom = Math.max(explicitBottom, position.y + 64)
+  for (const [id, position] of Object.entries(explicit)) {
+    usualTop = Math.max(usualTop, position.y + 64)
+    explicitBottom = Math.max(explicitBottom, position.y + sizes[id].height)
   }
   let automaticTop = Infinity
   let automaticLeft = Infinity
@@ -68,14 +102,40 @@ export async function layoutGraph(
     automaticTop = Math.min(automaticTop, position.y)
     automaticLeft = Math.min(automaticLeft, position.x)
   }
-  const shiftY = Number.isFinite(automaticTop) ? explicitBottom + 80 - automaticTop : 0
-  const shiftX = Number.isFinite(automaticLeft) ? -automaticLeft : 0
-  const merged: Positions = { ...explicit }
-  for (const id of free) {
-    const position = automatic[id]
-    if (position) merged[id] = { x: position.x + shiftX, y: position.y + shiftY }
+  if (!Number.isFinite(automaticTop)) return { ...explicit, ...automatic }
+  const shiftX = -automaticLeft
+  const placedAt = (shiftY: number): Positions => {
+    const merged: Positions = { ...explicit }
+    for (const id of free) {
+      const position = automatic[id]
+      if (position) merged[id] = { x: position.x + shiftX, y: position.y + shiftY }
+    }
+    return merged
   }
-  return merged
+  const usual = placedAt(usualTop + gap - automaticTop)
+  if (!overlapsAny(free, Object.keys(explicit), usual, sizes)) return usual
+  return placedAt(explicitBottom + gap - automaticTop)
+}
+
+function overlapsAny(
+  moved: string[],
+  pinned: string[],
+  positions: Positions,
+  sizes: Record<string, Size>,
+): boolean {
+  return moved.some((a) =>
+    pinned.some((b) => {
+      const pa = positions[a]
+      const pb = positions[b]
+      if (!pa || !pb) return false
+      return (
+        pa.x < pb.x + sizes[b].width &&
+        pb.x < pa.x + sizes[a].width &&
+        pa.y < pb.y + sizes[b].height &&
+        pb.y < pa.y + sizes[a].height
+      )
+    }),
+  )
 }
 
 async function elkLayout(

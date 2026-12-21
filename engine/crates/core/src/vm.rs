@@ -7,7 +7,12 @@
 //! Its identity is [`VmSpec::hash`], the SHA-256 of its canonical JSON, written
 //! `sha256:<hex>`.
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Error as _, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 /// The only schema version understood today. Part of the spec hash.
@@ -35,11 +40,23 @@ pub const MAX_PACKAGES: usize = 256;
 pub const MAX_ROLES: usize = 16;
 
 /// Transient or persistent VM. Only `worker` is implemented first.
+/// Deserialized from the bare string only, not serde's tagged map form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", try_from = "String")]
 pub enum VmKind {
     Worker,
     Service,
+}
+
+impl TryFrom<String> for VmKind {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        match s.as_str() {
+            "worker" => Ok(VmKind::Worker),
+            "service" => Ok(VmKind::Service),
+            _ => Err(format!("kind must be \"worker\" or \"service\", got {s:?}")),
+        }
+    }
 }
 
 impl VmKind {
@@ -51,18 +68,49 @@ impl VmKind {
     }
 }
 
+/// Deserializes `T` from a JSON object only. Serde's derived struct impls
+/// also take a positional array, a shape neither ADR 0010 nor graph documents define.
+pub(crate) fn object<'de, D, T>(deserializer: D, expecting: &'static str) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Object<T>(&'static str, PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str(self.0)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+    deserializer.deserialize_map(Object(expecting, PhantomData))
+}
+
 /// The executable and its argv. Args are never passed through a shell.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Entrypoint {
     pub path: String,
     pub args: Vec<String>,
 }
 
-/// The VM spec. Construct it by deserializing (which validates) or call
-/// [`VmSpec::validate`] on a hand-built value.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(try_from = "RawVmSpec")]
+impl<'de> Deserialize<'de> for Entrypoint {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            path: String,
+            args: Vec<String>,
+        }
+        let Raw { path, args } = object(deserializer, "an entrypoint object")?;
+        Ok(Entrypoint { path, args })
+    }
+}
+
+/// The VM spec. Construct it by deserializing (which validates; only a JSON
+/// object is accepted) or call [`VmSpec::validate`] on a hand-built value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct VmSpec {
     pub version: u32,
     pub kind: VmKind,
@@ -118,6 +166,13 @@ impl TryFrom<RawVmSpec> for VmSpec {
         };
         spec.validate()?;
         Ok(spec)
+    }
+}
+
+impl<'de> Deserialize<'de> for VmSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw: RawVmSpec = object(deserializer, "a VM spec object")?;
+        VmSpec::try_from(raw).map_err(D::Error::custom)
     }
 }
 
@@ -390,13 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn packages_stay_top_level_store_paths() {
-        let mut v = json();
-        v["packages"] = serde_json::json!([format!("{SH}/bin/agent")]);
-        assert!(parse(v).is_err());
-    }
-
-    #[test]
     fn hash_ignores_input_key_order_and_whitespace() {
         let a = parse(json()).unwrap();
         let text = serde_json::to_string_pretty(&a).unwrap();
@@ -420,50 +468,27 @@ mod tests {
         assert_eq!(serde_json::to_value(&spec).unwrap(), json());
     }
 
-    fn rejects(mutate: impl FnOnce(&mut serde_json::Value)) {
-        let mut v = json();
-        mutate(&mut v);
-        assert!(parse(v.clone()).is_err(), "accepted {v}");
-    }
-
+    /// The corpus the viewer's tests (ui/src/vm.test.ts) check as well, so
+    /// both sides accept and refuse the same specs.
     #[test]
-    fn rejects_bad_specs() {
-        let path = |v: &mut serde_json::Value, p: &str| v["entrypoint"]["path"] = p.into();
-        rejects(|v| v["extra"] = 1.into());
-        rejects(|v| v["entrypoint"]["extra"] = 1.into());
-        rejects(|v| {
-            v.as_object_mut().unwrap().remove("workspace");
-        });
-        rejects(|v| v["version"] = 2.into());
-        rejects(|v| v["kind"] = "daemon".into());
-        rejects(|v| path(v, "/bin/sh"));
-        rejects(|v| path(v, "/nix/store/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-x"));
-        rejects(|v| path(v, "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-x"));
-        rejects(|v| path(v, "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-"));
-        rejects(|v| path(v, "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-x y"));
-        rejects(|v| v["packages"] = serde_json::json!(["x"]));
-        rejects(|v| v["vcpu"] = 0.into());
-        rejects(|v| v["vcpu"] = (MAX_VCPU + 1).into());
-        rejects(|v| v["memMiB"] = (MAX_MEM_MIB + 1).into());
-        rejects(|v| v["diskMiB"] = (MAX_DISK_MIB + 1).into());
-        rejects(|v| v["deadlineS"] = (MAX_DEADLINE_S + 1).into());
-        rejects(|v| v["vcpu"] = 1.5.into());
-        rejects(|v| v["vcpu"] = (-1).into());
-        rejects(|v| v["network"] = "Net".into());
-        rejects(|v| v["network"] = "".into());
-        rejects(|v| v["network"] = "-a".into());
-        rejects(|v| v["roles"] = serde_json::json!(["a".repeat(32)]));
-        rejects(|v| v["entrypoint"]["args"] = serde_json::json!(["a\u{0}b"]));
-    }
-
-    #[test]
-    fn accepts_upper_bounds() {
-        let mut v = json();
-        v["vcpu"] = MAX_VCPU.into();
-        v["memMiB"] = MAX_MEM_MIB.into();
-        v["diskMiB"] = MAX_DISK_MIB.into();
-        v["deadlineS"] = MAX_DEADLINE_S.into();
-        assert!(parse(v).is_ok());
+    fn shared_corpus() {
+        let corpus: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/vm-specs.json")).unwrap();
+        for (name, raw) in corpus["valid"].as_object().unwrap() {
+            let spec = parse(raw.clone()).unwrap_or_else(|err| panic!("refused {name}: {err}"));
+            assert_eq!(&serde_json::to_value(&spec).unwrap(), raw, "{name}");
+        }
+        for (name, raw) in corpus["invalid"].as_object().unwrap() {
+            assert!(parse(raw.clone()).is_err(), "accepted {name}");
+        }
+        for (name, fields) in corpus["invalidWorkerOverrides"].as_object().unwrap() {
+            let mut worker = corpus["valid"]["worker"].clone();
+            worker
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert!(parse(worker).is_err(), "accepted {name}");
+        }
     }
 
     #[test]
@@ -497,5 +522,51 @@ mod tests {
         assert_ne!(crate::graph_hash(&parsed), crate::graph_hash(&plain));
         doc["nodes"]["a"]["vm"]["bogus"] = 1.into();
         assert!(serde_json::from_value::<Document>(doc).is_err());
+    }
+
+    // ADR 0010 defines only the object shapes; serde's derived positional and
+    // externally tagged forms must not be accepted.
+    /// `json()` as a positional array in field order, the shape serde's
+    /// derived `Deserialize` would otherwise accept.
+    fn positional() -> serde_json::Value {
+        let fields = [
+            "version",
+            "kind",
+            "entrypoint",
+            "packages",
+            "vcpu",
+            "memMiB",
+            "diskMiB",
+            "deadlineS",
+            "network",
+            "roles",
+            "workspace",
+        ];
+        let v = json();
+        fields.iter().map(|f| v[f].clone()).collect()
+    }
+
+    #[test]
+    fn rejects_spec_as_array() {
+        let err = parse(positional()).unwrap_err();
+        assert!(err.to_string().contains("VM spec"), "{err}");
+    }
+
+    #[test]
+    fn document_with_array_vm_fails_naming_the_vm_spec() {
+        let node = serde_json::json!({
+            "version": 1,
+            "nodes": {"a": {"package": "square", "vm": positional()}}, "edges": []
+        });
+        let own = serde_json::json!({
+            "version": 1, "vm": positional(),
+            "nodes": {"a": {"package": "square"}}, "edges": []
+        });
+        for doc in [node, own] {
+            let Err(err) = serde_json::from_str::<Document>(&doc.to_string()) else {
+                panic!("accepted {doc}");
+            };
+            assert!(err.to_string().contains("VM spec"), "{err}");
+        }
     }
 }

@@ -1,13 +1,50 @@
 pub mod validation;
-use rhysis_core::{Endpoint, Event, Interface, Message, Node};
+use rhysis_core::{Endpoint, Event, Interface, Message, Node, PayloadError};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use validation::{payload as validate_payload, Schemas, MAX_BYTES};
+use validation::{payload as validate_payload, Rejected, Schemas, Site, MAX_BYTES};
 
 type Result<T> = std::result::Result<T, String>;
+
+/// Why a node or a run failed: the human message, and the payloads the engine
+/// rejected against their schemas, if that is the cause.
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub message: String,
+    pub payload: Vec<PayloadError>,
+}
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure {
+            message,
+            payload: Vec::new(),
+        }
+    }
+}
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
+}
+impl From<Rejected> for Failure {
+    fn from(rejected: Rejected) -> Self {
+        Failure {
+            message: rejected.message,
+            payload: vec![*rejected.payload],
+        }
+    }
+}
+impl Failure {
+    fn context(self, prefix: &str) -> Self {
+        Failure {
+            message: format!("{prefix}: {}", self.message),
+            payload: self.payload,
+        }
+    }
+}
 
 /// A serialized, flushed stream shared by parallel workers; files and FIFOs work.
 pub struct Events {
@@ -66,13 +103,19 @@ fn invoke(
     interface: &Interface,
     schemas: &Schemas,
     inputs: BTreeMap<String, Value>,
-) -> Result<Vec<Message>> {
+) -> std::result::Result<Vec<Message>, Failure> {
     let mut input = Vec::new();
     for (port, data) in inputs {
+        let site = Site {
+            node: name,
+            port: &port,
+            output: false,
+        };
         validate_payload(
             &data,
             &interface.inputs[&port],
             schemas,
+            site,
             &format!("input {port}"),
         )?;
         serde_json::to_writer(&mut input, &Message { port, data }).map_err(|e| e.to_string())?;
@@ -98,7 +141,7 @@ fn invoke(
     let mut stdin = child.stdin.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let result = std::thread::scope(|scope| {
+    let result = std::thread::scope(|scope| -> std::result::Result<Vec<Message>, Failure> {
         let writer = scope.spawn(move || stdin.write_all(&input));
         let logger = scope.spawn(move || -> Result<()> {
             let mut reader = BufReader::new(stderr);
@@ -136,7 +179,7 @@ fn invoke(
                 Ok(())
             }
         });
-        let read_result = (|| {
+        let read_result = (|| -> std::result::Result<Vec<Message>, Failure> {
             let mut messages = Vec::new();
             let mut seen = BTreeSet::new();
             let mut total = 0;
@@ -163,17 +206,25 @@ fn invoke(
                     .outputs
                     .get(&message.port)
                     .ok_or_else(|| format!("undeclared output port {}", message.port))?;
+                let site = Site {
+                    node: name,
+                    port: &message.port,
+                    output: true,
+                };
+                // A rejected output never transfers; only its location is reported.
                 validate_payload(
                     &message.data,
                     definition,
                     schemas,
+                    site,
                     &format!("output {}", message.port),
                 )?;
                 if !seen.insert(message.port.clone()) {
                     return Err(format!(
                         "duplicate output {}; only one value per port per activation is supported",
                         message.port
-                    ));
+                    )
+                    .into());
                 }
                 messages.push(message);
             }
@@ -190,7 +241,7 @@ fn invoke(
             .join()
             .map_err(|_| "stderr reader panicked".to_string())?;
         let status = status?;
-        let result = (|| {
+        let result = (|| -> std::result::Result<Vec<Message>, Failure> {
             let messages = read_result?;
             written.map_err(|e| format!("writing node stdin: {e}"))?;
             logged?;
@@ -199,12 +250,16 @@ fn invoke(
             }
             Ok(messages)
         })();
-        events.emit(
-            "node.finished",
-            json!({"node":name,
+        let mut fields = json!({"node":name,
             "status":if result.is_ok() {"ok"} else {"failed"},
-            "exit_code":status.code(), "error":result.as_ref().err()}),
-        )?;
+            "exit_code":status.code(), "error":null});
+        if let Err(err) = &result {
+            fields["error"] = json!(err.message);
+            if let Some(payload) = err.payload.first() {
+                fields["payload_error"] = json!(payload);
+            }
+        }
+        events.emit("node.finished", fields)?;
         result
     });
     result
@@ -214,16 +269,20 @@ pub fn run(
     checked: &validation::Checked,
     seeds: Vec<(Endpoint, Value)>,
     events: &Events,
-) -> Result<Vec<Message>> {
+) -> std::result::Result<Vec<Message>, Failure> {
     let graph = &checked.graph;
     let interfaces = &checked.interfaces;
     let schemas = &checked.schemas;
-    validation::check_inputs(checked, &seeds, true).map_err(|errors| {
-        errors
+    validation::check_inputs(checked, &seeds, true).map_err(|errors| Failure {
+        message: errors
             .iter()
-            .map(|e| e.message.clone())
+            .map(|e| e.message.as_ref())
             .collect::<Vec<_>>()
-            .join("; ")
+            .join("; "),
+        payload: errors
+            .into_iter()
+            .filter_map(|e| e.payload.map(|p| *p))
+            .collect(),
     })?;
     let mut inputs: BTreeMap<String, BTreeMap<String, Value>> = graph
         .nodes
@@ -250,7 +309,7 @@ pub fn run(
             .cloned()
             .collect();
         // Each topological wave runs concurrently. All join inputs are assembled first.
-        let results = std::thread::scope(|scope| {
+        let results = std::thread::scope(|scope| -> std::result::Result<_, Failure> {
             let mut jobs = Vec::new();
             for name in &ready {
                 let values = inputs.remove(name).unwrap();
@@ -269,30 +328,32 @@ pub fn run(
                     } // Unselected conditional branch.
                     return Err(format!(
                         "{name}: incomplete join; some required inputs were not emitted"
-                    ));
+                    )
+                    .into());
                 }
                 let node = &graph.nodes[name];
                 eprintln!("[rhysis] start {name}");
                 jobs.push((
                     name.clone(),
-                    scope.spawn(move || {
-                        let result = invoke(name, events, node, interface, schemas, values);
-                        // Spawn/input errors happen before invoke can emit a completion.
-                        result
-                    }),
+                    scope.spawn(move || invoke(name, events, node, interface, schemas, values)),
                 ));
             }
             let mut completed = Vec::new();
-            let mut error = None;
+            let mut error: Option<Failure> = None;
             for (name, job) in jobs {
                 match job
                     .join()
-                    .map_err(|_| format!("{name}: worker panicked"))
-                    .and_then(|r| r.map_err(|e| format!("{name}: {e}")))
+                    .map_err(|_| Failure::from(format!("{name}: worker panicked")))
+                    .and_then(|r| r.map_err(|e| e.context(&name)))
                 {
                     Ok(messages) => completed.push((name, messages)),
                     Err(e) => {
-                        error.get_or_insert(e);
+                        // Keep the first CLI failure, but report every rejected port in the wave.
+                        if let Some(first) = &mut error {
+                            first.payload.extend(e.payload);
+                        } else {
+                            error = Some(e);
+                        }
                     }
                 }
             }

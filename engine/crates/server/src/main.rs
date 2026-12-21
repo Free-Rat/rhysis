@@ -19,12 +19,15 @@ use tokio::{
 };
 use tower_http::services::{ServeDir, ServeFile};
 
+mod inspection;
+
 struct App {
     root: PathBuf,
     catalog_path: String,
     catalog: Catalog,
     engine: String,
     graph_lock: tokio::sync::Mutex<()>,
+    inspector: inspection::Inspector,
 }
 type ApiResult<T> = Result<T, ApiError>;
 struct ApiError(StatusCode, Value);
@@ -125,6 +128,16 @@ async fn get_catalog(State(app): State<Arc<App>>) -> ApiResult<Json<Value>> {
         );
     }
     Ok(Json(json!(entries)))
+}
+async fn get_package(
+    State(app): State<Arc<App>>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let package = app
+        .catalog
+        .get(&name)
+        .ok_or_else(|| failure(StatusCode::NOT_FOUND, "not-found", "unknown package"))?;
+    Ok(Json(app.inspector.package(&name, package).await))
 }
 async fn push_graph(
     State(app): State<Arc<App>>,
@@ -405,7 +418,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .join("rhysis")
     });
     let catalog_path = catalog_path.ok_or("--catalog is required")?;
-    let catalog: Catalog = validation::read_json(&catalog_path).map_err(|e| e.message)?;
+    let catalog: Catalog =
+        validation::read_json(&catalog_path).map_err(|e| e.message.into_string())?;
     for kind in ["graphs", "runs"] {
         tokio::fs::create_dir_all(root.join(kind)).await?;
     }
@@ -427,10 +441,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         catalog,
         engine,
         graph_lock: tokio::sync::Mutex::new(()),
+        inspector: inspection::Inspector::new(
+            std::env::var_os("RHYSIS_ROOT")
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_dir().ok()),
+        ),
     });
     let index = PathBuf::from(&ui).join("index.html");
     let router = Router::new()
         .route("/catalog", get(get_catalog))
+        .route("/catalog/{name}", get(get_package))
         .route("/graphs", post(push_graph))
         .route("/graphs/{id}", get(graph_bundle))
         .route("/graphs/{id}/runs", post(start_run))

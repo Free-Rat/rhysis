@@ -1,19 +1,21 @@
 import { type Selection } from '../flow'
-import type { RunState, Transfer } from '../reducer'
-import {
-  type Bundle,
-  type JsonSchema,
-  type Port,
-  edgeId,
-  endpointId,
-} from '../types'
-import { JsonBlock, formatTimestamp } from './JsonBlock'
+import { type RunState, type Transfer, payloadErrorsOf } from '../reducer'
+import { type Bundle, type JsonSchema, type Port, edgeId, endpointId } from '../types'
+import { GRAPH_VM_HEADING_ID } from '../vm'
+import { formatTimestamp } from './JsonBlock'
+import { NodeInspector } from './NodeInspector'
+import { PayloadErrors } from './PayloadErrors'
+import { SchemaOutline } from './SchemaOutline'
+import { ValueView } from './ValueView'
+import { VmSection } from './VmSection'
 
 type Props = {
   bundle: Bundle
   run: RunState
   selection: Selection
   onSelect: (selection: Selection) => void
+  onClose: () => void
+  summary: React.ReactNode
 }
 
 function PortDetail({
@@ -23,6 +25,7 @@ function PortDetail({
   spec,
   side,
   transfers,
+  run,
   onSelect,
 }: {
   bundle: Bundle
@@ -31,9 +34,16 @@ function PortDetail({
   spec: Port
   side: 'input' | 'output'
   transfers: Transfer[]
+  run: RunState
   onSelect: (selection: Selection) => void
 }) {
   const schema = bundle.schemas[spec.schema]
+  const endpoint = `${nodeId}.${portName}`
+  const rejected = payloadErrorsOf(run, { node: nodeId, port: portName, direction: side })
+  const runInput =
+    side === 'input' && Object.prototype.hasOwnProperty.call(run.inputs, endpoint)
+      ? run.inputs[endpoint]
+      : undefined
   return (
     <section className="inspector-section">
       <h3>
@@ -59,8 +69,26 @@ function PortDetail({
           <code>{spec.schema}</code>
         </dd>
       </dl>
+      {runInput !== undefined ? (
+        <>
+          <h4>run input</h4>
+          <ValueView value={runInput} label={`run input ${endpoint}`} rejections={rejected} />
+        </>
+      ) : rejected.length > 0 ? (
+        <>
+          <h4>rejected payload</h4>
+          <PayloadErrors
+            errors={rejected}
+            note={
+              side === 'output'
+                ? 'Schema validation stopped this output before transfer.'
+                : 'The engine rejected this input against its schema.'
+            }
+          />
+        </>
+      ) : null}
       <h4>schema</h4>
-      <JsonBlock value={schema ?? { missing: spec.schema }} className="schema-block" />
+      <SchemaSection path={spec.schema} schema={schema} />
       <h4>
         {side === 'input' ? 'received' : 'sent'} payloads{' '}
         <span className="muted">({transfers.length})</span>
@@ -84,139 +112,25 @@ function TransferList({ transfers }: { transfers: Transfer[] }) {
               {transfer.from} → {transfer.to}
             </span>
           </div>
-          <JsonBlock value={transfer.data} />
+          <ValueView
+            value={transfer.data}
+            label={`payload ${transfer.from} → ${transfer.to} at ${formatTimestamp(transfer.timestamp)}`}
+          />
         </li>
       ))}
     </ul>
   )
 }
 
-function NodeDetail({
-  bundle,
-  run,
-  nodeId,
-  onSelect,
-}: {
-  bundle: Bundle
-  run: RunState
-  nodeId: string
-  onSelect: (selection: Selection) => void
-}) {
-  const node = bundle.nodes[nodeId]
-  const state = run.nodes[nodeId]
-  if (!node) {
+function SchemaSection({ path, schema }: { path: string; schema: JsonSchema | undefined }) {
+  if (!schema) {
     return (
-      <section className="inspector-section">
-        <h3>
-          <code>{nodeId}</code>
-        </h3>
-        <p className="muted">Unknown node: no bundle entry.</p>
-      </section>
+      <p className="muted empty-note">
+        The bundle has no schema <code>{path}</code>.
+      </p>
     )
   }
-  const iface = node.interface
-  return (
-    <section className="inspector-section">
-      <h3>
-        {iface.label ?? nodeId} <span className={`status-chip status-${state?.status ?? 'pending'}`}>{state?.status ?? 'pending'}</span>
-      </h3>
-      {iface.description ? <p className="description">{iface.description}</p> : null}
-      <dl className="facts">
-        <dt>node id</dt>
-        <dd>
-          <code>{nodeId}</code>
-        </dd>
-        <dt>package</dt>
-        <dd>
-          <code>{node.package}</code>
-        </dd>
-        <dt>package hash</dt>
-        <dd>
-          <code className="wrap">{node.hash}</code>
-        </dd>
-        <dt>interface</dt>
-        <dd>
-          protocol {iface.protocol} · execution <code>{iface.execution}</code>
-        </dd>
-        {iface.category ? (
-          <>
-            <dt>category</dt>
-            <dd>
-              <code>{iface.category}</code>
-            </dd>
-          </>
-        ) : null}
-      </dl>
-      <h4>inputs</h4>
-      <ul className="port-list">
-        {Object.entries(iface.inputs).map(([name, spec]) => {
-          const transfers = run.transfers[`${nodeId}.${name}`] ?? []
-          return (
-            <li key={name}>
-              <button
-                type="button"
-                className={`port-chip ${spec.required ? 'required' : 'optional'}`}
-                onClick={() => onSelect({ kind: 'input', nodeId, port: name })}
-              >
-                <span className="port-name">{name}</span>
-                <span className="muted">{spec.required ? 'required' : 'optional'}</span>
-                {transfers.length > 0 ? (
-                  <span className="count-badge">{transfers.length}</span>
-                ) : null}
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-      <h4>outputs</h4>
-      <ul className="port-list">
-        {Object.entries(iface.outputs).map(([name, spec]) => {
-          let count = 0
-          for (const edge of bundle.graph.edges) {
-            if (endpointId(edge.from) === `${nodeId}.${name}`) {
-              count += (run.transfers[edgeId(edge)] ?? []).length
-            }
-          }
-          return (
-            <li key={name}>
-              <button
-                type="button"
-                className={`port-chip ${spec.required ? 'required' : 'optional'}`}
-                onClick={() => onSelect({ kind: 'output', nodeId, port: name })}
-              >
-                <span className="port-name">{name}</span>
-                <span className="muted">{spec.required ? 'required' : 'optional'}</span>
-                {count > 0 ? <span className="count-badge">{count}</span> : null}
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-      {state && state.logs.length > 0 ? (
-        <>
-          <h4>node log</h4>
-          <div className="log-lines">
-            {state.logs.map((line, index) => (
-              <div key={index} className="log-line">
-                {line}
-              </div>
-            ))}
-          </div>
-        </>
-      ) : null}
-      {state?.error ? (
-        <>
-          <h4>error</h4>
-          <JsonBlock value={state.error} className="error-block" />
-        </>
-      ) : null}
-      {state?.reason ? (
-        <p className="muted">
-          skipped: {state.reason}
-        </p>
-      ) : null}
-    </section>
-  )
+  return <SchemaOutline schema={schema} label={`schema ${path}`} />
 }
 
 function EdgeDetail({
@@ -258,7 +172,7 @@ function EdgeDetail({
         </dd>
         <dt>schema</dt>
         <dd>
-          <code>{spec?.schema ?? '—'}</code>
+          <code>{spec?.schema ?? 'unknown'}</code>
         </dd>
         <dt>transferred</dt>
         <dd>{transfers.length}×</dd>
@@ -266,16 +180,16 @@ function EdgeDetail({
       <h4>payloads</h4>
       <TransferList transfers={transfers} />
       <h4>schema</h4>
-      <JsonBlock value={schema ?? { missing: spec?.schema }} className="schema-block" />
+      <SchemaSection path={spec?.schema ?? 'unknown'} schema={schema} />
     </section>
   )
 }
 
-export function Inspector({ bundle, run, selection, onSelect }: Props) {
+export function Inspector({ bundle, run, selection, onSelect, onClose, summary }: Props) {
   let body: React.ReactNode
   switch (selection?.kind) {
     case 'node':
-      body = <NodeDetail bundle={bundle} run={run} nodeId={selection.nodeId} onSelect={onSelect} />
+      body = <NodeInspector bundle={bundle} run={run} nodeId={selection.nodeId} onSelect={onSelect} />
       break
     case 'edge':
       body = <EdgeDetail bundle={bundle} run={run} edgeKey={selection.edgeId} />
@@ -301,6 +215,7 @@ export function Inspector({ bundle, run, selection, onSelect }: Props) {
               ? (run.transfers[`${selection.nodeId}.${selection.port}`] ?? [])
               : sentTransfers(bundle, run, selection.nodeId, selection.port)
           }
+          run={run}
           onSelect={onSelect}
         />
       )
@@ -308,28 +223,44 @@ export function Inspector({ bundle, run, selection, onSelect }: Props) {
     }
     default:
       body = (
-        <section className="inspector-section">
-          <h3>graph</h3>
-          <dl className="facts">
-            <dt>graph hash</dt>
-            <dd>
-              <code className="wrap">{bundle.hash}</code>
-            </dd>
-            <dt>nodes</dt>
-            <dd>{Object.keys(bundle.graph.nodes).length}</dd>
-            <dt>edges</dt>
-            <dd>{bundle.graph.edges.length}</dd>
-            <dt>schemas</dt>
-            <dd>{Object.keys(bundle.schemas).length}</dd>
-          </dl>
-          <p className="muted empty-note">
-            Select a node, port or edge on the canvas to inspect its interface, schema and
-            payloads.
-          </p>
-        </section>
+        <>
+          {bundle.graph.vm ? (
+            <section className="panel-section">
+              <VmSection vm={bundle.graph.vm} title="graph VM" headingId={GRAPH_VM_HEADING_ID} />
+            </section>
+          ) : null}
+          {summary}
+        </>
       )
   }
-  return <aside className="inspector">{body}</aside>
+  const heading =
+    selection?.kind === 'node'
+      ? (bundle.nodes[selection.nodeId]?.interface.label ?? selection.nodeId)
+      : selection?.kind === 'edge'
+        ? 'Connection'
+        : selection
+          ? 'Port'
+          : bundle.graph.vm
+            ? "Run and graph VM"
+            : run.outputs.length > 0
+              ? "Result"
+              : "Run"
+  // `nokey`: React Flow leaves keys alone in here (its Space-to-pan would
+  // otherwise stop Space from scrolling the inspector).
+  return (
+    <aside className="inspector nokey" aria-label="Details">
+      <header className="panel-head">
+        <strong>{heading}</strong>
+        <button type="button" className="icon-button" aria-label="Close details" title="Close" onClick={onClose}>
+          ×
+        </button>
+      </header>
+      {/* Focusable, so the keyboard can scroll it. */}
+      <div className="panel-body" tabIndex={0} role="region" aria-label="Details content">
+        {body}
+      </div>
+    </aside>
+  )
 }
 
 function sentTransfers(bundle: Bundle, run: RunState, nodeId: string, portName: string): Transfer[] {
