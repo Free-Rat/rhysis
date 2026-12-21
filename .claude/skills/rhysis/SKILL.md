@@ -17,6 +17,8 @@ Nodes are addressed by graph-local names; edges have `from` and `to` arrays of `
 
 Push the document to `POST /graphs` as JSON. For a derived version, send `{"graph":DOCUMENT,"parent":"existing-graph-hash"}`. A valid push returns `{"id":"hash","link":"/graphs/hash/view"}`; identical normalized content returns the same ID. A rejected push returns HTTP 422 and `{"errors":[...]}`. Use each error's `error`, `node`, `port`, `edge`, `from`, `to` and `message` to correct the document, then push again. `GET /graphs/{id}` returns its self-contained bundle.
 
+When execution is requested and you know every approved output root, `POST /runs` accepts `{"graph":DOCUMENT,"packages":{"NAME":{"storePath":"OUTPUT_ROOT"}},"inputs":INPUTS}` in one request. Include each used package exactly once.
+
 Start a run when the user's request includes execution: `POST /graphs/{id}/runs` with `{"inputs":{"node.port":VALUE}}`. Only supply unconnected input ports. Input payloads are JSON values validated against their declared schemas. The response contains a run ID and `/runs/{id}/view` link. Give the human the absolute link by resolving it against the server URL. `GET /runs/{id}` reports running/ok/failed and outputs; `GET /runs/{id}/events` streams or replays SSE. Resume with `Last-Event-ID` equal to the last received zero-based event line ID.
 
 ## Worked example

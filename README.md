@@ -298,12 +298,20 @@ nix run path:.#server -- --state-dir /tmp/rhysis-state
 ```
 
 The state directory defaults to `$XDG_STATE_HOME/rhysis` (or
-`~/.local/state/rhysis`). The server exposes:
+`~/.local/state/rhysis`). For a single request without graph registration, POST to `/runs` with
+`{"graph": …, "inputs": …, "packages": {"square": {"storePath": "/nix/store/…-square"}}}`.
+Supply the exact approved output root for every package used. The executable
+and package identity must belong to the same output. Restart after catalog changes. The server checks
+the graph and inputs before saving a pinned graph and starting a normal run.
+The response contains the run ID and viewer link. No builds or downloads occur.
+
+The server exposes:
 
 | Request | Result |
 | --- | --- |
 | `GET /catalog` | Live package interfaces, hashes and schemas |
 | `GET /catalog/{name}` | Inspect package source, definition, references, derivation and signatures |
+| `POST /runs` | Validate a graph, approved store paths and inputs, then start a run |
 | `POST /graphs` | Validate and store a graph; return `{id, link}` |
 | `GET /graphs/{id}` | Self-contained bundle |
 | `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess |

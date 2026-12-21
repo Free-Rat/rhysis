@@ -23,7 +23,7 @@ mod inspection;
 
 struct App {
     root: PathBuf,
-    catalog_path: String,
+    catalog_path: PathBuf,
     catalog: Catalog,
     engine: String,
     graph_lock: tokio::sync::Mutex<()>,
@@ -171,14 +171,26 @@ async fn push_graph(
             ));
         }
     }
+    check_document(&app, &document, None).await?;
+    let id = store_graph(&app, &document, parent).await?;
+    Ok(Json(json!({"id":id,"link":format!("/graphs/{id}/view")})))
+}
+/// Run the engine's checks on a document that is not stored yet.
+async fn check_document(
+    app: &App,
+    document: &Document,
+    inputs: Option<&BTreeMap<String, Value>>,
+) -> ApiResult<()> {
     let temp = app
         .root
         .join(format!("check-{}.json", uuid::Uuid::new_v4()));
-    write_value(&temp, &rhysis_core::normalized_document(&document)).await?;
-    let checked = check_process(&app, &temp, None).await;
+    write_value(&temp, &rhysis_core::normalized_document(document)).await?;
+    let checked = check_process(app, &temp, inputs).await;
     let _ = tokio::fs::remove_file(&temp).await;
-    checked?;
-    let id = rhysis_core::graph_hash(&document);
+    checked
+}
+async fn store_graph(app: &App, document: &Document, parent: Option<Value>) -> ApiResult<String> {
+    let id = rhysis_core::graph_hash(document);
     let path = app.root.join("graphs").join(format!("{id}.json"));
     // Serialize first insertion and publish complete files with atomic rename.
     let _lock = app.graph_lock.lock().await;
@@ -186,9 +198,9 @@ async fn push_graph(
         if let Some(parent) = parent {
             write_value(&path.with_extension("meta.json"), &json!({"parent":parent})).await?;
         }
-        write_value(&path, &rhysis_core::normalized_document(&document)).await?;
+        write_value(&path, &rhysis_core::normalized_document(document)).await?;
     }
-    Ok(Json(json!({"id":id,"link":format!("/graphs/{id}/view")})))
+    Ok(id)
 }
 async fn graph_bundle(
     State(app): State<Arc<App>>,
@@ -232,6 +244,93 @@ async fn start_run(
     let graph_path = resource(&app, "graphs", &graph)?.with_extension("json");
     read_value(graph_path.clone()).await?;
     check_process(&app, &graph_path, Some(&request.inputs)).await?;
+    launch_run(&app, graph, graph_path, request.inputs).await
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackagePin {
+    #[serde(rename = "storePath")]
+    store_path: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphRunRequest {
+    graph: Document,
+    #[serde(default)]
+    inputs: BTreeMap<String, Value>,
+    packages: BTreeMap<String, PackagePin>,
+}
+/// Run an unregistered graph whose named packages are pinned to the store
+/// roots of the server catalog. Nothing from the request is executed or built.
+async fn run_graph(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+    let reject = |message: String| {
+        failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-package-pin",
+            message,
+        )
+    };
+    use rhysis_core::{
+        vm::{is_entrypoint_path, is_store_path},
+        PackageRef, PinnedPackage,
+    };
+    let request: GraphRunRequest = serde_json::from_value(body).map_err(|e| {
+        failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-document",
+            e.to_string(),
+        )
+    })?;
+    let mut document = request.graph;
+    let mut used = std::collections::BTreeSet::new();
+    for (id, node) in &mut document.nodes {
+        let name = node.package.name();
+        let package = node
+            .package
+            .lookup(id, &app.catalog)
+            .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, json!({"errors":[e]})))?;
+        let root = &request
+            .packages
+            .get(name)
+            .ok_or_else(|| reject(format!("{name}: missing storePath")))?
+            .store_path;
+        if !is_store_path(root)
+            || !is_entrypoint_path(&package.executable)
+            || !package
+                .executable
+                .strip_prefix(root)
+                .is_some_and(|tail| tail.starts_with('/'))
+            || root
+                .rsplit('/')
+                .next()
+                .and_then(|base| base.split_once('-'))
+                .map(|(hash, _)| hash)
+                != Some(package.hash.as_str())
+        {
+            return Err(reject(format!(
+                "{name}: storePath does not match the approved package"
+            )));
+        }
+        used.insert(name.to_owned());
+        node.package = PackageRef::Pinned(PinnedPackage {
+            name: name.into(),
+            hash: package.hash.clone(),
+        });
+    }
+    if used.len() != request.packages.len() {
+        return Err(reject("packages contains unused entries".into()));
+    }
+    check_document(&app, &document, Some(&request.inputs)).await?;
+    let id = store_graph(&app, &document, None).await?;
+    let graph_path = app.root.join("graphs").join(format!("{id}.json"));
+    launch_run(&app, id, graph_path, request.inputs).await
+}
+async fn launch_run(
+    app: &App,
+    graph: String,
+    graph_path: PathBuf,
+    inputs: BTreeMap<String, Value>,
+) -> ApiResult<Json<Value>> {
     let id = uuid::Uuid::new_v4().to_string();
     let dir = app.root.join("runs").join(&id);
     tokio::fs::create_dir(&dir).await.map_err(internal)?;
@@ -239,7 +338,7 @@ async fn start_run(
     let record = RunRecord {
         id: id.clone(),
         graph,
-        inputs: request.inputs,
+        inputs,
         status: "running".into(),
         outputs: vec![],
         error: None,
@@ -423,6 +522,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for kind in ["graphs", "runs"] {
         tokio::fs::create_dir_all(root.join(kind)).await?;
     }
+    // The engine must read the same catalog that approved the request, even
+    // if the operator replaces the original file while the server is running.
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(&catalog)?;
+    let catalog_path = root.join(format!("catalog-{:x}.json", Sha256::digest(&bytes)));
+    let temp = root.join(format!("{}.tmp", uuid::Uuid::new_v4()));
+    tokio::fs::write(&temp, bytes).await?;
+    tokio::fs::rename(temp, &catalog_path).await?;
     // No scheduler survives a server restart; interrupted records must terminate SSE replay.
     let mut runs = tokio::fs::read_dir(root.join("runs")).await?;
     while let Some(entry) = runs.next_entry().await? {
@@ -454,6 +561,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/graphs", post(push_graph))
         .route("/graphs/{id}", get(graph_bundle))
         .route("/graphs/{id}/runs", post(start_run))
+        .route("/runs", post(run_graph))
         .route("/runs/{id}", get(run_record))
         .route("/runs/{id}/events", get(run_events))
         .route_service("/graphs/{id}/view", ServeFile::new(index.clone()))
