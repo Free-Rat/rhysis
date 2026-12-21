@@ -288,6 +288,7 @@
                 exec ${pkgs.python3.withPackages (ps: [ ps.hypothesis ])}/bin/python3 ${./tests/test_equivalence.py} \
                   --engine ${packages.engine}/bin/rhysis --catalog ${packages.catalog} \
                   --local ${self.apps.${system}.local.program} --parallel ${./graphs/parallel.json} \
+                  --schemas ${packages.schemas} --script ${./scripts/rhysis-build.py} \
                   --build ${self.apps.${system}.build.program} --built ${self.apps.${system}.built.program} "$@"
               '';
             });
@@ -347,14 +348,11 @@
           packages = self.packages.${system};
         in {
           ui = packages.ui;
-          # Nested Nix builds are unavailable in the sandbox. The standalone
-          # verify-execution app also exercises the actual artifact builder.
+          # Nested Nix builds are unavailable in the sandbox, so the artifact files
+          # come from rhysis-build.py's prepare(); `nix run .#verify-execution`
+          # runs the same tests against a real `nix build` artifact.
           equivalence = pkgs.runCommand "rhysis-equivalence-check" {} ''
-            mkdir artifact
-            cp ${packages.catalog} artifact/catalog.json
-            ${packages.engine}/bin/rhysis pin ${./graphs/parallel.json} \
-              --catalog artifact/catalog.json > artifact/graph.json
-            ${self.apps.${system}.verify-execution.program} --artifact "$PWD/artifact" -v
+            ${self.apps.${system}.verify-execution.program} --sandbox -v
             touch "$out"
           '';
           build = pkgs.runCommand "rhysis-build-check" {} ''
