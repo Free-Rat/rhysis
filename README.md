@@ -119,6 +119,12 @@ cat result-catalog
 nix run path:.#engine -- run graphs/parity.json --catalog result-catalog --input generator.value 17
 ```
 
+A package can also be pinned as `{"name":"square","hash":"…"}`. Run
+`rhysis pin graphs/parallel.json --catalog result-catalog > pinned.json`
+to produce a graph version that requires the selected builds. A mismatch
+stops validation before execution. The catalog supplies the identities and
+must be trusted. A pin does not retain or fetch the referenced package.
+
 Adding a node means adding it to `rhysisNodes` and rebuilding the catalog.
 
 Nodes exchange one JSON object per line, with no IDs or correlation keys:

@@ -501,6 +501,90 @@ print(json.dumps({{"port": "value", "data": record}}))
         result=subprocess.run([args.engine,"bundle",self.write_graph(graph),"--catalog",str(catalog_path)],capture_output=True,text=True,timeout=15)
         self.assertNotEqual(json.loads(result.stdout)["hash"],bundle["hash"])
 
+    def cli(self, command, graph, catalog=None):
+        path = self.root / "catalog.json"
+        path.write_text(json.dumps(catalog or self.catalog))
+        return subprocess.run([args.engine, command, self.write_graph(graph), "--catalog", str(path)], capture_output=True, text=True, timeout=15)
+
+    def test_pin_prints_the_normalized_pinned_graph(self):
+        result = self.cli("pin", self.parallel)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pinned = json.loads(result.stdout)
+        for name, node in self.parallel["nodes"].items():
+            package = node["package"]
+            self.assertEqual(pinned["nodes"][name]["package"], {"name": package, "hash": self.catalog[package]["hash"]})
+        reordered = copy.deepcopy(self.parallel)
+        reordered["edges"].reverse()
+        self.assertEqual(self.cli("pin", reordered).stdout, result.stdout)
+        again = self.cli("pin", pinned)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(again.stdout, result.stdout)
+        # Pinned graphs run, and hash apart from the same graph by name.
+        message, _ = self.output(pinned, 2)
+        self.assertIn("< 8 >", message["data"])
+        legacy, pinned_bundle = (json.loads(self.cli("bundle", g).stdout) for g in (self.parallel, pinned))
+        self.assertNotEqual(legacy["hash"], pinned_bundle["hash"])
+        self.assertEqual(pinned_bundle["graph"]["nodes"], pinned["nodes"])
+        self.assertEqual(legacy["graph"]["nodes"], self.parallel["nodes"])
+
+    def test_pins_fail_closed_everywhere(self):
+        hash = self.catalog["square"]["hash"]
+        for package, kind in (
+            ({"name": "square", "hash": hash + "0"}, "package-hash-mismatch"),
+            ({"name": "square", "hash": ""}, "invalid-package"),
+            ({"name": "missing", "hash": hash}, "unknown-package"),
+        ):
+            with self.subTest(kind=kind):
+                graph = copy.deepcopy(self.parallel)
+                graph["nodes"]["square"]["package"] = package
+                result, errors = self.check_graph(graph)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((errors[0]["error"], errors[0]["node"]), (kind, "square"))
+                for command in ("pin", "bundle"):
+                    result = self.cli(command, graph)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("square: ", result.stderr)
+                result = self.run_graph(graph, 2)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("[rhysis] start", result.stderr)
+        for package in ({"name": "square"}, {"name": "square", "hash": hash, "extra": 1}, ["square", hash]):
+            with self.subTest(package=package):
+                graph = copy.deepcopy(self.parallel)
+                graph["nodes"]["square"]["package"] = package
+                result = self.cli("pin", graph)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+    def test_pin_mixed_and_missing_identity(self):
+        graph = copy.deepcopy(self.parallel)
+        expected = self.cli("pin", graph).stdout
+        graph["nodes"]["square"] = json.loads(expected)["nodes"]["square"]
+        self.assertEqual(self.cli("pin", graph).stdout, expected)
+        catalog = copy.deepcopy(self.catalog)
+        catalog["double"]["hash"] = ""
+        result = self.cli("pin", graph, catalog)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("double: cannot pin", result.stderr)
+        graph["nodes"]["square"]["package"].pop("hash")
+        self.assertIn("missing field `hash`", self.cli("pin", graph).stderr)
+
+    def test_pin_rejects_runtime_flags(self):
+        for flag in ("--input", "--events", "--text", "--json"):
+            result = subprocess.run([args.engine, "pin", args.parallel, "--catalog", args.catalog, flag],
+                                    capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("pin only accepts", result.stderr)
+
+    def test_pin_never_repins_after_a_catalog_change(self):
+        pinned = json.loads(self.cli("pin", self.parallel).stdout)
+        catalog = copy.deepcopy(self.catalog)
+        catalog["square"]["hash"] += "-rebuilt"
+        result = self.cli("pin", pinned, catalog)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn('square: package "square" is pinned to hash', result.stderr)
+
     def test_missing_executable_emits_failed_node(self):
         catalog=copy.deepcopy(self.catalog)
         catalog['generator']['executable']=str(self.root/'does-not-exist')

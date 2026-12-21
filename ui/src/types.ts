@@ -102,9 +102,12 @@ export function isInvalidVm(vm: VmDeclaration | undefined): vm is InvalidVmSpec 
   return vm !== undefined && 'invalid' in vm && vm.invalid === true
 }
 
+/** A catalog package name, or that name pinned to one catalog build's hash. */
+export type PackageRef = string | { name: string; hash: string }
+
 /** A node of a graph document: its catalog package and, optionally, its VM spec. */
 export type DocumentNode = {
-  package: string
+  package: PackageRef
   vm?: VmDeclaration
 }
 
@@ -313,13 +316,22 @@ function normalizeEndpoint(raw: unknown): Endpoint {
   return [asString(endpoint.node), asString(endpoint.port)] as const
 }
 
+/** A pin is kept as written; anything else is read as a bare name. */
+function normalizePackage(raw: unknown): PackageRef {
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+    const pin = raw as Record<string, unknown>
+    return { name: asString(pin.name), hash: asString(pin.hash) }
+  }
+  return asString(raw)
+}
+
 export function normalizeDocument(raw: unknown): Document {
   const doc = asRecord(raw)
   const nodes: Record<string, DocumentNode> = {}
   for (const [id, value] of Object.entries(asRecord(doc.nodes))) {
     const node = asRecord(value)
     const vm = parseVmSpec(node.vm)
-    nodes[id] = { package: asString(node.package), ...(vm ? { vm } : {}) }
+    nodes[id] = { package: normalizePackage(node.package), ...(vm ? { vm } : {}) }
   }
   const edges: Edge[] = (Array.isArray(doc.edges) ? doc.edges : []).map((rawEdge) => {
     const edge = asRecord(rawEdge)
@@ -345,9 +357,12 @@ export function parseBundle(raw: unknown): Bundle {
     // The spec lives in the graph document (ADR 0010), which the graph hash
     // covers; any `vm` on the bundle node itself is ignored.
     const vm = graph.nodes[id]?.vm
+    // Likewise a pinned node's identity is the pin in the hashed document, not
+    // whatever the bundle node says.
+    const pin = graph.nodes[id]?.package
     nodes[id] = {
-      package: asString(node.package),
-      hash: asString(node.hash),
+      package: typeof pin === 'object' ? pin.name : asString(node.package),
+      hash: typeof pin === 'object' ? pin.hash : asString(node.hash),
       interface: normalizeInterface(node.interface),
       ...(vm ? { vm } : {}),
     }

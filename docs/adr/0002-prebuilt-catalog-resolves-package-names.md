@@ -16,4 +16,4 @@ This keeps Nix evaluation off the request path of the server and preserves the e
 
 ## Consequences
 
-Name-based lookup is a stopgap. The intended next step is referencing packages by their Nix store hash, so a graph pins the exact build it was designed against.
+Bare package names resolve against the current catalog. A graph may also require the catalog hash of each named package. See `PackageRef` in `engine/crates/core/src/lib.rs`.

@@ -8,19 +8,93 @@ pub mod vm;
 use vm::object;
 pub use vm::VmSpec;
 
-/// A node's package reference. Only a catalog name today; an object form
-/// (e.g. `{"name": ..., "hash": ...}`) can be added as another variant.
-#[derive(Clone, Deserialize, Serialize)]
+/// A node's package reference: a catalog name, or `{"name": ..., "hash": ...}`
+/// pinning that name to one catalog build. A bare name serializes as before,
+/// so legacy documents keep their bytes and graph hash.
+#[derive(Clone, Serialize)]
 #[serde(untagged)]
 pub enum PackageRef {
     Name(String),
+    Pinned(PinnedPackage),
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinnedPackage {
+    pub name: String,
+    pub hash: String,
+}
+
+impl<'de> Deserialize<'de> for PackageRef {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Reference;
+        impl<'de> serde::de::Visitor<'de> for Reference {
+            type Value = PackageRef;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a package name or a pinned package object")
+            }
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Self::Value, E> {
+                Ok(PackageRef::Name(name.into()))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                PinnedPackage::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(PackageRef::Pinned)
+            }
+        }
+        de.deserialize_any(Reference)
+    }
 }
 
 impl PackageRef {
     pub fn name(&self) -> &str {
         match self {
             PackageRef::Name(name) => name,
+            PackageRef::Pinned(pin) => &pin.name,
         }
+    }
+
+    /// The catalog entry for node `id`. A pin must carry a nonempty hash equal
+    /// to the catalog's hash for that name; nothing is ever repinned.
+    pub fn lookup<'a>(
+        &self,
+        id: &str,
+        catalog: &'a Catalog,
+    ) -> Result<&'a Package, ValidationError> {
+        let name = self.name();
+        let package = catalog.get(name).ok_or_else(|| {
+            let known: Vec<_> = catalog.keys().map(String::as_str).collect();
+            ValidationError::new(
+                "unknown-package",
+                format!(
+                    "{id}: unknown package {name:?}; the catalog has: {}",
+                    known.join(", ")
+                ),
+            )
+            .node(id)
+        })?;
+        if let PackageRef::Pinned(pin) = self {
+            if pin.hash.is_empty() {
+                return Err(ValidationError::new(
+                    "invalid-package",
+                    format!("{id}: package {name:?} is pinned to an empty hash"),
+                )
+                .node(id));
+            }
+            if pin.hash != package.hash {
+                return Err(ValidationError::new(
+                    "package-hash-mismatch",
+                    format!(
+                        "{id}: package {name:?} is pinned to hash {:?}, but the catalog has {:?}",
+                        pin.hash, package.hash
+                    ),
+                )
+                .node(id));
+            }
+        }
+        Ok(package)
     }
 }
 
@@ -165,14 +239,10 @@ impl Document {
         }
         let mut nodes = BTreeMap::new();
         for (id, node) in &self.nodes {
-            let name = node.package.name();
-            let package = catalog.get(name).ok_or_else(|| {
-                let known: Vec<_> = catalog.keys().map(String::as_str).collect();
-                format!(
-                    "{id}: unknown package {name:?}; the catalog has: {}",
-                    known.join(", ")
-                )
-            })?;
+            let package = node
+                .package
+                .lookup(id, catalog)
+                .map_err(|e| e.message.into_string())?;
             nodes.insert(
                 id.clone(),
                 Node {
@@ -275,6 +345,78 @@ mod tests {
             graph_hash(&document),
             "e36d84f43626ea260f5cbfeb0b83d50e6d0c6390f994ab29ff69c7c4aa5af92d"
         );
+    }
+
+    fn document(package: &str) -> Document {
+        serde_json::from_str(&format!(
+            r#"{{"version": 1, "nodes": {{"a": {{"package": {package}}}}}, "edges": []}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn resolves_a_matching_pin() {
+        let graph = document(r#"{"name": "square", "hash": "abc"}"#)
+            .resolve(&catalog())
+            .unwrap();
+        assert_eq!(graph.nodes["a"].executable, "/bin/square");
+    }
+
+    #[test]
+    fn refuses_mismatched_empty_and_unknown_pins() {
+        for (package, kind) in [
+            (
+                r#"{"name": "square", "hash": "abd"}"#,
+                "package-hash-mismatch",
+            ),
+            (r#"{"name": "square", "hash": ""}"#, "invalid-package"),
+            (r#"{"name": "sqare", "hash": "abc"}"#, "unknown-package"),
+        ] {
+            let document = document(package);
+            let error = document.nodes["a"]
+                .package
+                .lookup("a", &catalog())
+                .err()
+                .unwrap();
+            assert_eq!(&*error.error, kind);
+            assert_eq!(error.node.as_deref(), Some("a"));
+            assert!(document.resolve(&catalog()).is_err());
+        }
+    }
+
+    #[test]
+    fn refuses_malformed_pins() {
+        for package in [
+            r#"["square","abc"]"#,
+            r#"{"name": "square"}"#,
+            r#"{"hash": "abc"}"#,
+            r#"{"name": "square", "hash": "abc", "extra": 1}"#,
+            r#"{"name": "square", "hash": 1}"#,
+            "1",
+        ] {
+            let json = format!(r#"{{"package": {package}}}"#);
+            assert!(
+                serde_json::from_str::<DocumentNode>(&json).is_err(),
+                "{package}"
+            );
+        }
+    }
+
+    #[test]
+    fn pins_change_the_graph_hash_and_names_keep_their_bytes() {
+        let legacy = document(r#""square""#);
+        assert_eq!(
+            serde_json::to_string(&normalized_document(&legacy)).unwrap(),
+            r#"{"edges":[],"nodes":{"a":{"package":"square"}},"version":1}"#
+        );
+        let pinned = document(r#"{"name": "square", "hash": "abc"}"#);
+        assert_eq!(
+            serde_json::to_string(&normalized_document(&pinned)).unwrap(),
+            r#"{"edges":[],"nodes":{"a":{"package":{"hash":"abc","name":"square"}}},"version":1}"#
+        );
+        let other = document(r#"{"name": "square", "hash": "abd"}"#);
+        assert_ne!(graph_hash(&legacy), graph_hash(&pinned));
+        assert_ne!(graph_hash(&pinned), graph_hash(&other));
     }
 
     /// The error serde_json gives for `json` read as `T`.

@@ -197,6 +197,57 @@ class Server(unittest.TestCase):
         self.assertEqual(list((self.root/'state').glob('check-*')), [])
         self.assertEqual(self.request('GET', '/graphs/unknown')[0], 404)
 
+    def pinned(self, catalog):
+        graph = copy.deepcopy(self.graph)
+        for node in graph['nodes'].values():
+            node['package'] = {'name': node['package'], 'hash': catalog[node['package']]['hash']}
+        return graph
+
+    def test_pinned_graphs_are_stored_bundled_and_run(self):
+        catalog = json.loads(Path(args.catalog).read_text())
+        legacy = self.push()
+        self.graph = self.pinned(catalog)
+        graph = self.push()
+        self.assertNotEqual(graph, legacy)
+        status, bundle = self.request('GET', '/graphs/' + graph)
+        self.assertEqual(status, 200, bundle)
+        self.assertEqual(bundle['graph']['nodes'], self.graph['nodes'])
+        self.assertEqual(bundle['nodes']['square']['hash'], catalog['square']['hash'])
+        _, bundle = self.request('GET', '/graphs/' + legacy)
+        self.assertEqual(bundle['graph']['nodes']['square'], {'package': 'square'})
+        status, run = self.request('POST', f'/graphs/{graph}/runs', {'inputs': {'generator.value': 2}})
+        self.assertEqual(status, 200, run)
+        self.assertEqual(self.wait_run(run['id'])['status'], 'ok')
+
+    def test_pins_fail_closed(self):
+        catalog = json.loads(Path(args.catalog).read_text())
+        for package, kind in (
+            ({'name': 'square', 'hash': catalog['square']['hash'] + '0'}, 'package-hash-mismatch'),
+            ({'name': 'square', 'hash': ''}, 'invalid-package'),
+        ):
+            with self.subTest(kind=kind):
+                graph = copy.deepcopy(self.graph)
+                graph['nodes']['square']['package'] = package
+                status, response = self.request('POST', '/graphs', graph)
+                self.assertEqual(status, 422, response)
+                self.assertEqual(response['errors'][0]['error'], kind)
+                self.assertEqual(response['errors'][0]['node'], 'square')
+        status, response = self.request('POST', '/graphs', {**self.graph, 'nodes': {'square': {'package': {'name': 'square'}}}})
+        self.assertEqual((status, response['errors'][0]['error']), (422, 'invalid-document'))
+        self.assertEqual(list((self.root/'state/graphs').iterdir()), [])
+        # A stored pin is never satisfied by a rebuilt package of the same name.
+        self.graph = self.pinned(catalog)
+        graph = self.push()
+        catalog['square']['hash'] += '-rebuilt'
+        self.restart_with_catalog(catalog)
+        status, response = self.request('GET', '/graphs/' + graph)
+        self.assertEqual(status, 422, response)
+        self.assertEqual(response['errors'][0]['error'], 'package-hash-mismatch')
+        status, response = self.request('POST', f'/graphs/{graph}/runs', {'inputs': {'generator.value': 2}})
+        self.assertEqual(status, 422, response)
+        self.assertEqual(response['errors'][0]['error'], 'package-hash-mismatch')
+        self.assertEqual(list((self.root/'state/runs').iterdir()), [])
+
     def test_run_input_validation_before_spawn(self):
         graph = self.push()
         for inputs, kind in (({'generator.value':'bad'}, 'invalid-input'), ({'square.value':2}, 'multiple-writers'), ({'no.port':1}, 'unknown-port')):
