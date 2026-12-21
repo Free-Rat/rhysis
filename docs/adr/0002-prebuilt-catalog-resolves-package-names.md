@@ -14,6 +14,13 @@ This keeps Nix evaluation off the request path of the server and preserves the e
 - **Any flake package with `share/rhysis/interface.json`.** Rejected: no single list for the UI palette and agent discovery; legacy packages leak in.
 - **Arbitrary flake refs (`github:x/y#node`).** Later extension; it means running code from anywhere and needs the remote-deployment security story first.
 
+## Local exception (issue #31)
+
+Trusted local nodes run with the caller's environment. The local launcher
+creates a private snapshot from explicit directories or the checkout.
+Only the supervised loopback server accepts the checkout overlay.
+See `scripts/rhysis-local.py` and `scripts/local-catalog.py`.
+
 ## Consequences
 
 Name-based lookup is a stopgap. The intended next step is referencing packages by their Nix store hash, so a graph pins the exact build it was designed against.

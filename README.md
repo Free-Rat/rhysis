@@ -324,6 +324,64 @@ SSE IDs are zero-based event line offsets; `Last-Event-ID` resumes after the las
 received event. Each concurrent run gets its own engine subprocess. The server
 is intended for local use and has no authentication. There is no storage GC yet.
 
+### Local nodes (no catalog rebuild)
+
+For local, supervised use, a node can be a directory with an executable `node`
+and an `interface.json` whose port schemas are names (`text`). Pass each trusted directory
+explicitly from any working directory. Only the named nodes are available unless
+you add `--with-catalog`. The graph still refers to packages by name.
+
+```sh
+nix run /path/to/rhysis#local -- run ./graph.json --node greet=../my-node
+```
+
+From the repository root, without explicit bindings, `nix run
+path:.#local` merges every `local-nodes/*/` into the built catalog and runs the
+engine or the server against the result, so editing a node needs no Nix build.
+Use an executable temporary filesystem (set `TMPDIR` if needed).
+Each invocation copies the nodes into a private snapshot, so edits take effect
+on the next `run`, or after restarting `serve`. Only `node` and `interface.json`
+are copied: a node cannot load sibling files from its directory. The merge rules
+are in `scripts/local-catalog.py`. This is a dev path: ADR 0002 still holds for
+anything that is not local.
+
+```sh
+nix run path:.#local -- check graphs/local-toy.json
+nix run path:.#local -- run graphs/local-toy.json \
+  --input issue.number '"30"' --input log.repo "\"$PWD\"" \
+  --input ask.instruction '"One sentence: what does this issue ask for?"'
+```
+
+Through the server and its viewer: start it, push the graph, open the returned
+`link` and fill in the three inputs (`issue.number`, `log.repo`,
+`ask.instruction`) in the run form.
+
+```sh
+nix run path:.#local -- serve        # http://127.0.0.1:3000, loopback only
+curl -s -H 'content-type: application/json' --data @graphs/local-toy.json \
+  http://127.0.0.1:3000/graphs       # {"id": ..., "link": "/graphs/<id>/view"}
+```
+
+The server has no authentication and nodes run unsandboxed with the caller's
+environment: `serve` listens on loopback only, so do not forward or proxy its
+port either. Every user of the machine can reach loopback, so use `serve` on a
+single-user machine only: anyone who can reach it runs nodes with your
+credentials. The launcher's rules (listen address, state directory and its
+lock, cleanup, signals) are in `scripts/rhysis-local.py`; a second `serve` needs
+another `--state-dir`. Run views are rebuilt from the current catalog, so after
+a restart an edited node shows its new interface in old runs, and a run no
+longer opens once one of its nodes is removed or renamed, or a connected port
+changes.
+
+`graphs/local-toy.json` reads a Forgejo issue through `scripts/forgejo-api.sh`
+(the local tea login; its header lists the overrides for another instance,
+repository or credential file), runs `git log` in `log.repo`
+(a trusted local repository), and asks a harness to answer from both. The
+harness is `RHYSIS_HARNESS`: `claude` (default), `codex`, or any command that
+reads the prompt on stdin; the presets and their restrictions are in
+`local-nodes/harness/node`. The codex preset can still read local files, and a
+custom command is trusted and not restricted.
+
 The viewer shows VM specs (ADR 0010) read-only: on node cards, in the inspector
 and as a graph chip in the header. Validation is `parseVmSpec` in
 `ui/src/vm-validation.ts`. The privileged rule is `isPrivileged` in `ui/src/vm.ts`.

@@ -104,6 +104,9 @@
           figlet-node = nodes.figlet;
           cowsay-node = nodes.cowsay;
           number-record-schema = schemas.number-record;
+          # Schema files by name, for the local node overlay (scripts/local-catalog.py).
+          schemas = pkgs.linkFarm "rhysis-schemas"
+            (pkgs.lib.mapAttrsToList (name: path: { name = "${name}.schema.json"; inherit path; }) schemas);
           catalog = catalog nodes;
           # Implement nodes are parameterized per issue, so they get their own catalog.
           implement-catalog = catalog (pkgs.lib.mapAttrs'
@@ -170,6 +173,20 @@
                 --catalog ${packages.implement-catalog} --json "$@"
             '';
           };
+          # Local, supervised use: directory nodes merged into a catalog without a
+          # Nix build per edit, from local-nodes/ (checkout as the cwd) or named
+          # with --node NAME=DIR (any cwd). The merge helper is the packaged copy.
+          # The rules and the process model are in scripts/rhysis-local.py.
+          local = pkgs.writeShellApplication {
+            name = "rhysis-local";
+            runtimeInputs = [ pkgs.python3 pkgs.git pkgs.curl pkgs.gawk pkgs.coreutils ];
+            text = ''
+              export RHYSIS_FORGEJO_API=${./scripts/forgejo-api.sh}
+              exec python3 -I ${./scripts/rhysis-local.py} ${packages.engine}/bin \
+                ${packages.catalog} ${packages.schemas} ${packages.ui} \
+                ${./scripts/local-catalog.py} "$@"
+            '';
+          };
           issues = pkgs.writeShellApplication {
             name = "issues";
             runtimeInputs = [ pkgs.tea ];
@@ -231,6 +248,11 @@
           implement = {
             type = "app";
             program = "${implement}/bin/implement-issues";
+          };
+          # nix run path:.#local -- serve|run GRAPH ...|check GRAPH [--node NAME=DIR]...
+          local = {
+            type = "app";
+            program = "${local}/bin/rhysis-local";
           };
           engine = {
             type = "app";
@@ -301,6 +323,19 @@
               --engine ${packages.engine}/bin/rhysis \
               --catalog ${packages.catalog} \
               --parallel ${./graphs/parallel.json} -v
+            touch "$out"
+          '';
+          local = pkgs.runCommand "rhysis-local-check" { nativeBuildInputs = [ pkgs.git ]; } ''
+            ${pkgs.python3}/bin/python3 ${./tests/test_local.py} \
+              --server ${packages.engine}/bin/rhysis-server \
+              --engine ${packages.engine}/bin/rhysis \
+              --catalog ${packages.catalog} \
+              --schemas ${packages.schemas} \
+              --script ${./scripts/local-catalog.py} \
+              --supervisor ${./scripts/rhysis-local.py} \
+              --nodes ${./local-nodes} \
+              --graph ${./graphs/local-toy.json} \
+              --launcher ${self.apps.${system}.local.program} -v
             touch "$out"
           '';
           demo = pkgs.runCommand "rhysis-demo-check" {} ''

@@ -1,0 +1,13 @@
+{
+  "protocol": 1,
+  "execution": "one-shot",
+  "label": "Forgejo issue",
+  "description": "Reads one issue from Forgejo with the local tea login (scripts/forgejo-api.sh). Read only.",
+  "category": "forgejo",
+  "inputs": {
+    "number": {"schema": "text", "description": "The issue number, as text."}
+  },
+  "outputs": {
+    "issue": {"schema": "text", "description": "The issue as '#N title', a blank line and the body."}
+  }
+}
