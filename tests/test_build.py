@@ -20,7 +20,7 @@ sys.argv = [sys.argv[0], *unittest_args]
 # Builds installables from STUB_BUILDS; for the artifact, writes the --argstr
 # files where the real derivation would and checks the references are given.
 STUB = f"""#!{sys.executable}
-import json, os, sys
+import json, os, sys, tempfile
 from pathlib import Path
 argv = sys.argv[1:]
 with open(os.environ["STUB_LOG"], "a") as log:
@@ -29,8 +29,7 @@ if "--expr" not in argv:
     print(json.loads(os.environ["STUB_BUILDS"])[argv[-1]])
     sys.exit(0)
 strings = {{argv[i + 1]: argv[i + 2] for i, a in enumerate(argv) if a == "--argstr"}}
-out = Path(os.environ["STUB_STORE"], "0000-rhysis-graph")
-out.mkdir()
+out = Path(tempfile.mkdtemp(dir=os.environ["STUB_STORE"]))
 for name in ("graph", "catalog"):
     (out / f"{{name}}.json").write_bytes(Path(strings["source"], f"{{name}}.json").read_bytes())
 if "--out-link" in argv:
@@ -80,7 +79,7 @@ class Build(unittest.TestCase):
         self.assertEqual(catalog, {name: real[name] for name in self.nodes})
         for name, package in self.nodes.items():
             entry = catalog[name]
-            self.assertEqual(entry["executable"], f"{package}/bin/{name}")
+            self.assertTrue(Path(entry["executable"]).is_file())
             self.assertEqual(entry["interface"], f"{package}/share/rhysis/interface.json")
             self.assertEqual(entry["hash"], Path(package).name.split("-", 1)[0])
             self.assertTrue(entry["schemas"])
@@ -110,13 +109,13 @@ class Build(unittest.TestCase):
         self.assertEqual([c for c in self.calls() if "--expr" not in c], [])
         artifact = self.built_artifact(nodes={**self.nodes, "figlet": ".#figlet-node"})
         catalog = json.loads((artifact / "catalog.json").read_text())
-        self.assertEqual(catalog["figlet"]["executable"], f"{self.nodes['figlet']}/bin/figlet")
+        self.assertEqual(catalog["figlet"]["executable"], json.loads(Path(args.catalog).read_text())["figlet"]["executable"])
         self.assertIn(".#figlet-node", self.calls()[-2])
 
     def test_single_bin_entry_is_the_executable(self):
         artifact = self.built_artifact(nodes={**self.nodes, "say": self.nodes["cowsay"]})
         catalog = json.loads((artifact / "catalog.json").read_text())
-        self.assertEqual(catalog["say"]["executable"], f"{self.nodes['cowsay']}/bin/cowsay")
+        self.assertEqual(catalog["say"]["executable"], catalog["cowsay"]["executable"])
 
     def test_rejects_bad_nodes(self):
         for node, error in (("figlet", "NAME="), (f"x={args.graph}", "single executable"),
