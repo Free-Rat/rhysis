@@ -449,6 +449,10 @@ Rust unit tests, viewer reducer/form tests and (on Linux) the `login` app and
 `scripts/forgejo-api.sh` against a stub Forgejo. Node is only needed to build
 the viewer, not to run the packaged server.
 
+The execution equivalence check uses a preassembled graph artifact in the Nix
+sandbox. Run `nix run .#verify-execution` to exercise the same paths with a
+fresh Nix artifact.
+
 `main` is locked and takes no direct pushes: every change lands through a pull
 request. Work on a branch (`issue/<n>` for issue work, `<type>/<short-topic>`
 otherwise), push it, and open the request against `main`:

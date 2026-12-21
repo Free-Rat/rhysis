@@ -280,6 +280,18 @@
             type = "app";
             program = "${packages.server}/bin/rhysis-server";
           };
+          verify-execution = {
+            type = "app";
+            program = pkgs.lib.getExe (pkgs.writeShellApplication {
+              name = "verify-execution";
+              text = ''
+                exec ${pkgs.python3.withPackages (ps: [ ps.hypothesis ])}/bin/python3 ${./tests/test_equivalence.py} \
+                  --engine ${packages.engine}/bin/rhysis --catalog ${packages.catalog} \
+                  --local ${self.apps.${system}.local.program} --parallel ${./graphs/parallel.json} \
+                  --build ${self.apps.${system}.build.program} --built ${self.apps.${system}.built.program} "$@"
+              '';
+            });
+          };
           # The runner loads TS config without writing .vite-temp into node_modules.
           ui-dev = uiCommand "ui-dev" ''exec vite --configLoader runner "$@"'';
           ui-test = uiCommand "ui-test" ''exec vitest run --configLoader runner "$@"'';
@@ -335,6 +347,16 @@
           packages = self.packages.${system};
         in {
           ui = packages.ui;
+          # Nested Nix builds are unavailable in the sandbox. The standalone
+          # verify-execution app also exercises the actual artifact builder.
+          equivalence = pkgs.runCommand "rhysis-equivalence-check" {} ''
+            mkdir artifact
+            cp ${packages.catalog} artifact/catalog.json
+            ${packages.engine}/bin/rhysis pin ${./graphs/parallel.json} \
+              --catalog artifact/catalog.json > artifact/graph.json
+            ${self.apps.${system}.verify-execution.program} --artifact "$PWD/artifact" -v
+            touch "$out"
+          '';
           build = pkgs.runCommand "rhysis-build-check" {} ''
             ${pkgs.python3}/bin/python3 ${./tests/test_build.py} \
               --script ${./scripts/rhysis-build.py} \
