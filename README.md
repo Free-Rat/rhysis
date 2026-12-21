@@ -449,6 +449,14 @@ Rust unit tests, viewer reducer/form tests and (on Linux) the `login` app and
 `scripts/forgejo-api.sh` against a stub Forgejo. Node is only needed to build
 the viewer, not to run the packaged server.
 
+The `equivalence` check (`tests/test_equivalence.py`) tests pin/check
+resolution and compares one graph's outputs across `rhysis run`,
+`rhysis-local`, `rhysis-server` and a graph artifact. Nested Nix isn't
+available in the sandbox, so the check writes the artifact's catalog and
+pinned graph with `prepare()` from `scripts/rhysis-build.py` and skips the
+final `nix build`. Run `nix run .#verify-execution` to run the same tests
+against an artifact from the real `rhysis-build`.
+
 `main` is locked and takes no direct pushes: every change lands through a pull
 request. Work on a branch (`issue/<n>` for issue work, `<type>/<short-topic>`
 otherwise), push it, and open the request against `main`:

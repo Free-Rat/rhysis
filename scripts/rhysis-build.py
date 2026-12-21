@@ -81,35 +81,45 @@ def entry(name, package):
             "hash": os.path.basename(package).split("-", 1)[0]}
 
 
+def prepare(engine, graph, packages):
+    """The artifact files for GRAPH and PACKAGES ({name: realised store path}).
+
+    Runs only `ENGINE pin`, no Nix, so a Nix sandbox can assemble the same files.
+    Returns ({filename: text}, the store paths the artifact must reference).
+    """
+    catalog = {name: entry(name, package) for name, package in packages.items()}
+    catalog_text = json.dumps(catalog, indent=2, sort_keys=True)
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
+        file.write(catalog_text)
+        file.flush()
+        pinned = subprocess.run([engine, "pin", graph, "--catalog", file.name],
+                                stdout=subprocess.PIPE, text=True)
+    if pinned.returncode != 0:
+        fail("rhysis pin failed")
+    refs = sorted({store_root(path) for e in catalog.values()
+                   for path in (e["executable"], e["interface"], *e["schemas"])})
+    return {"graph.json": pinned.stdout, "catalog.json": catalog_text}, refs
+
+
 def build(engine, argv):
     parser = argparse.ArgumentParser(prog="rhysis-build")
     parser.add_argument("graph")
     parser.add_argument("--node", action="append", default=[], metavar="NAME=INSTALLABLE")
     parser.add_argument("--out-link")
     args = parser.parse_args(argv)
-    catalog = {}
+    packages = {}
     for node in args.node:
         name, sep, target = node.partition("=")
         if not sep or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", name) or not target:
             fail(f"--node {node!r}: expected NAME=INSTALLABLE or NAME=/nix/store/...")
-        if name in catalog:
+        if name in packages:
             fail(f"--node {name} given twice")
-        catalog[name] = realise(name, target)
-    catalog = {name: entry(name, package) for name, package in catalog.items()}
-    catalog_text = json.dumps(catalog, indent=2, sort_keys=True)
-    with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
-        file.write(catalog_text)
-        file.flush()
-        pinned = subprocess.run([engine, "pin", args.graph, "--catalog", file.name],
-                                stdout=subprocess.PIPE, text=True)
-    if pinned.returncode != 0:
-        fail("rhysis pin failed")
-    refs = sorted({store_root(path) for e in catalog.values()
-                   for path in (e["executable"], e["interface"], *e["schemas"])})
+        packages[name] = realise(name, target)
+    files, refs = prepare(engine, args.graph, packages)
     link = ["--out-link", args.out_link] if args.out_link else ["--no-link"]
     with tempfile.TemporaryDirectory() as source:
-        Path(source, "graph.json").write_text(pinned.stdout)
-        Path(source, "catalog.json").write_text(catalog_text)
+        for filename, text in files.items():
+            Path(source, filename).write_text(text)
         result = subprocess.run(
             ["nix", "build", "--impure", "--print-out-paths", *link, "--expr", ARTIFACT,
              "--argstr", "source", source, "--argstr", "refs", json.dumps(refs),
