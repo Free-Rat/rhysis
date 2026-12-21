@@ -343,6 +343,101 @@ class Server(unittest.TestCase):
         self.assertEqual(status,200,run)
         self.assertEqual(self.wait_run(run['id'])['status'],'ok')
 
+    def pins(self, graph=None):
+        catalog = json.loads(Path(args.catalog).read_text())
+        used = {node['package'] for node in (graph or self.graph)['nodes'].values()}
+        return {name: {'storePath': '/'.join(catalog[name]['executable'].split('/')[:4])}
+                for name in used}
+
+    def test_direct_run_pins_catalog_packages_and_replays(self):
+        _, catalog = self.request('GET', '/catalog')
+        body = {'graph': self.graph, 'inputs': {'generator.value': 2}, 'packages': self.pins()}
+        status, run = self.request('POST', '/runs', body)
+        self.assertEqual(status, 200, run)
+        self.assertEqual(set(run), {'id', 'link'})
+        self.assertEqual(run['link'], f'/runs/{run["id"]}/view')
+        record = self.wait_run(run['id'])
+        self.assertEqual(record['status'], 'ok', record)
+        self.assertEqual(record['outputs'][0]['port'], 'cowsay.text')
+        status, bundle = self.request('GET', '/graphs/' + record['graph'])
+        self.assertEqual(status, 200, bundle)
+        for node in bundle['graph']['nodes'].values():
+            name = node['package']['name']
+            self.assertEqual(node['package'], {'name': name, 'hash': catalog[name]['hash']})
+        _, text = self.request('GET', f'/runs/{run["id"]}/events')
+        events = [json.loads(line[6:]) for line in text.splitlines() if line.startswith('data: ')]
+        self.assertEqual(events[0]['type'], 'run.started')
+        self.assertEqual(events[-1]['type'], 'run.finished')
+        self.assertEqual(events[-1]['outputs'], record['outputs'])
+        self.assertEqual(self.request('GET', run['link'])[0], 200)
+        body['graph'] = bundle['graph']
+        status, again = self.request('POST', '/runs', body)
+        self.assertEqual(status, 200, again)
+        self.assertNotEqual(again['id'], run['id'])
+        self.assertEqual(self.wait_run(again['id'])['graph'], record['graph'])
+        self.assertEqual(len(list((self.root/'state/graphs').glob('*.json'))), 1)
+
+    def test_direct_run_rejects_bad_pins_before_persistence(self):
+        pins = self.pins()
+        exe = json.loads(Path(args.catalog).read_text())['square']['executable']
+        def with_square(path):
+            return {**pins, 'square': {'storePath': path}}
+        extra = {**pins, 'missing': {'storePath': '/nix/store/' + 'a' * 32 + '-missing'}}
+        missing = dict(pins); del missing['square']
+        pinned = copy.deepcopy(self.graph)
+        pinned['nodes']['square']['package'] = {'name': 'square', 'hash': 'x'}
+        cases = [
+            ({'packages': missing}, 'invalid-package-pin'),
+            ({'packages': extra}, 'invalid-package-pin'),
+            ({'packages': with_square('/nix/store/' + 'a' * 32 + '-square')}, 'invalid-package-pin'),
+            ({'packages': with_square(exe)}, 'invalid-package-pin'),
+            ({'packages': with_square(pins['square']['storePath'] + '/')}, 'invalid-package-pin'),
+            ({'packages': with_square(str(self.root / 'square'))}, 'invalid-package-pin'),
+            ({'packages': with_square('/nix/store/../../etc')}, 'invalid-package-pin'),
+            ({'graph': pinned}, 'package-hash-mismatch'),
+            ({'graph': {'nodes': []}}, 'invalid-document'),
+            ({'inputs': {'no.port': 1}}, 'unknown-port'),
+            ({'inputs': {'generator.value': 'bad'}}, 'invalid-input'),
+        ]
+        for change, kind in cases:
+            body = {'graph': self.graph, 'inputs': {'generator.value': 2}, 'packages': pins, **change}
+            status, response = self.request('POST', '/runs', body)
+            self.assertEqual(status, 422, (change, response))
+            self.assertEqual(response['errors'][0]['error'], kind, change)
+        for body in ({'graph': self.graph, 'packages': pins, 'executable': '/bin/sh'},
+                     {'graph': self.graph, 'packages': {k: {**v, 'source': '.'} for k, v in pins.items()}},
+                     {'graph': self.graph}):
+            self.assertEqual(self.request('POST', '/runs', body)[0], 422, body)
+        self.assertEqual(list((self.root/'state/graphs').iterdir()), [])
+        self.assertEqual(list((self.root/'state/runs').iterdir()), [])
+        self.assertEqual(list((self.root/'state').glob('check-*')), [])
+
+    def test_direct_run_keeps_the_approved_catalog(self):
+        catalog = json.loads(Path(args.catalog).read_text())
+        self.restart_with_catalog(catalog)
+        catalog['generator']['executable'] = '/nonexistent'
+        (self.root / 'catalog.json').write_text(json.dumps(catalog))
+        status, run = self.request('POST', '/runs', {
+            'graph': self.graph, 'inputs': {'generator.value': 2}, 'packages': self.pins()})
+        self.assertEqual(status, 200, run)
+        self.assertEqual(self.wait_run(run['id'])['status'], 'ok')
+
+    def test_direct_run_rejects_local_catalog_executable(self):
+        pins = self.pins()
+        catalog = json.loads(Path(args.catalog).read_text())
+        source = self.root / 'local-source'
+        source.write_text(f'#!{sys.executable}\nimport sys\nsys.stdin.read()\n')
+        source.chmod(0o755)
+        catalog['generator']['executable'] = str(source)
+        self.restart_with_catalog(catalog)
+        for path in (pins['generator']['storePath'], str(source), str(self.root)):
+            status, response = self.request('POST', '/runs', {
+                'graph': self.graph, 'inputs': {'generator.value': 2},
+                'packages': {**pins, 'generator': {'storePath': path}}})
+            self.assertEqual(status, 422, response)
+            self.assertEqual(response['errors'][0]['error'], 'invalid-package-pin')
+        self.assertEqual(list((self.root/'state/runs').iterdir()), [])
+
     def test_failed_engine_has_failed_metadata_and_terminal_event(self):
         catalog=json.loads(Path(args.catalog).read_text())
         source=self.root/'fail-source'
