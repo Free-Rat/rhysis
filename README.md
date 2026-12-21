@@ -127,6 +127,21 @@ must be trusted. A pin does not retain or fetch the referenced package.
 
 Adding a node means adding it to `rhysisNodes` and rebuilding the catalog.
 
+For a trusted local build, supply a flake installable or an existing Nix
+output root per node. A node output needs one executable in `bin/` and
+`share/rhysis/interface.json`. The output holds the pinned graph and catalog and
+references their dependencies. Keep the link to retain the closure.
+
+```sh
+nix run .#build -- graphs/parity.json --out-link result-graph \
+  --node generator=.#generator --node condition=.#condition \
+  --node figlet=.#figlet-node --node cowsay=.#cowsay-node
+nix run .#built -- ./result-graph --input generator.value 17
+```
+
+Use only trusted artifacts. The runner executes the catalog's programs with
+your privileges. The artifact can be copied with `nix copy` to a compatible host.
+
 Nodes exchange one JSON object per line, with no IDs or correlation keys:
 
 ```json

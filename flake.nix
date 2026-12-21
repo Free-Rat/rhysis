@@ -177,6 +177,14 @@
               exec tea issues "$@"
             '';
           };
+          # Trusted local builds of a graph with explicit nodes; nix comes from PATH.
+          buildCommand = name: command: pkgs.writeShellApplication {
+            inherit name;
+            runtimeInputs = [ pkgs.python3 ];
+            text = ''
+              exec python3 ${./scripts/rhysis-build.py} ${packages.engine}/bin/rhysis ${command} "$@"
+            '';
+          };
           login = pkgs.writeShellApplication {
             name = "login";
             runtimeInputs = [ pkgs.coreutils pkgs.tea ];
@@ -235,6 +243,16 @@
           engine = {
             type = "app";
             program = "${packages.engine}/bin/rhysis";
+          };
+          # nix run .#build -- GRAPH --node NAME=INSTALLABLE|/nix/store/... [--out-link PATH]
+          build = {
+            type = "app";
+            program = pkgs.lib.getExe (buildCommand "rhysis-build" "build");
+          };
+          # nix run .#built -- /nix/store/...-rhysis-graph [--input NODE.PORT JSON ...]
+          built = {
+            type = "app";
+            program = pkgs.lib.getExe (buildCommand "rhysis-built" "built");
           };
           server = {
             type = "app";
@@ -295,6 +313,18 @@
           packages = self.packages.${system};
         in {
           ui = packages.ui;
+          build = pkgs.runCommand "rhysis-build-check" {} ''
+            ${pkgs.python3}/bin/python3 ${./tests/test_build.py} \
+              --script ${./scripts/rhysis-build.py} \
+              --engine ${packages.engine}/bin/rhysis \
+              --graph ${./graphs/parity.json} \
+              --catalog ${packages.catalog} \
+              --node generator=${packages.generator} \
+              --node condition=${packages.condition} \
+              --node figlet=${packages.figlet-node} \
+              --node cowsay=${packages.cowsay-node} -v
+            touch "$out"
+          '';
           server = pkgs.runCommand "rhysis-server-check" {} ''
             ${pkgs.python3}/bin/python3 ${./tests/test_server.py} \
               --server ${packages.engine}/bin/rhysis-server \
