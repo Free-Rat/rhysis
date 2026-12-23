@@ -284,6 +284,13 @@ class Server(unittest.TestCase):
             self.assertEqual(self.request('GET', f'/runs/{run}/events', headers={'Last-Event-ID':'bad'})[0],400)
 
     def test_a_caller_chosen_run_id_starts_one_run(self):
+        # A second engine would truncate the event log, so count its first node.
+        catalog = json.loads(Path(args.catalog).read_text())
+        launches, source = self.root / 'launches', self.root / 'counting-source'
+        source.write_text(f'#!/bin/sh\necho x >> {launches}\nexec {catalog["generator"]["executable"]}\n')
+        source.chmod(0o755)
+        catalog['generator']['executable'] = str(source)
+        self.restart_with_catalog(catalog)
         graph = self.push()
         run = str(uuid.uuid4())
         def start(value=2, run=run, graph=graph):
@@ -303,11 +310,12 @@ class Server(unittest.TestCase):
         self.assertEqual(start(run='../escape')[0], 422)
         self.assertEqual([p.name for p in (self.root/'state/runs').iterdir()], [run])
         self.assertEqual(list((self.root/'state').glob('run-*')), [])
-        _, text = self.request('GET', f'/runs/{run}/events')
-        self.assertEqual(text.count('"type":"run.started"'), 1)
-        # The ID outlives the server, and so does the answer to a late retry.
-        self.restart_with_catalog(json.loads(Path(args.catalog).read_text()))
+        # The ID outlives the server and the packages the run was started with.
+        del catalog['square']
+        self.restart_with_catalog(catalog)
         self.assertEqual(start(), replies[0])
+        self.assertEqual(start(run=str(uuid.uuid4()))[0], 422)
+        self.assertEqual(launches.read_text(), 'x\n')
         self.assertEqual(self.request('GET', '/runs/' + run)[1], record)
 
     def test_live_sse_starts_before_run_finishes(self):

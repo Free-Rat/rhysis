@@ -387,7 +387,12 @@ async fn launch_run(
         .await
         .map_err(internal)?;
     write_value(&staged.join("inputs.json"), &json!(record.inputs)).await?;
-    if let Err(e) = tokio::fs::rename(&staged, &dir).await {
+    // Keep engine outputs on disk; node stderr is already in its event log.
+    let stdout = std::fs::File::create(staged.join("outputs.jsonl")).map_err(internal)?;
+    let stderr = std::fs::File::create(staged.join("engine.log")).map_err(internal)?;
+    // Nothing between here and the spawn may fail or await: a client that hangs
+    // up drops this future, which would leave a running record without an engine.
+    if let Err(e) = std::fs::rename(&staged, &dir) {
         let _ = tokio::fs::remove_dir_all(&staged).await;
         // A concurrent request with the same ID won; only it starts the engine.
         return existing_run(app, &id, &record.graph, &record.inputs)
@@ -407,9 +412,6 @@ async fn launch_run(
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     cmd.arg("--inputs").arg(dir.join("inputs.json"));
-    // Keep engine outputs on disk; node stderr is already in its event log.
-    let stdout = std::fs::File::create(dir.join("outputs.jsonl")).map_err(internal)?;
-    let stderr = std::fs::File::create(dir.join("engine.log")).map_err(internal)?;
     cmd.stdout(stdout).stderr(stderr);
     match cmd.spawn() {
         Ok(mut child) => {
