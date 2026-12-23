@@ -14,6 +14,14 @@ in
     type = "string";
   };
 
+  # A full git commit ID (SHA-1 or SHA-256).
+  commit = {
+    "$schema" = draft;
+    "$id" = "urn:rhysis:commit:v1";
+    type = "string";
+    pattern = "^([0-9a-f]{40}|[0-9a-f]{64})$";
+  };
+
   # A Forgejo issue implemented on its own branch; commit hashes are full SHA-1.
   issue-result = {
     "$schema" = draft;

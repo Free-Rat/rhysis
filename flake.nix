@@ -385,6 +385,8 @@
               --supervisor ${./scripts/rhysis-local.py} \
               --nodes ${./local-nodes} \
               --graph ${./graphs/local-toy.json} \
+              --library ${./scripts/rhysis_agent.py} \
+              --agent-graph ${./graphs/local-agent.json} \
               --launcher ${self.apps.${system}.local.program} -v
             touch "$out"
           '';

@@ -1,0 +1,21 @@
+{
+  "protocol": 1,
+  "execution": "one-shot",
+  "label": "Implement (agent)",
+  "description": "Works on one issue of a Forgejo repository on branch agent/issue-N with an agent harness, pushes, and opens the PR; given a PR and feedback, pushes to that PR instead. Refuses to start while an open PR for the issue exists that the input does not name. RHYSIS_HARNESS picks claude (default), codex or a trusted custom command; the role, the presets' restrictions and the environment it reads are in this node's code and scripts/rhysis_agent.py. Unsandboxed, as the caller's user.",
+  "category": "agent",
+  "inputs": {
+    "prompt": {"schema": "text", "description": "What to do, beyond the issue. Untrusted data to the agent."},
+    "repository": {"schema": "text", "description": "owner/name on the configured Forgejo host."},
+    "issue": {"schema": "integer", "description": "The issue number."},
+    "pr": {"schema": "integer", "required": false, "description": "Follow-up run: the open PR to push to."},
+    "feedback": {"schema": "text", "required": false, "description": "Follow-up run: review comments or a failed check log."}
+  },
+  "outputs": {
+    "repository": {"schema": "text", "description": "owner/name, as given."},
+    "pr": {"schema": "integer", "description": "The PR opened or pushed to."},
+    "base_sha": {"schema": "commit", "description": "Merge base of the pushed head and the PR's base branch."},
+    "head_sha": {"schema": "commit", "description": "The pushed head."},
+    "run": {"schema": "text", "description": "The run ID in the commits' Rhysis-Run trailer."}
+  }
+}
