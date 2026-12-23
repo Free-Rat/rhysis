@@ -19,8 +19,10 @@ Top level:
 | Field | Type | Meaning |
 |---|---|---|
 | `version` | integer | Schema version, `1`. Required. |
-| `roles` | map name to role | Roles (OpenBao AppRoles) a VM may be given an identity for. |
-| `triggers` | map name to trigger | Who may start what, and with which limits. |
+| `roles` | map name to role | Roles (OpenBao AppRoles) a VM may be given an identity for. Required, `{}` for none. |
+| `triggers` | map name to trigger | Who may start what, and with which limits. Required, `{}` for none. |
+
+A file that leaves out `roles` or `triggers` is refused, not read as denying everything: a dropped section is more likely a mistake in the Nix than an intent. The empty policy is what applies when no file is configured at all.
 
 A **role** says what a VM with that role may reach:
 
@@ -52,7 +54,7 @@ The ranges are the schema's hard cap; they are looser than a sensible policy and
 
 The first factory host (4 CPU threads, 8 GiB RAM) tightens them in its policy: no trigger allows more than `vcpu` 4, `memMiB` 4096 or `maxVms` 4. That matches stocznia's own limit of 4 VMs on that host (stocznia ADR 4). A larger host raises these numbers in its own policy, not in this schema.
 
-The network profile `none` (no network) always exists and is allowed to every spec, with or without roles. Any other profile must be listed in the `networks` of each role the spec carries.
+The network profile `none` (no network) always exists and is allowed to every spec, with or without roles. Any other profile must be listed in the `networks` of each role the spec carries, and the spec must carry at least one role: a spec with no roles may use only `none`, since no role vouches for more.
 
 ## Validation of the file
 
@@ -64,12 +66,12 @@ Anything the file does not say is denied. There are no deny rules, no patterns a
 
 For a run request the checks run in this order, and the first failure ends the evaluation with a typed reason:
 
-1. **Trigger.** The request's trigger exists.
+1. **Trigger.** The request's trigger exists and has the kind of the front end the request came through. Senders are only comparable within one kind.
 2. **Sender.** The sender is in the trigger's `senders`.
 3. **Graph.** The graph's ref is in the trigger's `graphs`.
 4. **Each VM spec** in the resolved version (the graph's own `vm` and every node's `vm`):
    1. every entry of the spec's `roles` is in the trigger's `roles`;
-   2. the spec's `network` is `none`, or is in the `networks` of every role the spec carries;
+   2. the spec's `network` is `none`, or the spec carries at least one role and `network` is in the `networks` of every role it carries;
    3. `vcpu`, `memMiB`, `diskMiB` and `deadlineS` are each at most the trigger's limit.
 5. **Count.** The number of VMs the run can hold at once (the graph VM plus the version's VM nodes, a static upper bound) is at most `maxVms`.
 
@@ -80,7 +82,7 @@ The result is `allow`, or `deny` with the failing step, node and field. For step
 The checks run twice, as ADR 0010 says, for different reasons.
 
 - **At registration** (`POST /graphs`) the server does not know the trigger. It checks only what holds for every trigger: each spec is valid, and each `network` is `none` or in the `networks` of the spec's roles. It also reports, per trigger, whether the version would pass, as information. A version that fails for every trigger is still stored (versions are immutable content, ADR 0004) but is marked not runnable, with the reasons. This catches mistakes when an agent pushes, not when a human waits for a run. Registration never grants anything.
-- **At run start** (`POST /graphs/{id}/runs` and each front end) the server runs the full evaluation for this trigger and sender against the policy loaded at that moment, then derives the capability for the run: spec hashes, child limit from `maxVms`, roles. This is the check that counts.
+- **At run start** (`POST /graphs/{id}/runs` and each front end) the server runs the full evaluation for this trigger and sender against the policy loaded at that moment, then derives the capability for the run: spec hashes, the roles they carry, and `maxVms` as the run's total ceiling with the graph VM counted once. This is the check that counts.
 
 A spawn request from a running graph is checked by stocznia against that capability (ADR 0010), not by re-reading the policy file.
 
