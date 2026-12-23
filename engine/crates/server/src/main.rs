@@ -460,11 +460,11 @@ async fn launch_run(
             let mut record = record;
             record.status = "failed".into();
             record.error = Some(e.to_string());
-            write_value(
-                &dir.join("run.json"),
-                &serde_json::to_value(record).map_err(internal)?,
-            )
-            .await?;
+            let record = serde_json::to_value(record).map_err(internal)?;
+            // In its own task, so that the client cannot cancel it either.
+            tokio::spawn(async move { write_value(&dir.join("run.json"), &record).await })
+                .await
+                .map_err(internal)??;
             return Err(internal(e));
         }
     }
@@ -573,6 +573,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let temp = root.join(format!("{}.tmp", uuid::Uuid::new_v4()));
     tokio::fs::write(&temp, bytes).await?;
     tokio::fs::rename(temp, &catalog_path).await?;
+    // A request that was cut off before its run existed leaves its staging folder.
+    let mut entries = tokio::fs::read_dir(&root).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("run-") && name.ends_with(".tmp") {
+            tokio::fs::remove_dir_all(entry.path()).await?;
+        }
+    }
     // No scheduler survives a server restart; interrupted records must terminate SSE replay.
     let mut runs = tokio::fs::read_dir(root.join("runs")).await?;
     while let Some(entry) = runs.next_entry().await? {
