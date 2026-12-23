@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
@@ -281,6 +282,33 @@ class Server(unittest.TestCase):
             _, resumed = self.request('GET', f'/runs/{run}/events', headers={'Last-Event-ID':'2'})
             self.assertEqual([int(line[4:]) for line in resumed.splitlines() if line.startswith('id: ')], ids[3:])
             self.assertEqual(self.request('GET', f'/runs/{run}/events', headers={'Last-Event-ID':'bad'})[0],400)
+
+    def test_a_caller_chosen_run_id_starts_one_run(self):
+        graph = self.push()
+        run = str(uuid.uuid4())
+        def start(value=2, run=run, graph=graph):
+            return self.request('POST', f'/graphs/{graph}/runs', {'id': run, 'inputs': {'generator.value': value}})
+        with concurrent.futures.ThreadPoolExecutor(8) as workers:
+            replies = list(workers.map(lambda _: start(), range(8)))
+        self.assertEqual(replies, [(200, {'id': run, 'link': f'/runs/{run}/view'})] * 8)
+        record = self.wait_run(run)
+        self.assertEqual(record['status'], 'ok', record)
+        self.assertEqual(start(), replies[0])
+        self.assertEqual(self.request('GET', '/runs/' + run)[1], record)
+        changed = copy.deepcopy(self.graph)
+        changed['nodes']['double']['package'] = 'square'
+        other = self.request('POST', '/graphs', changed)[1]['id']
+        for status, response in (start(3), start(graph=other)):
+            self.assertEqual((status, response['errors'][0]['error']), (409, 'run-id-conflict'))
+        self.assertEqual(start(run='../escape')[0], 422)
+        self.assertEqual([p.name for p in (self.root/'state/runs').iterdir()], [run])
+        self.assertEqual(list((self.root/'state').glob('run-*')), [])
+        _, text = self.request('GET', f'/runs/{run}/events')
+        self.assertEqual(text.count('"type":"run.started"'), 1)
+        # The ID outlives the server, and so does the answer to a late retry.
+        self.restart_with_catalog(json.loads(Path(args.catalog).read_text()))
+        self.assertEqual(start(), replies[0])
+        self.assertEqual(self.request('GET', '/runs/' + run)[1], record)
 
     def test_live_sse_starts_before_run_finishes(self):
         # Use a source that waits, so the test observes a live line before outputs exist.
