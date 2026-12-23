@@ -329,7 +329,7 @@ The server exposes:
 | `POST /runs` | Validate a graph, approved store paths and inputs, then start a run |
 | `POST /graphs` | Validate and store a graph; return `{id, link}` |
 | `GET /graphs/{id}` | Self-contained bundle |
-| `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess |
+| `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess. With an optional `id` (a UUID the caller chose) a repeated request finds its run; another graph or other inputs under that ID give 409 |
 | `GET /runs/{id}` | Run inputs, status, outputs and error |
 | `GET /runs/{id}/events` | Live or recorded SSE events |
 

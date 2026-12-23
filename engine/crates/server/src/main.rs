@@ -222,6 +222,9 @@ async fn graph_bundle(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunRequest {
+    /// Chosen by the caller, so that repeating a request whose reply was lost
+    /// finds the run instead of starting another.
+    id: Option<uuid::Uuid>,
     #[serde(default)]
     inputs: BTreeMap<String, Value>,
 }
@@ -243,8 +246,13 @@ async fn start_run(
 ) -> ApiResult<Json<Value>> {
     let graph_path = resource(&app, "graphs", &graph)?.with_extension("json");
     read_value(graph_path.clone()).await?;
+    let id = request.id.unwrap_or_else(uuid::Uuid::new_v4).to_string();
+    // Before the checks: a run that exists stays found under a changed catalog.
+    if let Some(found) = existing_run(&app, &id, &graph, &request.inputs).await? {
+        return Ok(found);
+    }
     check_process(&app, &graph_path, Some(&request.inputs)).await?;
-    launch_run(&app, graph, graph_path, request.inputs).await
+    launch_run(&app, id, graph, graph_path, request.inputs).await
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -323,17 +331,43 @@ async fn run_graph(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiR
     check_document(&app, &document, Some(&request.inputs)).await?;
     let id = store_graph(&app, &document, None).await?;
     let graph_path = app.root.join("graphs").join(format!("{id}.json"));
-    launch_run(&app, id, graph_path, request.inputs).await
+    let run = uuid::Uuid::new_v4().to_string();
+    launch_run(&app, run, id, graph_path, request.inputs).await
+}
+/// The reply for a run that already has this ID. The ID names one graph and
+/// one set of inputs; anything else under it is a conflict.
+async fn existing_run(
+    app: &App,
+    id: &str,
+    graph: &str,
+    inputs: &BTreeMap<String, Value>,
+) -> ApiResult<Option<Json<Value>>> {
+    let path = app.root.join("runs").join(id);
+    if !tokio::fs::try_exists(&path).await.map_err(internal)? {
+        return Ok(None);
+    }
+    let record: RunRecord =
+        serde_json::from_value(read_value(path.join("run.json")).await?).map_err(internal)?;
+    if record.graph != graph || &record.inputs != inputs {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "run-id-conflict",
+            "a run with this ID has another graph or other inputs",
+        ));
+    }
+    Ok(Some(Json(json!({"id":record.id,"link":record.link}))))
 }
 async fn launch_run(
     app: &App,
+    id: String,
     graph: String,
     graph_path: PathBuf,
     inputs: BTreeMap<String, Value>,
 ) -> ApiResult<Json<Value>> {
-    let id = uuid::Uuid::new_v4().to_string();
     let dir = app.root.join("runs").join(&id);
-    tokio::fs::create_dir(&dir).await.map_err(internal)?;
+    // Filled aside and renamed, so a run either has its record or does not exist.
+    let staged = app.root.join(format!("run-{}.tmp", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir(&staged).await.map_err(internal)?;
     let link = format!("/runs/{id}/view");
     let record = RunRecord {
         id: id.clone(),
@@ -345,13 +379,21 @@ async fn launch_run(
         link: link.clone(),
     };
     write_value(
-        &dir.join("run.json"),
+        &staged.join("run.json"),
         &serde_json::to_value(&record).map_err(internal)?,
     )
     .await?;
-    tokio::fs::write(dir.join("events.jsonl"), b"")
+    tokio::fs::write(staged.join("events.jsonl"), b"")
         .await
         .map_err(internal)?;
+    write_value(&staged.join("inputs.json"), &json!(record.inputs)).await?;
+    if let Err(e) = tokio::fs::rename(&staged, &dir).await {
+        let _ = tokio::fs::remove_dir_all(&staged).await;
+        // A concurrent request with the same ID won; only it starts the engine.
+        return existing_run(app, &id, &record.graph, &record.inputs)
+            .await?
+            .ok_or_else(|| internal(e));
+    }
     let mut cmd = Command::new(&app.engine);
     cmd.arg("run")
         .arg(graph_path)
@@ -364,7 +406,6 @@ async fn launch_run(
         .arg("--json")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
-    write_value(&dir.join("inputs.json"), &json!(record.inputs)).await?;
     cmd.arg("--inputs").arg(dir.join("inputs.json"));
     // Keep engine outputs on disk; node stderr is already in its event log.
     let stdout = std::fs::File::create(dir.join("outputs.jsonl")).map_err(internal)?;
