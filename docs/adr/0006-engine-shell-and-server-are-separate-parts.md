@@ -4,6 +4,8 @@ status: accepted
 
 # Engine, shell and server are separate parts; a graph runs on an execution host
 
+> See [proposed ADR 0013](0013-restricted-local-service.md) for restricted local admission and restart semantics.
+
 rhysis is "pipes for graphs". A **node** is a CLI command packaged with Nix, and it is executed as a package (by its store path): everything about how it executes (spawning a microVM, calling an agent harness, sending a Matrix message) lives inside the node, which also works outside rhysis. rhysis itself is split into three parts:
 
 - **rhysis-engine** runs one graph as if locally: graph document + catalog + inputs → outputs + event stream. Stateless, no persistent process. The CLI that exists today.

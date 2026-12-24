@@ -4,6 +4,8 @@ status: accepted
 
 # The server policy is a Nix-built JSON file, default deny
 
+> See [proposed ADR 0013](0013-restricted-local-service.md) for restricted local admission and restart semantics.
+
 Extends ADR 0007 and 0010. rhysis-server applies **policy**: the rules that decide which senders may start which graphs, and what the VM specs in those graphs may ask for (ADR 0010). ADR 0010 settled that policy is a declarative file in the factory's config repo, built by Nix, read by rhysis-server at start, default deny. This ADR fixes the file's format, its fields and bounds, how it is validated and evaluated, and how it relates to Matrix approvals.
 
 ## Format

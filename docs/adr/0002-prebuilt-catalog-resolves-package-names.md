@@ -4,6 +4,8 @@ status: accepted
 
 # A pre-built catalog resolves package names; the engine never evaluates Nix
 
+> See [proposed ADR 0014](0014-catalog-history-and-retention.md) for durable catalog history and retention.
+
 Nodes are published through a dedicated flake output, `rhysisNodes.<system>.<name>`, which holds only protocol-speaking node packages. `nix build .#catalog` turns it into one **catalog** file mapping each name to its executable, interface and schema store paths (and its store hash). The engine resolves a graph document with a lookup: `rhysis run graph.json --catalog catalog.json`. The resolved-graph JSON becomes an internal detail of the engine.
 
 This keeps Nix evaluation off the request path of the server and preserves the existing invariant that the engine never evaluates Nix or searches `PATH`. Adding a node means rebuilding the catalog.
