@@ -5,6 +5,7 @@ import copy
 import http.client
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -322,6 +323,131 @@ class Server(unittest.TestCase):
             except OSError: pass
             time.sleep(.02)
         self.fail('server failed to restart')
+
+    def long_run(self):
+        catalog = json.loads(Path(args.catalog).read_text())
+        node = self.root / "writer"
+        node.write_text(f"""#!{sys.executable}
+import os, subprocess, sys, time
+from pathlib import Path
+root = Path({str(self.root)!r})
+if len(sys.argv) == 1:
+    child = subprocess.Popen([sys.executable, __file__, 'child'], start_new_session=True)
+    (root / 'pids').write_text(f'{{os.getppid()}} {{os.getpid()}} {{child.pid}}')
+else:
+    (root / 'ready').touch()
+for _ in range(1500):
+    if (root / 'release').exists():
+        (root / 'late').touch()
+        break
+    time.sleep(.01)
+""")
+        node.chmod(0o755)
+        catalog["generator"]["executable"] = str(node)
+        self.restart_with_catalog(catalog)
+        graph = self.push()
+        status, response = self.request(
+            "POST", f"/graphs/{graph}/runs", {"inputs": {"generator.value": 2}}
+        )
+        self.assertEqual(status, 200, response)
+        for _ in range(500):
+            if (self.root / "ready").exists() and (self.root / "pids").exists():
+                pids = (self.root / "pids").read_text().split()
+                if len(pids) == 3:
+                    return response["id"], list(map(int, pids))
+            time.sleep(0.01)
+        self.fail("node and child never became ready")
+
+    def assert_refused(self, reason):
+        second = subprocess.run(
+            [
+                args.server,
+                "--catalog",
+                args.catalog,
+                "--listen",
+                "127.0.0.1:0",
+                "--state-dir",
+                str(self.root / "state"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn(reason, second.stderr)
+
+    def assert_stopped(self, pids):
+        (self.root / "release").touch()
+        for pid in pids:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        time.sleep(0.1)
+        self.assertFalse((self.root / "late").exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux child subreaper")
+    def test_server_death_holds_writer_lock_through_cleanup(self):
+        run, pids = self.long_run()
+        directory = self.root / "state" / "runs" / run
+        record = directory / "run.json"
+        before = record.read_bytes()
+        self.assert_refused("cannot lock")
+        self.assertEqual(record.read_bytes(), before)
+
+        # Freeze supervision across server death so recovery races deterministically.
+        status = Path(f"/proc/{pids[0]}/status").read_text()
+        supervisor = int(status.split("PPid:")[1].split()[0])
+        os.kill(supervisor, signal.SIGSTOP)
+        try:
+            for _ in range(500):
+                if "State:\tT" in Path(f"/proc/{supervisor}/status").read_text():
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("supervisor never stopped")
+            self.process.kill()
+            self.process.wait(timeout=5)
+            self.assert_refused("cannot lock")
+            self.assertEqual(record.read_bytes(), before)
+        finally:
+            os.kill(supervisor, signal.SIGCONT)
+
+        self.check_recovery(supervisor, run, pids)
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux child subreaper")
+    def test_service_wide_term_preserves_cleanup(self):
+        run, pids = self.long_run()
+        status = Path(f"/proc/{pids[0]}/status").read_text()
+        supervisor = int(status.split("PPid:")[1].split()[0])
+        os.kill(supervisor, signal.SIGTERM)
+        os.kill(pids[0], signal.SIGTERM)
+        self.stop()
+        self.check_recovery(supervisor, run, pids)
+
+    def check_recovery(self, supervisor, run, pids):
+        for _ in range(500):
+            if not Path(f"/proc/{supervisor}/fd/0").exists():
+                break
+            time.sleep(0.01)
+        self.restart_with_catalog(json.loads(Path(args.catalog).read_text()))
+        self.assertEqual(self.wait_run(run)["status"], "failed")
+        self.assert_stopped(pids)
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux child subreaper")
+    def test_engine_death_stops_node_and_detached_child_before_failure(self):
+        run, pids = self.long_run()
+        os.kill(pids[0], signal.SIGKILL)
+        self.assertEqual(self.wait_run(run)["status"], "failed")
+        self.assert_stopped(pids)
+
+    def test_restart_requires_termination_evidence(self):
+        self.stop()
+        directory = self.root / "state" / "runs" / "interrupted"
+        directory.mkdir()
+        record = directory / "run.json"
+        record.write_text('{"status":"running"}')
+        self.assert_refused("cannot confirm termination")
+        self.assertEqual(json.loads(record.read_text())["status"], "running")
 
     def test_large_inputs_use_files_and_required_inputs_rejected(self):
         schema=self.root/'schema.json'

@@ -353,6 +353,16 @@ SSE IDs are zero-based event line offsets; `Last-Event-ID` resumes after the las
 received event. Each concurrent run gets its own engine subprocess. The server
 is intended for local use and has no authentication. There is no storage GC yet.
 
+One server owns a state directory. On Linux, [run supervision](engine/crates/server/src/supervision.rs)
+requires a matching procfs and stops descendants after server or engine death.
+On macOS keep children in the engine process group. Retry a busy state directory
+after cleanup. If startup cannot confirm termination (including older interrupted
+runs), keep the service stopped and verify processes and effects. Only after
+confirming termination, create the empty `stopped` file beside the affected
+`run.json` and restart. A remote write may still land. The bare server
+cannot contain loss of the supervisor itself. For services use systemd cgroup
+cleanup as a second boundary.
+
 ### Local nodes (no catalog rebuild)
 
 For local, supervised use, a node can be a directory with an executable `node`

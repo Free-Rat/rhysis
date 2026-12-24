@@ -354,6 +354,12 @@ class Local(unittest.TestCase):
             self.fail("serve did not listen")
 
         first = serve()
+        bare = subprocess.run(
+            [args.server, "--catalog", args.catalog, "--state-dir", str(state),
+             "--listen", "127.0.0.1:0"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        self.assertIn("cannot lock", bare.stderr)
         second = self.launch("serve", "--listen", "127.0.0.1:1", "--state-dir", str(state))
         self.assertNotEqual(second.returncode, 0)
         self.assertIn("another rhysis-local serve", second.stderr)

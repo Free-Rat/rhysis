@@ -20,8 +20,10 @@ use tokio::{
 use tower_http::services::{ServeDir, ServeFile};
 
 mod inspection;
+mod supervision;
 
 struct App {
+    writer: std::fs::File,
     root: PathBuf,
     catalog_path: PathBuf,
     catalog: Catalog,
@@ -344,15 +346,10 @@ async fn launch_run(
         error: None,
         link: link.clone(),
     };
-    write_value(
-        &dir.join("run.json"),
-        &serde_json::to_value(&record).map_err(internal)?,
-    )
-    .await?;
     tokio::fs::write(dir.join("events.jsonl"), b"")
         .await
         .map_err(internal)?;
-    let mut cmd = Command::new(&app.engine);
+    let mut cmd = supervision::prepare(&app.writer, &dir, &app.engine).map_err(internal)?;
     cmd.arg("run")
         .arg(graph_path)
         .arg("--catalog")
@@ -361,19 +358,29 @@ async fn launch_run(
         .arg(dir.join("events.jsonl"))
         .arg("--run-id")
         .arg(&id)
-        .arg("--json")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
+        .arg("--json");
     write_value(&dir.join("inputs.json"), &json!(record.inputs)).await?;
     cmd.arg("--inputs").arg(dir.join("inputs.json"));
     // Keep engine outputs on disk; node stderr is already in its event log.
     let stdout = std::fs::File::create(dir.join("outputs.jsonl")).map_err(internal)?;
     let stderr = std::fs::File::create(dir.join("engine.log")).map_err(internal)?;
     cmd.stdout(stdout).stderr(stderr);
+    std::fs::File::create_new(dir.join("stopped")).map_err(internal)?;
+    // No cancellable or fallible setup between publishing and spawning.
+    let pending = dir.join("pending.json");
+    std::fs::write(&pending, serde_json::to_vec(&record).map_err(internal)?).map_err(internal)?;
+    std::fs::rename(pending, dir.join("run.json")).map_err(internal)?;
     match cmd.spawn() {
         Ok(mut child) => {
             tokio::spawn(async move {
                 let status = child.wait().await;
+                if status.is_err() || !dir.join("stopped").is_file() {
+                    eprintln!(
+                        "{}: cannot confirm termination, leaving run unresolved",
+                        record.id
+                    );
+                    return;
+                }
                 let mut record = record;
                 record.status = "failed".into();
                 match status {
@@ -486,8 +493,13 @@ async fn run_events(
     };
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    supervision::dispatch()?;
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let mut root = None;
     let mut catalog_path = None;
@@ -519,6 +531,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let catalog_path = catalog_path.ok_or("--catalog is required")?;
     let catalog: Catalog =
         validation::read_json(&catalog_path).map_err(|e| e.message.into_string())?;
+    std::fs::create_dir_all(&root)?;
+    let writer = std::fs::File::open(&root)?;
+    writer
+        .try_lock()
+        .map_err(|error| format!("cannot lock {}: {error}", root.display()))?;
     for kind in ["graphs", "runs"] {
         tokio::fs::create_dir_all(root.join(kind)).await?;
     }
@@ -536,13 +553,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let path = entry.path().join("run.json");
         if let Ok(mut record) = read_value(path.clone()).await {
             if record["status"] == "running" {
+                if !entry.path().join("stopped").is_file() {
+                    return Err(format!(
+                        "{}: cannot confirm termination, reconcile before restarting",
+                        path.display()
+                    )
+                    .into());
+                }
                 record["status"] = json!("failed");
                 record["error"] = json!("server restarted during run");
-                let _ = write_value(&path, &record).await;
+                write_value(&path, &record)
+                    .await
+                    .map_err(|error| error.1.to_string())?;
             }
         }
     }
     let app = Arc::new(App {
+        writer,
         root,
         catalog_path,
         catalog,

@@ -11,6 +11,7 @@ serde_json.workspace = true
 uuid.workspace = true
 sha2.workspace = true
 axum = "0.8"
+libc = "0.2"
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["fs"] }
 async-stream = "0.3"
