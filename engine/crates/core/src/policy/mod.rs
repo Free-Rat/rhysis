@@ -3,6 +3,8 @@
 //!
 //! [`Policy::from_json`] loads and validates the file, naming the JSON path of
 //! every bad field. With no file configured the policy is [`Policy::default`].
+//! [`evaluate`] is the check at run start and the only source of a
+//! [`Capability`]; [`assess_registration`] only reports.
 
 mod json;
 
@@ -406,6 +408,41 @@ pub fn evaluate(
             .flat_map(|(_, spec)| spec.roles.iter().cloned())
             .collect(),
     })
+}
+
+/// Policy eligibility of a version at registration, for information only. It
+/// says nothing about sender, ref or runners, and grants nothing.
+#[derive(Clone, Debug, Serialize)]
+pub struct RegistrationAssessment {
+    /// False when `reasons` is not empty, or the version has a VM spec and no
+    /// trigger's list in `triggers` is empty.
+    pub eligible: bool,
+    /// Failures that hold for every trigger: networks the spec's own roles do
+    /// not allow.
+    pub reasons: Vec<Excess>,
+    /// Per trigger, what steps 4 and 5 would deny; empty means it would pass
+    /// them. Steps 1 and 2 need a request; for step 3 see (TODO #50).
+    pub triggers: BTreeMap<String, Vec<Excess>>,
+}
+
+pub fn assess_registration(policy: &Policy, document: &Document) -> RegistrationAssessment {
+    let reasons: Vec<Excess> = document
+        .vm_specs()
+        .filter(|(_, spec)| !network_allowed(policy, spec))
+        .map(|(node, spec)| network_excess(node, spec))
+        .collect();
+    let triggers: BTreeMap<String, Vec<Excess>> = policy
+        .triggers
+        .iter()
+        .map(|(name, trigger)| (name.clone(), excesses(policy, trigger, document)))
+        .collect();
+    let has_vm = document.vm_specs().next().is_some();
+    let eligible = reasons.is_empty() && (!has_vm || triggers.values().any(Vec::is_empty));
+    RegistrationAssessment {
+        eligible,
+        reasons,
+        triggers,
+    }
 }
 
 #[cfg(test)]

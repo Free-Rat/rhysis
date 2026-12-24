@@ -556,6 +556,9 @@ fn network_other_than_none_needs_a_role() {
     ] {
         let excess = widen(evaluate(&policy(), &ops(), &doc).unwrap_err());
         assert_eq!(json!(excess), expected(node));
+        let assessment = assess_registration(&policy(), &doc);
+        assert!(!assessment.eligible);
+        assert_eq!(json!(assessment.reasons), expected(node));
     }
 }
 
@@ -676,4 +679,95 @@ fn allow_returns_the_capability() {
     // A role the trigger allows but no spec carries is not granted.
     let wider = evaluate(&two_role_policy(), &ops(), &doc).unwrap();
     assert_eq!(wider.roles, BTreeSet::from(["majtek".to_string()]));
+}
+
+// Registration (ADR 0011 "Registration and run start").
+
+#[test]
+fn registration_without_vm_is_eligible() {
+    let doc = document(None, &[("a", None)]);
+    for policy in [Policy::default(), policy()] {
+        let assessment = assess_registration(&policy, &doc);
+        assert!(assessment.eligible);
+        assert!(assessment.reasons.is_empty());
+    }
+}
+
+#[test]
+fn registration_marks_a_network_no_role_allows() {
+    let doc = document(
+        None,
+        &[(
+            "build",
+            Some(spec_with(|s| s["network"] = "internet".into())),
+        )],
+    );
+    let assessment = assess_registration(&policy(), &doc);
+    assert!(!assessment.eligible);
+    assert_eq!(
+        serde_json::to_value(&assessment.reasons).unwrap(),
+        json!([{"field": "network", "node": "build", "asked": "internet", "limit": null}])
+    );
+    let deployer = spec_with(|s| {
+        s["network"] = "internet".into();
+        s["roles"] = json!(["deployer"]);
+    });
+    assert!(
+        assess_registration(&policy(), &document(None, &[("b", Some(deployer))]))
+            .reasons
+            .is_empty()
+    );
+    let unknown_role = spec_with(|s| {
+        s["network"] = "forgejo".into();
+        s["roles"] = json!(["ghost"]);
+    });
+    assert!(
+        !assess_registration(&policy(), &document(None, &[("b", Some(unknown_role))]))
+            .reasons
+            .is_empty()
+    );
+}
+
+#[test]
+fn registration_reports_each_trigger_and_is_eligible_if_one_passes() {
+    let doc = document(
+        None,
+        &[("build", Some(spec_with(|s| s["memMiB"] = 4096.into())))],
+    );
+    let assessment = assess_registration(&policy(), &doc);
+    assert!(assessment.eligible);
+    assert!(assessment.reasons.is_empty());
+    assert!(assessment.triggers["matrix-ops"].is_empty());
+    assert_eq!(
+        serde_json::to_value(&assessment.triggers["forgejo-push"]).unwrap(),
+        json!([{"field": "memMiB", "node": "build", "asked": 4096, "limit": 2048}])
+    );
+    let huge = document(
+        None,
+        &[("build", Some(spec_with(|s| s["memMiB"] = 8192.into())))],
+    );
+    assert!(!assess_registration(&policy(), &huge).eligible);
+}
+
+#[test]
+fn registration_under_the_empty_policy_is_not_eligible_with_a_vm() {
+    let assessment = assess_registration(&Policy::default(), &document(Some(spec()), &[]));
+    assert!(!assessment.eligible);
+    assert!(assessment.triggers.is_empty());
+}
+
+#[test]
+fn an_eligible_registration_grants_nothing() {
+    let doc = document(None, &[("build", Some(spec()))]);
+    let assessment = assess_registration(&policy(), &doc);
+    // No spec hash, role or ceiling to mistake for a capability.
+    assert_eq!(
+        serde_json::to_value(&assessment).unwrap(),
+        json!({"eligible": true, "reasons": [], "triggers": {"forgejo-push": [], "matrix-ops": []}})
+    );
+    let stranger = RunRequest {
+        sender: "@mallory:matrix.example",
+        ..ops()
+    };
+    assert_eq!(evaluate(&policy(), &stranger, &doc), Err(Denial::Sender));
 }
