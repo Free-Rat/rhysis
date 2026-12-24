@@ -211,4 +211,76 @@ impl Check {
             _ => self.expected(path, "a string", v),
         }
     }
+
+    fn list<'a>(
+        &mut self,
+        v: &'a Json,
+        path: &str,
+        (min, max): (usize, usize),
+    ) -> Option<&'a [Json]> {
+        let Json::Array(items) = v else {
+            return self.expected(path, "an array", v);
+        };
+        if !(min..=max).contains(&items.len()) {
+            return self.fail(
+                path,
+                format!("has {} entries; expected {min} to {max}", items.len()),
+            );
+        }
+        Some(items)
+    }
+
+    /// A list of strings, each `chars` characters long.
+    pub fn strings(
+        &mut self,
+        v: &Json,
+        path: &str,
+        len: (usize, usize),
+        (min, max): (usize, usize),
+    ) -> Option<Vec<String>> {
+        let items = self.list(v, path, len)?;
+        let mut out = Vec::new();
+        let mut ok = true;
+        for (i, item) in items.iter().enumerate() {
+            let path = index(path, i);
+            let Some(s) = self.string(item, &path) else {
+                ok = false;
+                continue;
+            };
+            let chars = s.chars().count();
+            if (min..=max).contains(&chars) {
+                out.push(s.to_string());
+                continue;
+            }
+            ok = false;
+            if chars == 0 {
+                self.fail::<()>(&path, "must not be empty");
+            } else {
+                self.fail::<()>(
+                    &path,
+                    format!("is {chars} characters long; expected at most {max}"),
+                );
+            }
+        }
+        ok.then_some(out)
+    }
+
+    /// A list of names (`^[a-z0-9][a-z0-9-]{0,30}$`).
+    pub fn names(&mut self, v: &Json, path: &str, len: (usize, usize)) -> Option<Vec<String>> {
+        let items = self.list(v, path, len)?;
+        let mut out = Vec::new();
+        let mut ok = true;
+        for (i, item) in items.iter().enumerate() {
+            let path = index(path, i);
+            match self.string(item, &path) {
+                Some(s) if is_name(s) => out.push(s.to_string()),
+                Some(s) => {
+                    ok = false;
+                    self.fail::<()>(&path, format!("{s:?} is not a valid name"));
+                }
+                None => ok = false,
+            }
+        }
+        ok.then_some(out)
+    }
 }
