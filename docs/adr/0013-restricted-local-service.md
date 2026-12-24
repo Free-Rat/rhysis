@@ -3,6 +3,7 @@ status: proposed
 ---
 
 # Restrict local service execution to approved fixtures
+
 This is the initial fixture profile. [ADR 0015](0015-synchronous-rounds.md) describes the separate conditions for trusted orchestration.
 
 A loopback listener can receive requests from other processes on the host.
