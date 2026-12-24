@@ -1,6 +1,5 @@
 use super::*;
 use serde_json::json;
-use serde_json::Value;
 
 /// The example of ADR 0011 as Nix writes it: `nix eval --json` of the policy
 /// attribute set in the ADR.
@@ -51,6 +50,22 @@ fn loads_the_adr_example() {
         }
     );
     assert_eq!(policy.triggers["forgejo-push"].kind, TriggerKind::Webhook);
+}
+
+#[test]
+fn no_configuration_is_the_empty_policy_and_denies() {
+    let written_empty = load(&json!({"version": 1, "roles": {}, "triggers": {}})).unwrap();
+    assert_eq!(written_empty, Policy::default());
+    for doc in [
+        document(None, &[("a", None)]),
+        document(Some(spec()), &[]),
+        document(None, &[("a", Some(spec()))]),
+    ] {
+        assert_eq!(
+            evaluate(&Policy::default(), &ops(), &doc),
+            Err(Denial::Trigger)
+        );
+    }
 }
 
 #[test]
@@ -318,4 +333,347 @@ fn collects_every_error_with_its_path() {
         errors[1].to_string(),
         "$.triggers.matrix-ops.limits.vcpu: 0 is out of range 1..=32"
     );
+}
+
+// Evaluation (ADR 0011 "Default deny and evaluation order").
+
+/// The spec of the canonical-JSON vector in `vm.rs`; its hash is known.
+fn spec() -> Value {
+    json!({
+        "version": 1, "kind": "worker",
+        "entrypoint": {"path": "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-agent-1.0", "args": ["--fast", "a\"b"]},
+        "packages": ["/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-git-2.4+x"],
+        "vcpu": 2, "memMiB": 1024, "diskMiB": 4096, "deadlineS": 600,
+        "network": "none", "roles": ["majtek"], "workspace": true
+    })
+}
+const SPEC_HASH: &str = "sha256:4b0ca8ac7e69666c86afae5a28660a236cea9fd69d09c788da4dbb566847e985";
+
+fn spec_with(mutate: impl FnOnce(&mut Value)) -> Value {
+    let mut v = spec();
+    mutate(&mut v);
+    v
+}
+
+/// A document whose graph VM is `graph_vm` and whose nodes carry `nodes`.
+fn document(graph_vm: Option<Value>, nodes: &[(&str, Option<Value>)]) -> Document {
+    let mut doc = json!({"version": 1, "nodes": {}, "edges": []});
+    if let Some(vm) = graph_vm {
+        doc["vm"] = vm;
+    }
+    for (name, vm) in nodes {
+        let mut node = json!({"package": "square"});
+        if let Some(vm) = vm {
+            node["vm"] = vm.clone();
+        }
+        doc["nodes"][*name] = node;
+    }
+    serde_json::from_value(doc).unwrap()
+}
+
+fn policy() -> Policy {
+    load(&example()).unwrap()
+}
+
+fn ops<'a>() -> RunRequest<'a> {
+    RunRequest {
+        kind: TriggerKind::Matrix,
+        trigger: "matrix-ops",
+        sender: "@tomasz:matrix.example",
+        graph: "deploy-site",
+    }
+}
+
+fn widen(denial: Denial) -> Vec<Value> {
+    match denial {
+        Denial::Widen(excess) => excess
+            .iter()
+            .map(|e| serde_json::to_value(e).unwrap())
+            .collect(),
+        other => panic!("denied at step {} instead of 4/5", other.step()),
+    }
+}
+
+#[test]
+fn step_1_unknown_trigger() {
+    let request = RunRequest {
+        trigger: "cron",
+        ..ops()
+    };
+    let doc = document(None, &[("a", None)]);
+    let denial = evaluate(&policy(), &request, &doc).unwrap_err();
+    assert_eq!(denial, Denial::Trigger);
+    assert_eq!(denial.step(), 1);
+    assert_eq!(
+        evaluate(&Policy::default(), &ops(), &doc).unwrap_err(),
+        Denial::Trigger
+    );
+}
+
+#[test]
+fn step_1_a_trigger_of_another_kind_is_unknown() {
+    // Senders are only comparable within one kind: a webhook token named like
+    // a trigger's sender must not start a run under a Matrix trigger.
+    let kinds = [
+        ("matrix", TriggerKind::Matrix),
+        ("webhook", TriggerKind::Webhook),
+        ("api", TriggerKind::Api),
+    ];
+    let doc = document(None, &[("a", None)]);
+    for (name, configured) in kinds {
+        let v = mutated(|v| v["triggers"]["matrix-ops"]["kind"] = name.into());
+        let policy = load(&v).unwrap();
+        for (_, kind) in kinds {
+            let result = evaluate(&policy, &RunRequest { kind, ..ops() }, &doc);
+            if kind == configured {
+                assert!(result.is_ok(), "{kind:?}");
+            } else {
+                assert_eq!(result, Err(Denial::Trigger), "{kind:?} on {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn step_2_sender_not_listed_stops_before_the_graph() {
+    let request = RunRequest {
+        sender: "@mallory:matrix.example",
+        graph: "unknown-graph",
+        ..ops()
+    };
+    let denial = evaluate(&policy(), &request, &document(None, &[])).unwrap_err();
+    assert_eq!((denial.step(), denial), (2, Denial::Sender));
+}
+
+#[test]
+fn step_3_graph_not_listed_gets_no_widening() {
+    let request = RunRequest {
+        kind: TriggerKind::Webhook,
+        trigger: "forgejo-push",
+        sender: "forgejo-push",
+        graph: "deploy-site",
+    };
+    let doc = document(
+        None,
+        &[("a", Some(spec_with(|s| s["memMiB"] = 60000.into())))],
+    );
+    let denial = evaluate(&policy(), &request, &doc).unwrap_err();
+    assert_eq!((denial.step(), denial), (3, Denial::Graph));
+}
+
+#[test]
+fn step_4_1_role_outside_the_trigger() {
+    let doc = document(
+        None,
+        &[(
+            "build",
+            Some(spec_with(|s| s["roles"] = json!(["deployer"]))),
+        )],
+    );
+    let excess = widen(evaluate(&policy(), &ops(), &doc).unwrap_err());
+    assert_eq!(
+        excess,
+        [json!({"field": "roles", "node": "build", "asked": "deployer", "limit": null})]
+    );
+}
+
+#[test]
+fn step_4_2_network_outside_a_role() {
+    let doc = document(
+        None,
+        &[(
+            "build",
+            Some(spec_with(|s| s["network"] = "internet".into())),
+        )],
+    );
+    let excess = widen(evaluate(&policy(), &ops(), &doc).unwrap_err());
+    assert_eq!(
+        excess,
+        [json!({"field": "network", "node": "build", "asked": "internet", "limit": null})]
+    );
+    let allowed = document(
+        None,
+        &[(
+            "build",
+            Some(spec_with(|s| s["network"] = "forgejo".into())),
+        )],
+    );
+    assert!(evaluate(&policy(), &ops(), &allowed).is_ok());
+}
+
+/// The example policy, with `matrix-ops` also allowing `deployer`.
+fn two_role_policy() -> Policy {
+    load(&mutated(|p| {
+        p["triggers"]["matrix-ops"]["roles"] = json!(["majtek", "deployer"])
+    }))
+    .unwrap()
+}
+
+#[test]
+fn network_must_be_in_every_role_the_spec_carries() {
+    let both = |roles: [&str; 2], network: &str| {
+        let network = network.to_string();
+        document(
+            None,
+            &[(
+                "build",
+                Some(spec_with(|s| {
+                    s["roles"] = json!(roles);
+                    s["network"] = network.into();
+                })),
+            )],
+        )
+    };
+    // deployer lists internet, majtek does not; the order must not matter.
+    for roles in [["majtek", "deployer"], ["deployer", "majtek"]] {
+        let denial = evaluate(&two_role_policy(), &ops(), &both(roles, "internet")).unwrap_err();
+        assert_eq!(
+            widen(denial),
+            [json!({"field": "network", "node": "build", "asked": "internet", "limit": null})]
+        );
+        assert!(evaluate(&two_role_policy(), &ops(), &both(roles, "forgejo")).is_ok());
+    }
+}
+
+#[test]
+fn network_none_is_always_allowed() {
+    // No role in the example lists `none`.
+    let no_roles = spec_with(|s| s["roles"] = json!([]));
+    let doc = document(Some(no_roles), &[("a", Some(spec()))]);
+    assert!(evaluate(&policy(), &ops(), &doc).is_ok());
+}
+
+#[test]
+fn network_other_than_none_needs_a_role() {
+    let spec = spec_with(|s| {
+        s["roles"] = json!([]);
+        s["network"] = "forgejo".into();
+    });
+    let expected = |node: Option<&str>| json!([{"field": "network", "node": node, "asked": "forgejo", "limit": null}]);
+    for (doc, node) in [
+        (document(Some(spec.clone()), &[]), None),
+        (document(None, &[("a", Some(spec.clone()))]), Some("a")),
+    ] {
+        let excess = widen(evaluate(&policy(), &ops(), &doc).unwrap_err());
+        assert_eq!(json!(excess), expected(node));
+    }
+}
+
+#[test]
+fn step_4_3_limits_are_all_collected() {
+    let limits = [
+        ("vcpu", 4),
+        ("memMiB", 4096),
+        ("diskMiB", 20480),
+        ("deadlineS", 3600),
+    ];
+    let at_limit = spec_with(|s| {
+        for (field, limit) in limits {
+            s[field] = limit.into();
+        }
+    });
+    let run = |spec: &Value| {
+        let doc = document(None, &[("build", Some(spec.clone()))]);
+        evaluate(&policy(), &ops(), &doc)
+    };
+    assert!(run(&at_limit).is_ok());
+
+    let mut all_over = at_limit.clone();
+    let mut expected = Vec::new();
+    for (field, limit) in limits {
+        let excess = json!({"field": field, "node": "build", "asked": limit + 1, "limit": limit});
+        let mut one_over = at_limit.clone();
+        one_over[field] = (limit + 1).into();
+        assert_eq!(
+            widen(run(&one_over).unwrap_err()),
+            std::slice::from_ref(&excess)
+        );
+        all_over[field] = (limit + 1).into();
+        expected.push(excess);
+    }
+    assert_eq!(widen(run(&all_over).unwrap_err()), expected);
+}
+
+#[test]
+fn step_5_counts_the_graph_vm_once_and_every_vm_node() {
+    let with_ceiling = |max: u32| {
+        load(&mutated(|v| {
+            v["triggers"]["matrix-ops"]["limits"]["maxVms"] = max.into()
+        }))
+        .unwrap()
+    };
+    // Every VM has the same spec: VMs are counted, not distinct hashes.
+    let vm = || Some(spec());
+    for (doc, count) in [
+        (document(None, &[("plain", None)]), 0),
+        (document(vm(), &[("plain", None)]), 1),
+        (document(None, &[("a", vm()), ("plain", None)]), 1),
+        (document(vm(), &[("a", vm()), ("b", vm()), ("c", None)]), 3),
+    ] {
+        let capability = evaluate(&with_ceiling(count), &ops(), &doc).unwrap();
+        assert_eq!(capability.max_vms, count);
+        if count > 0 {
+            let denial = evaluate(&with_ceiling(count - 1), &ops(), &doc).unwrap_err();
+            assert_eq!(denial.step(), 5);
+            assert_eq!(
+                widen(denial),
+                [json!({"field": "maxVms", "node": null, "asked": count, "limit": count - 1})]
+            );
+        }
+    }
+}
+
+#[test]
+fn steps_4_and_5_collect_failures_across_specs() {
+    let request = RunRequest {
+        kind: TriggerKind::Webhook,
+        trigger: "forgejo-push",
+        sender: "forgejo-push",
+        graph: "agent-task",
+    };
+    let doc = document(
+        Some(spec_with(|s| s["vcpu"] = 3.into())),
+        &[
+            ("a", Some(spec_with(|s| s["roles"] = json!(["deployer"])))),
+            ("b", Some(spec_with(|s| s["memMiB"] = 4096.into()))),
+        ],
+    );
+    let denial = evaluate(&policy(), &request, &doc).unwrap_err();
+    assert_eq!(denial.step(), 4);
+    assert_eq!(
+        widen(denial),
+        [
+            json!({"field": "vcpu", "node": null, "asked": 3, "limit": 2}),
+            json!({"field": "roles", "node": "a", "asked": "deployer", "limit": null}),
+            json!({"field": "memMiB", "node": "b", "asked": 4096, "limit": 2048}),
+            json!({"field": "maxVms", "node": null, "asked": 3, "limit": 1}),
+        ]
+    );
+}
+
+#[test]
+fn allow_returns_the_capability() {
+    let other = spec_with(|s| s["roles"] = json!([]));
+    let doc = document(
+        Some(spec()),
+        &[
+            ("a", Some(spec())),
+            ("b", Some(other.clone())),
+            ("plain", None),
+        ],
+    );
+    let capability = evaluate(&policy(), &ops(), &doc).unwrap();
+    let other: VmSpec = serde_json::from_value(other).unwrap();
+    let specs = BTreeSet::from([SPEC_HASH.to_string(), other.hash()]);
+    assert_eq!(specs.len(), 2);
+    // The whole value: nothing else is handed out.
+    assert_eq!(
+        serde_json::to_value(&capability).unwrap(),
+        json!({"specs": specs, "maxVms": 3, "roles": ["majtek"]})
+    );
+    let plain = evaluate(&policy(), &ops(), &document(None, &[("plain", None)])).unwrap();
+    assert!(plain.specs.is_empty() && plain.roles.is_empty());
+    // A role the trigger allows but no spec carries is not granted.
+    let wider = evaluate(&two_role_policy(), &ops(), &doc).unwrap();
+    assert_eq!(wider.roles, BTreeSet::from(["majtek".to_string()]));
 }

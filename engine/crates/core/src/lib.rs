@@ -232,6 +232,17 @@ pub struct Graph {
 }
 
 impl Document {
+    /// The graph's own VM spec (node `None`), if any, then every node's in
+    /// node order. Each VM the version asks for appears exactly once.
+    pub fn vm_specs(&self) -> impl Iterator<Item = (Option<&str>, &VmSpec)> {
+        let own = self.vm.iter().map(|vm| (None, vm));
+        let nodes = self
+            .nodes
+            .iter()
+            .filter_map(|(id, node)| node.vm.as_ref().map(|vm| (Some(id.as_str()), vm)));
+        own.chain(nodes)
+    }
+
     pub fn resolve(&self, catalog: &Catalog) -> Result<Graph, String> {
         if self.version != 1 {
             return Err(format!(

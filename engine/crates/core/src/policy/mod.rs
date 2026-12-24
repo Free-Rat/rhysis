@@ -9,10 +9,17 @@ mod json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::vm::VmSpec;
+use crate::Document;
 use json::{Check, Json};
 
 /// The only policy schema version this build understands.
 pub const POLICY_VERSION: u32 = 1;
+/// The network profile every spec may use, with or without roles.
+pub const NETWORK_NONE: &str = "none";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
@@ -235,6 +242,169 @@ fn limits(c: &mut Check, v: &Json, path: &str) -> Option<Limits> {
         disk_mib: disk_mib?,
         deadline_s: deadline_s?,
         max_vms: max_vms?,
+    })
+}
+
+/// A run request as the server's front end identified it. Every field must
+/// come from the server; evaluation cannot tell a caller's claim apart.
+#[derive(Clone, Copy, Debug)]
+pub struct RunRequest<'a> {
+    /// Senders are Matrix user ids or token names by kind, so a trigger only
+    /// matches a request from its own kind of front end.
+    pub kind: TriggerKind,
+    pub trigger: &'a str,
+    pub sender: &'a str,
+    /// The ref the server resolved to the document under evaluation.
+    pub graph: &'a str,
+}
+
+/// What an allowed run may do. Holds no token; minting one is the caller's job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Capability {
+    /// `sha256:<hex>` hashes of the resolved version's specs.
+    pub specs: BTreeSet<String>,
+    /// The trigger's total ceiling, the graph VM included. It is not a count
+    /// of children the graph VM may still spawn.
+    #[serde(rename = "maxVms")]
+    pub max_vms: u32,
+    /// The roles the specs carry (a subset of the trigger's).
+    pub roles: BTreeSet<String>,
+}
+
+/// Why a run request is denied, by evaluation step. Steps 1 to 3 stop at the
+/// first failure and get no widening request; steps 4 and 5 collect every
+/// failure of the version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Denial {
+    /// Step 1: the policy has no such trigger of the request's kind.
+    Trigger,
+    /// Step 2: the sender is not in the trigger's `senders`.
+    Sender,
+    /// Step 3: the graph is not in the trigger's `graphs`.
+    Graph,
+    /// Steps 4 and 5: what the version asks beyond the trigger's envelope.
+    Widen(Vec<Excess>),
+}
+
+impl Denial {
+    /// The failing step; a widening is step 5 when only the VM count fails.
+    pub fn step(&self) -> u8 {
+        match self {
+            Denial::Trigger => 1,
+            Denial::Sender => 2,
+            Denial::Graph => 3,
+            Denial::Widen(excess) if excess.iter().all(|e| e.field == "maxVms") => 5,
+            Denial::Widen(_) => 4,
+        }
+    }
+}
+
+/// One field a version asks beyond the policy, in the shape of a widening
+/// request's `widen` entry. `node` is `None` for the graph's own VM and for
+/// the VM count; `limit` is `null` for allowlists (`roles`, `network`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Excess {
+    pub field: &'static str,
+    pub node: Option<String>,
+    pub asked: Value,
+    pub limit: Value,
+}
+
+/// Step 4.2, which holds for every trigger: `none`, or a profile listed by
+/// every role the spec carries. A spec without roles gets `none` only; a role
+/// the policy does not define allows nothing.
+fn network_allowed(policy: &Policy, spec: &VmSpec) -> bool {
+    spec.network == NETWORK_NONE
+        || (!spec.roles.is_empty()
+            && spec.roles.iter().all(|role| {
+                policy
+                    .roles
+                    .get(role)
+                    .is_some_and(|r| r.networks.contains(&spec.network))
+            }))
+}
+
+fn network_excess(node: Option<&str>, spec: &VmSpec) -> Excess {
+    Excess {
+        field: "network",
+        node: node.map(str::to_string),
+        asked: spec.network.clone().into(),
+        limit: Value::Null,
+    }
+}
+
+/// Steps 4 and 5 for one trigger; empty when the version fits.
+fn excesses(policy: &Policy, trigger: &Trigger, document: &Document) -> Vec<Excess> {
+    let mut out = Vec::new();
+    let limits = &trigger.limits;
+    let mut count = 0u32;
+    for (node, spec) in document.vm_specs() {
+        count += 1;
+        let excess = |field, asked: Value, limit: Value| Excess {
+            field,
+            node: node.map(str::to_string),
+            asked,
+            limit,
+        };
+        for role in &spec.roles {
+            if !trigger.roles.contains(role) {
+                out.push(excess("roles", role.clone().into(), Value::Null));
+            }
+        }
+        if !network_allowed(policy, spec) {
+            out.push(network_excess(node, spec));
+        }
+        for (field, asked, limit) in [
+            ("vcpu", spec.vcpu, limits.vcpu),
+            ("memMiB", spec.mem_mib, limits.mem_mib),
+            ("diskMiB", spec.disk_mib, limits.disk_mib),
+            ("deadlineS", spec.deadline_s, limits.deadline_s),
+        ] {
+            if asked > limit {
+                out.push(excess(field, asked.into(), limit.into()));
+            }
+        }
+    }
+    if count > limits.max_vms {
+        out.push(Excess {
+            field: "maxVms",
+            node: None,
+            asked: count.into(),
+            limit: limits.max_vms.into(),
+        });
+    }
+    out
+}
+
+/// The full check at run start (ADR 0011 steps 1 to 5), against the resolved
+/// version's document. On allow, the capability for the run.
+pub fn evaluate(
+    policy: &Policy,
+    request: &RunRequest,
+    document: &Document,
+) -> Result<Capability, Denial> {
+    let trigger = policy
+        .triggers
+        .get(request.trigger)
+        .filter(|trigger| trigger.kind == request.kind)
+        .ok_or(Denial::Trigger)?;
+    if !trigger.senders.iter().any(|s| s == request.sender) {
+        return Err(Denial::Sender);
+    }
+    if !trigger.graphs.iter().any(|g| g == request.graph) {
+        return Err(Denial::Graph);
+    }
+    let excess = excesses(policy, trigger, document);
+    if !excess.is_empty() {
+        return Err(Denial::Widen(excess));
+    }
+    Ok(Capability {
+        specs: document.vm_specs().map(|(_, spec)| spec.hash()).collect(),
+        max_vms: trigger.limits.max_vms,
+        roles: document
+            .vm_specs()
+            .flat_map(|(_, spec)| spec.roles.iter().cloned())
+            .collect(),
     })
 }
 
