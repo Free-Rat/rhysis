@@ -239,7 +239,17 @@ nix build path:.#engine path:.#generator path:.#condition
 ```
 
 The engine is a Cargo workspace under `engine/`: `crates/core` holds the graph
-document, catalog, interface, bundle, event and message types; `crates/engine` is the `rhysis` CLI and shared validation/scheduler library; `crates/server` is the HTTP server.
+document, catalog, interface, bundle, event and message types; `crates/engine` is the `rhysis` CLI and shared validation/scheduler library; `crates/server` is the HTTP server; `crates/shell` is `rhysis-shell`.
+
+`rhysis-shell` runs an already built program on an explicitly named runtime:
+
+```sh
+nix run path:.#shell -- run --runtime local -- /absolute/program ARG...
+```
+
+Only `local` exists so far. It replaces itself with the program and provides no
+isolation: the program has your privileges and environment. The server does not
+use it yet, and `rhysis` can still be called directly.
 
 Run the end-to-end tests and enter the Rust/Python development environment:
 
@@ -444,7 +454,7 @@ Pass tool arguments after `--`, for example
 `nix run path:.#ui-test -- src/router.test.ts`.
 Browser checks require system Chromium; `CHROMIUM_PATH` overrides its location.
 
-`nix flake check path:.` checks the engine demos, server API/SSE integration,
+`nix flake check path:.` checks the engine demos, `rhysis-shell`, server API/SSE integration,
 Rust unit tests, viewer reducer/form tests and (on Linux) the `login` app and
 `scripts/forgejo-api.sh` against a stub Forgejo. Node is only needed to build
 the viewer, not to run the packaged server.
