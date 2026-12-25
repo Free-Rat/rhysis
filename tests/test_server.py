@@ -332,6 +332,20 @@ class Server(unittest.TestCase):
         return self.push(), lambda: sorted(
             json.loads(line)['data'] for line in launches.read_text().splitlines())
 
+    def test_a_run_is_found_under_every_spelling_of_its_id(self):
+        graph, launched = self.log_launches()
+        run = str(uuid.uuid4())
+        spellings = (run.upper(), run.replace('-', ''), run)
+        for spelling in spellings:
+            reply = self.request('POST', f'/graphs/{graph}/runs', {'id': spelling, 'inputs': {'generator.value': 2}})
+            self.assertEqual(reply, (200, {'id': run, 'link': f'/runs/{run}/view'}))
+        record = self.wait_run(run)
+        events = self.request('GET', f'/runs/{run}/events')
+        for spelling in spellings:
+            self.assertEqual(self.request('GET', '/runs/' + spelling), (200, record))
+            self.assertEqual(self.request('GET', f'/runs/{spelling}/events'), events)
+        self.assertEqual(launched(), [2])
+
     def test_a_client_that_hangs_up_leaves_no_run_unfinished(self):
         graph, launched = self.log_launches()
         runs = self.root / 'state/runs'

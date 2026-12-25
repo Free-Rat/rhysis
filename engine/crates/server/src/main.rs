@@ -60,6 +60,8 @@ fn resource(app: &App, kind: &str, id: &str) -> ApiResult<PathBuf> {
             "unknown resource",
         ));
     }
+    // A UUID has several spellings; its folder has the canonical one.
+    let id = uuid::Uuid::parse_str(id).map_or_else(|_| id.into(), |id| id.to_string());
     Ok(app.root.join(kind).join(id))
 }
 async fn read_value(path: PathBuf) -> ApiResult<Value> {
