@@ -47,7 +47,7 @@ For `--runtime local|container` the same `run` is used without `--vm-spec`, `--r
 
 It is the same command. What differs is who runs it and with which credential:
 
-- **The graph VM** is started by rhysis-server (ADR 0006). The server runs `rhysis-shell run` with the document's own `vm` spec, the graph document and run inputs as `--input`, and a `--cred` file holding the capability it derived for this run (ADR 0010). The entrypoint of that spec runs the engine (`rhysis run`) inside the VM.
+- **The graph VM** is started by rhysis-server (ADR 0006). The server runs `rhysis-shell run` with the document's own `vm` spec, the graph document and run inputs as `--input`, and a `--cred` file holding the capability it derived for this run (ADR 0010). The entrypoint of that spec runs the engine (`rhysis run`) inside the VM. The engine refuses any document with a `vm` today (ADR 0010), so this step needs a way to tell it that it already runs inside the graph VM (TODO #81).
 - **A role VM** is started by a node inside the graph VM (an agent, a check, a deploy), which runs `rhysis-shell run` with that node's `vm` spec. Its `--cred` file is the capability the graph VM received at boot over vsock. The node's prompt, repository and branch are the `--input`. The shell's stdout is the guest's stdout, so a node wrapping the shell keeps the node contract (JSON Lines on stdout).
 
 A role VM counts against the child limit in the capability. The node passes `RHYSIS_PARENT_RUN` and `RHYSIS_PARENT_NODE` on as for any child (ADR 0008).
