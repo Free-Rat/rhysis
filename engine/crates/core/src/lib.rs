@@ -12,11 +12,13 @@ pub use vm::VmSpec;
 
 /// Parses JSON that came from a file, an argument or a request. An object that
 /// repeats a key is refused, because maps and `Value` would keep the last value
-/// and silently drop the first, which may be a VM spec.
+/// and silently drop the first, which may be a VM spec. serde_json's private
+/// keys are refused too, because `Value` replaces their object, and can hide a
+/// repeat in a string.
 pub fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     let tree: policy::json::Json = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if let Some(path) = tree.repeated_key() {
-        return Err(format!("${path}: duplicate key"));
+    if let Some(refused) = tree.refused_key() {
+        return Err(format!("${refused}"));
     }
     serde_json::from_slice(bytes).map_err(|e| e.to_string())
 }
@@ -359,20 +361,28 @@ mod tests {
     }
 
     #[test]
-    fn parse_json_refuses_a_repeated_key_at_any_depth() {
-        for (json, path) in [
-            (r#"{"a": 1, "a": 1}"#, "$.a"),
-            (r#"{"vm": {}, "v\u006d": null}"#, "$.vm"),
+    fn parse_json_refuses_repeated_and_reserved_keys_at_any_depth() {
+        for (json, error) in [
+            (r#"{"a": 1, "a": 1}"#, "$.a: duplicate key"),
+            (r#"{"vm": {}, "v\u006d": null}"#, "$.vm: duplicate key"),
             (
                 r#"{"nodes": {"a.b": 1, "c": 2, "a.b": 3}}"#,
-                r#"$.nodes["a.b"]"#,
+                r#"$.nodes["a.b"]: duplicate key"#,
             ),
-            (r#"[{"x": 1}, {"x": [{"y": 1, "y": 2}]}]"#, "$[1].x[0].y"),
+            (
+                r#"[{"x": 1}, {"x": [{"y": 1, "y": 2}]}]"#,
+                "$[1].x[0].y: duplicate key",
+            ),
+            (
+                r#"{"$serde_json::private::RawValue": "{\"vm\": {}, \"vm\": null}"}"#,
+                r#"$["$serde_json::private::RawValue"]: reserved key"#,
+            ),
+            (
+                r#"[{"x": 1, "\u0024serde_json::private::Number": "1"}]"#,
+                r#"$[0]["$serde_json::private::Number"]: reserved key"#,
+            ),
         ] {
-            assert_eq!(
-                parse_json::<Value>(json.as_bytes()).unwrap_err(),
-                format!("{path}: duplicate key")
-            );
+            assert_eq!(parse_json::<Value>(json.as_bytes()).unwrap_err(), error);
         }
         let json = r#"{"a": {"x": 1.5, "y": null}, "b": [{"x": 1}, {"x": -1}]}"#;
         assert_eq!(

@@ -24,6 +24,8 @@ sys.argv = [sys.argv[0], *rest]
 VM_SPEC = {'version': 1, 'kind': 'worker', 'packages': [], 'roles': [], 'network': 'none',
            'entrypoint': {'path': f'/nix/store/{"0" * 32}-x/bin/x', 'args': []},
            'vcpu': 1, 'memMiB': 512, 'diskMiB': 0, 'deadlineS': 60, 'workspace': False}
+# serde_json reads an object with this key as the JSON text in its value.
+RAW = '$serde_json::private::RawValue'
 LIMITS = {'vcpu': 1, 'memMiB': 512, 'diskMiB': 64, 'deadlineS': 60, 'maxVms': 2}
 # `wide` allows two VMs like VM_SPEC; `narrow` has too little memory for one.
 POLICY = {'version': 1, 'roles': {}, 'triggers': {
@@ -601,18 +603,26 @@ class Server(unittest.TestCase):
         stored = self.push()
         before = sorted(p.name for p in (self.root / 'state/graphs').iterdir())
         documents = {
-            '.vm': f'{{"vm": {vm}, "vm": null, {graph[1:]}',
-            '.nodes.square': graph.replace(square, f'"square": {{"package": "square", "vm": {vm}}}, {square}'),
-            '.nodes.square.vm': graph.replace(square, f'"square": {{"package": "square", "vm": {vm}, "vm": null}}'),
-            '.vm.network': f'{{"vm": {vm[:-1]}, "network": "none"}}, {graph[1:]}',
+            '.vm: duplicate key': f'{{"vm": {vm}, "vm": null, {graph[1:]}',
+            '.nodes.square: duplicate key': graph.replace(square, f'"square": {{"package": "square", "vm": {vm}}}, {square}'),
+            '.nodes.square.vm: duplicate key': graph.replace(square, f'"square": {{"package": "square", "vm": {vm}, "vm": null}}'),
+            '.vm.network: duplicate key': f'{{"vm": {vm[:-1]}, "network": "none"}}, {graph[1:]}',
+        }
+        # The same repeats inside a string, and a `vm` that reads as null.
+        raw, hidden = f'["{RAW}"]: reserved key', lambda text: json.dumps({RAW: text})
+        documents |= {
+            raw: hidden(documents['.vm: duplicate key']),
+            '.nodes.square' + raw: graph.replace(
+                square, '"square": ' + hidden(f'{{"package": "square", "vm": {vm}, "vm": null}}')),
+            '.vm' + raw: f'{{"vm": {hidden("null")}, {graph[1:]}',
         }
         inputs, pins = '{"generator.value": 2}', json.dumps(self.pins())
         twice = '{"generator.value": 2, "generator.value": 3}'
-        cases = [case for path, document in documents.items() for case in (
-            ('/graphs', document, f'${path}: duplicate key'),
-            ('/graphs', f'{{"graph": {document}}}', f'$.graph{path}: duplicate key'),
+        cases = [case for error, document in documents.items() for case in (
+            ('/graphs', document, f'${error}'),
+            ('/graphs', f'{{"graph": {document}}}', f'$.graph{error}'),
             ('/runs', f'{{"graph": {document}, "inputs": {inputs}, "packages": {pins}}}',
-             f'$.graph{path}: duplicate key'))]
+             f'$.graph{error}'))]
         cases += [
             ('/graphs', f'{{"graph": {graph}, "graph": {graph}}}', '$.graph: duplicate key'),
             ('/graphs', f'{{"vm": {vm}, "graph": {graph}}}', 'unknown field `vm`, expected `graph` or `parent`'),
@@ -621,10 +631,12 @@ class Server(unittest.TestCase):
             ('/runs', f'{{"graph": {graph}, "inputs": {inputs}, "packages": {{"square": {{}}, {pins[1:]}}}',
              '$.packages.square: duplicate key'),
             (f'/graphs/{stored}/runs', f'{{"inputs": {twice}}}', '$.inputs["generator.value"]: duplicate key'),
+            (f'/graphs/{stored}/runs', f'{{"inputs": {{"generator.value": {hidden("2")}}}}}',
+             '$.inputs["generator.value"]' + raw),
         ]
         for route, body, message in cases:
             with self.subTest(route=route, message=message):
-                json.loads(body)  # well-formed JSON, so only the repeat is wrong
+                json.loads(body)  # well-formed JSON, so only the key is wrong
                 status, response = self.request('POST', route, body)
                 self.assertEqual(status, 422, response)
                 self.assertEqual([(e['error'], e['message']) for e in response['errors']],

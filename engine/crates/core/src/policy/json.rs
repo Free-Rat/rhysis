@@ -10,6 +10,10 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use super::PolicyError;
 use crate::vm::is_name;
 
+/// How serde_json's own keys start. `Value` does not store an object with such
+/// a key: it reads `RawValue`'s string as JSON text, and `Number`'s as a number.
+const RESERVED: &str = "$serde_json::private::";
+
 pub(crate) enum Json {
     Null,
     Bool,
@@ -30,22 +34,27 @@ impl Json {
         }
     }
 
-    /// The path, from this value down, of the first key an object repeats.
-    pub fn repeated_key(&self) -> Option<String> {
+    /// The first key, from this value down, that would make a parse into other
+    /// types differ from this tree: its path and what is wrong with it.
+    pub fn refused_key(&self) -> Option<String> {
         match self {
             Json::Object(entries) => {
                 let mut seen = BTreeSet::new();
                 entries.iter().find_map(|(key, value)| {
-                    if !seen.insert(key) {
-                        return Some(field("", key));
-                    }
-                    value.repeated_key().map(|rest| field("", key) + &rest)
+                    let rest = if key.starts_with(RESERVED) {
+                        ": reserved key".into()
+                    } else if !seen.insert(key) {
+                        ": duplicate key".into()
+                    } else {
+                        value.refused_key()?
+                    };
+                    Some(field("", key) + &rest)
                 })
             }
             Json::Array(items) => items
                 .iter()
                 .enumerate()
-                .find_map(|(i, item)| item.repeated_key().map(|rest| index("", i) + &rest)),
+                .find_map(|(i, item)| Some(index("", i) + &item.refused_key()?)),
             _ => None,
         }
     }

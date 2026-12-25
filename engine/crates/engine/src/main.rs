@@ -125,8 +125,8 @@ fn main_result() -> Result<()> {
                 if size > 2 * MAX_BYTES || events.len() >= 100_000 {
                     return Err(error("limits", "event log exceeds bundle limits"));
                 }
-                let event: Event = serde_json::from_slice(&line)
-                    .map_err(|e| error("invalid-event", e.to_string()))?;
+                let event: Event =
+                    rhysis_core::parse_json(&line).map_err(|e| error("invalid-event", e))?;
                 if event
                     .fields
                     .get("graph")

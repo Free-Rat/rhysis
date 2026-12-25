@@ -328,6 +328,9 @@ class Execution(unittest.TestCase):
             square, f'"square": {{"package": "square", "vm": {json.dumps(VM_SPEC)}}}, {square}'))
         inputs = self.root / "inputs.json"
         inputs.write_text('{"generator.value": 1, "generator.value": 2}')
+        events = self.root / "repeated-events.jsonl"
+        events.write_text('{"type": "x", "run": "r", "timestamp": 0, "node": "a", "node": "b"}\n')
+        raw = "$serde_json::private::RawValue"  # serde_json would read the string as JSON
         artifact = self.root / "repeated-artifact"
         artifact.mkdir()
         shutil.copy(path, artifact / "graph.json")
@@ -347,6 +350,10 @@ class Execution(unittest.TestCase):
             ([args.engine, "run", args.parallel, *from_catalog, "--inputs", inputs], value),
             ([args.engine, "run", args.parallel, *from_catalog,
               "--input", "generator.record", '{"value": 1, "value": 2}'], "$.value: duplicate key"),
+            ([args.engine, "run", args.parallel, *from_catalog,
+              "--input", "generator.value", json.dumps({raw: "2"})], f'$["{raw}"]: reserved key'),
+            ([args.engine, "bundle", args.parallel, *from_catalog, "--events", events],
+             "$.node: duplicate key"),
         ):
             with self.subTest(command=[argv[0].name, argv[1]]):
                 result = subprocess.run(argv, capture_output=True, text=True, timeout=60)
