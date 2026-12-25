@@ -345,7 +345,8 @@ The server exposes:
 
 `readiness` is information about a valid graph, never permission to run it: what the
 policy says per trigger, and whether the VMs it asks for have runners. The fields
-are in [policy.rs](engine/crates/server/src/policy.rs).
+are in [policy.rs](engine/crates/server/src/policy.rs). It shows the policy's
+trigger names and limits to anyone who can reach the server.
 
 Invalid graphs return 422 with structured errors and are not stored. Graph IDs
 are SHA-256 hashes of normalized documents (sorted object keys and edges).
