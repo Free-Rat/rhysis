@@ -9,10 +9,14 @@
 //   withinBudget        "A new parent attempt cannot refresh the budget."
 //   approvalIsEarned    "An unknown result, failed child or exhausted budget cannot
 //                       imply approval."
+//   endIsProven         "Preserve uncertainty when termination cannot be verified."
 //   cancelAdmitsNothing "Record the request, stop further scheduling"
-//   cancelledIsStopped  "Confirm termination before reporting cancelled", "Preserve
-//                       uncertainty when termination cannot be verified."
-//   waitCanEnd          "A waiting parent must leave capacity for a child."
+//   cancelStartsNothing the same sentence, for children admitted before the request
+//   cancelledIsStopped  "Confirm termination before reporting cancelled"
+//
+// "A waiting parent must leave capacity for a child" is not modelled as written:
+// under `adr` no slot is reserved. A child without a slot is refused and the
+// parent attempt ends, which issue #96 allows.
 //
 // Assumptions that keep the model finite:
 // - A request, once sent, may reach the server never, late or repeatedly, also
@@ -21,10 +25,11 @@
 // - While a child has its supervisor, the server can see its real processes, also
 //   after a restart.
 // - Graph hashes, inputs and authentication are out of scope. Before
-//   cancellation nobody invents child IDs.
+//   cancellation nobody invents child IDs: the server does not enforce the budget.
 // - Safety only. Nothing here shows that a job makes progress.
 //
-// `nix build path:.#checks.<system>.specs -L` searches every reachable state.
+// `nix build path:.#checks.<system>.specs -L` searches every reachable state within
+// the bounds of the instance in synchronous_rounds_test.qnt.
 
 module synchronous_rounds {
   const BUDGET: int
@@ -40,9 +45,10 @@ module synchronous_rounds {
     retryFailedRound: bool, // a failed child is replaced under a second ID
     restartMeansFailed: bool, // a restart records unfinished children as failed
     approveUnlessCorrect: bool, // any end other than "correct" is the terminal result
-    cancelOneAttempt: bool, // cancellation covers the parent attempt, not the job
+    cancelOneAttempt: bool, // only requests of the cancelled parent attempt are refused
     cancelledOnStopSent: bool, // a delivered stop counts as termination
-    cancelledIgnoresStarting: bool, // only processes count, not admitted children
+    spawnIgnoresCancel: bool, // children admitted before a cancellation still start
+    lostSupervisorMeansEnded: bool, // a dead supervisor counts as proof of the end
     queueWhenFull: bool, // a child without a slot waits instead of being refused
     // Not in the ADR and not weaker: the record of a child whose supervisor died
     // becomes uncertain at once instead of staying "running".
@@ -58,7 +64,8 @@ module synchronous_rounds {
     approveUnlessCorrect: false,
     cancelOneAttempt: false,
     cancelledOnStopSent: false,
-    cancelledIgnoresStarting: false,
+    spawnIgnoresCancel: false,
+    lostSupervisorMeansEnded: false,
     queueWhenFull: false,
     lostSupervisorIsUncertain: false,
   }
@@ -76,7 +83,7 @@ module synchronous_rounds {
   // and `status` may lag behind it.
   type Child = {
     status: Status,
-    supervised: bool, // without its supervisor nothing can prove the tree gone
+    supervised: bool, // the server can see the tree, or an operator proved its end
     engine: bool,
     descendants: bool,
     outcome: Outcome,
@@ -106,8 +113,9 @@ module synchronous_rounds {
     requests: Set[{ id: Id, attempt: int }],
     children: Id -> Child,
     serverUp: bool,
-    // `attempt` is the parent attempt when the phase last changed.
-    cancel: { phase: CancelPhase, attempt: int },
+    // `attempt` is the parent attempt when the phase last changed, `spawns` the
+    // number of children ever started when cancellation was requested.
+    cancel: { phase: CancelPhase, attempt: int, spawns: int },
     // Slots held by other outer parents, each waiting for a child of its own.
     otherParents: int,
   }
@@ -115,6 +123,10 @@ module synchronous_rounds {
   var state: State
 
   pure def alive(c: Child): bool = c.engine or c.descendants
+
+  // What the server may conclude. Without a supervisor it cannot read `alive`.
+  pure def provenGone(rules: Rules, c: Child): bool =
+    if (c.supervised) not(alive(c)) else rules.lostSupervisorMeansEnded
 
   // The server cannot free the slot of a child whose end it has not verified.
   pure def holdsSlot(c: Child): bool =
@@ -131,6 +143,9 @@ module synchronous_rounds {
 
   val freeSlots =
     CAPACITY - state.otherParents - childSlots - (if (parentWaits) 1 else 0)
+
+  def spawnsOf(some: Set[Id]): int =
+    some.fold(0, (sum, id) => sum + state.children.get(id).spawns)
 
   // --- Parent ---------------------------------------------------------------
 
@@ -231,18 +246,32 @@ module synchronous_rounds {
   action updateChild(id: Id, child: Child): bool =
     state' = { ...state, children: state.children.set(id, child) }
 
+  val maySchedule =
+    state.serverUp and (state.cancel.phase == NotRequested or state.rules.spawnIgnoresCancel)
+
   action dequeue(id: Id): bool = all {
-    state.serverUp,
+    maySchedule,
     state.children.get(id).status == Queued,
     freeSlots > 0,
     updateChild(id, { ...state.children.get(id), status: Starting }),
+  }
+
+  // A cancelled job's child that never started ends without a process.
+  action dropUnstarted(id: Id): bool = {
+    val c = state.children.get(id)
+    all {
+      state.serverUp,
+      state.cancel.phase != NotRequested,
+      Set(Queued, Starting).contains(c.status),
+      updateChild(id, { ...c, status: Failed }),
+    }
   }
 
   // Separate from admission: a crash or a cancellation can come in between.
   action spawn(id: Id): bool = {
     val c = state.children.get(id)
     all {
-      state.serverUp,
+      maySchedule,
       c.status == Starting,
       updateChild(id, { ...c, status: Running, engine: true, spawns: c.spawns + 1 }),
     }
@@ -255,23 +284,23 @@ module synchronous_rounds {
 
   action recordEnd(id: Id): bool = {
     val c = state.children.get(id)
+    val engineSeenToExit = c.supervised and not(c.engine)
     all {
       state.serverUp,
       c.status == Running,
-      c.supervised,
-      not(c.engine),
-      c.descendants implies state.rules.successOnEngineExit,
+      provenGone(state.rules, c) or (state.rules.successOnEngineExit and engineSeenToExit),
       updateChild(id, { ...c, status: statusOf(c.outcome) }),
     }
   }
 
-  // The supervisor is killed. The processes may go on. The ADR does not say that
-  // the record changes, so a running child stays "running".
+  // The supervisor is killed before the tree has ended. The processes may go on.
+  // The ADR does not say what happens. Here a running child stays "running".
   action loseSupervisor(id: Id): bool = {
     val c = state.children.get(id)
     val reported = state.serverUp and state.rules.lostSupervisorIsUncertain
     all {
       Set(Running, Uncertain).contains(c.status),
+      alive(c),
       c.supervised,
       updateChild(id, {
         ...c, supervised: false, status: if (reported) Uncertain else c.status
@@ -284,6 +313,7 @@ module synchronous_rounds {
     val c = state.children.get(id)
     all {
       state.serverUp,
+      Set(Running, Uncertain).contains(c.status),
       not(c.supervised),
       not(alive(c)),
       updateChild(id, { ...c, supervised: true, status: Failed }),
@@ -294,13 +324,13 @@ module synchronous_rounds {
   // from the event log if that survived.
   action reconcile(id: Id, logSurvived: bool): bool = {
     val c = state.children.get(id)
+    val attached = c.supervised and c.engine
     val status =
-      if (c.engine) Running else if (logSurvived) statusOf(c.outcome) else Failed
+      if (attached) Running else if (logSurvived) statusOf(c.outcome) else Failed
     all {
       state.serverUp,
       c.status == Uncertain,
-      c.supervised,
-      c.engine or not(c.descendants),
+      attached or provenGone(state.rules, c),
       updateChild(id, { ...c, status: status }),
     }
   }
@@ -360,14 +390,21 @@ module synchronous_rounds {
 
   // --- Cancellation ---------------------------------------------------------
 
-  action setCancel(phase: CancelPhase): bool = all {
+  action requestCancel = all {
     state.serverUp,
-    state' = { ...state, cancel: { phase: phase, attempt: state.parent.attempt } },
+    state.cancel.phase == NotRequested,
+    state' = {
+      ...state,
+      cancel: { phase: Stopping, attempt: state.parent.attempt, spawns: spawnsOf(ids) },
+    },
   }
 
-  action requestCancel = all {
-    state.cancel.phase == NotRequested,
-    setCancel(Stopping),
+  action reportCancel(phase: CancelPhase): bool = all {
+    state.serverUp,
+    state' = {
+      ...state,
+      cancel: { ...state.cancel, phase: phase, attempt: state.parent.attempt },
+    },
   }
 
   action sendStop(id: Id): bool = {
@@ -382,23 +419,20 @@ module synchronous_rounds {
     }
   }
 
-  // Reads the actual processes: this is evidence, not the recorded status.
-  pure def verifiedStopped(rules: Rules, c: Child): bool = and {
-    c.supervised,
-    alive(c) implies (rules.cancelledOnStopSent and c.stopSent),
-    c.status == Starting implies rules.cancelledIgnoresStarting,
-  }
-
+  // Asks for evidence about processes and ignores the recorded status.
   action confirmCancelled = all {
     Set(Stopping, Unverified).contains(state.cancel.phase),
     not(parentWaits),
-    ids.forall(id => verifiedStopped(state.rules, state.children.get(id))),
-    setCancel(Cancelled),
+    ids.forall(id => {
+      val c = state.children.get(id)
+      provenGone(state.rules, c) or (state.rules.cancelledOnStopSent and c.stopSent)
+    }),
+    reportCancel(Cancelled),
   }
 
   action reportUnverified = all {
     state.cancel.phase == Stopping,
-    setCancel(Unverified),
+    reportCancel(Unverified),
   }
 
   // --- Transitions ----------------------------------------------------------
@@ -416,7 +450,7 @@ module synchronous_rounds {
     requests: Set(),
     children: Map(),
     serverUp: true,
-    cancel: { phase: NotRequested, attempt: 0 },
+    cancel: { phase: NotRequested, attempt: 0, spawns: 0 },
     otherParents: 0,
   }
 
@@ -437,8 +471,11 @@ module synchronous_rounds {
     nondet id = ids.oneOf()
     any {
       dequeue(id),
+      dropUnstarted(id),
       spawn(id),
       recordEnd(id),
+      loseSupervisor(id),
+      operatorConfirmsEnd(id),
       reconcile(id, true),
       reconcile(id, false),
       startDescendant(id),
@@ -451,33 +488,21 @@ module synchronous_rounds {
     }
   }
 
-  // What happens without another fault, a new attempt or an operator.
-  action stepUnattended = any {
+  action step = any {
+    startParent,
+    killParent,
     stepServe,
     stepChild,
+    crash,
+    restart,
+    requestCancel,
     confirmCancelled,
     reportUnverified,
     changeOtherParents(1),
     changeOtherParents(-1),
   }
 
-  action step = any {
-    stepUnattended,
-    startParent,
-    killParent,
-    crash,
-    restart,
-    requestCancel,
-    {
-      nondet id = ids.oneOf()
-      any { loseSupervisor(id), operatorConfirmsEnd(id) }
-    },
-  }
-
   // --- Invariants -----------------------------------------------------------
-
-  def spawnsOf(some: Set[Id]): int =
-    some.fold(0, (sum, id) => sum + state.children.get(id).spawns)
 
   val startedOnce =
     1.to(BUDGET).forall(round => spawnsOf(ids.filter(id => id.round == round)) <= 1)
@@ -490,16 +515,39 @@ module synchronous_rounds {
   val withinBudget = spawnsOf(ids) <= BUDGET
 
   val approvalIsEarned = state.parent.phase == Approved implies
-    ids.exists(id => state.children.get(id).outcome == Decided(Approve))
+    ids.exists(id => state.children.get(id).status == Succeeded(Approve))
+
+  val endIsProven = ids.forall(id => {
+    val c = state.children.get(id)
+    Set(Succeeded(Approve), Succeeded(Correct), Failed).contains(c.status)
+      implies (c.supervised and not(alive(c)))
+  })
 
   val cancelAdmitsNothing = ids.forall(id => not(state.children.get(id).admittedAfterCancel))
 
+  val cancelStartsNothing =
+    state.cancel.phase != NotRequested implies spawnsOf(ids) == state.cancel.spawns
+
   // A replacement parent may appear after the report. It must find nothing to run.
   val cancelledIsStopped = state.cancel.phase == Cancelled implies and {
-    ids.forall(id => not(alive(state.children.get(id)))),
+    ids.forall(id => state.children.get(id).supervised and not(alive(state.children.get(id)))),
     parentWaits implies state.parent.attempt > state.cancel.attempt,
   }
 
+  val broken: Set[str] = Set(
+    ("startedOnce", startedOnce),
+    ("roundsDoNotOverlap", roundsDoNotOverlap),
+    ("withinBudget", withinBudget),
+    ("approvalIsEarned", approvalIsEarned),
+    ("endIsProven", endIsProven),
+    ("cancelAdmitsNothing", cancelAdmitsNothing),
+    ("cancelStartsNothing", cancelStartsNothing),
+    ("cancelledIsStopped", cancelledIsStopped)
+  ).filter(((_, holds)) => not(holds)).map(((name, _)) => name)
+
+  val safe = broken == Set()
+
+  // Only says something under `queueWhenFull`: without it no child is ever queued.
   // A queued child needs a slot from someone who is not itself waiting for one.
   val waitCanEnd = match state.parent.phase {
     | Waiting(id) =>
@@ -507,21 +555,6 @@ module synchronous_rounds {
           implies (freeSlots > 0 or childSlots > 0)
     | _ => true
   }
-
-  val slotsRespected = freeSlots >= 0
-
-  val broken: Set[str] = Set(
-    ("startedOnce", startedOnce),
-    ("roundsDoNotOverlap", roundsDoNotOverlap),
-    ("withinBudget", withinBudget),
-    ("approvalIsEarned", approvalIsEarned),
-    ("cancelAdmitsNothing", cancelAdmitsNothing),
-    ("cancelledIsStopped", cancelledIsStopped),
-    ("waitCanEnd", waitCanEnd),
-    ("slotsRespected", slotsRespected)
-  ).filter(((_, holds)) => not(holds)).map(((name, _)) => name)
-
-  val safe = broken == Set()
 
   // Not an ADR rule. It fails under `adr`: see lostSupervisorTest.
   val waitIsSupervised = match state.parent.phase {

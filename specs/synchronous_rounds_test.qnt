@@ -1,5 +1,6 @@
-// Traces through synchronous_rounds.qnt. The exhaustive check covers `adr`.
-// These show that useful states are reachable and that each invariant can fail.
+// Traces through synchronous_rounds.qnt. The exhaustive check covers `adr` within
+// the bounds below. These show that useful states are reachable and that each
+// invariant can fail.
 module synchronous_rounds_test {
   import synchronous_rounds(
     BUDGET = 3, ATTEMPTS = 3, CAPACITY = 3, OTHER_PARENTS = 2
@@ -101,27 +102,29 @@ module synchronous_rounds_test {
     .then(confirmCancelled)
     .expect(state.parent.phase == Approved and state.cancel.phase == Cancelled and safe)
 
-  pure val unsupervised: State = {
-    ...initial(adr),
-    parent: { attempt: 1, phase: Waiting(child(1)) },
-    requests: Set({ id: child(1), attempt: 1 }),
-    children: Map(
-      child(1) -> { ...newChild, status: Running, supervised: false, engine: true, spawns: 1 }
-    ),
-  }
+  // The attempt ends for lack of a slot. Its request arrives again and the child
+  // runs with no parent waiting for it.
+  run refusedChildStartsLaterTest = init
+    .then(changeOtherParents(1))
+    .then(changeOtherParents(1))
+    .then(startParent)
+    .then(serve(child(1), 1, true))
+    .expect(state.parent.phase == GaveUp and ids == Set())
+    .then(serve(child(1), 1, false))
+    .then(spawn(child(1)))
+    .expect(state.parent.phase == GaveUp and spawnsOf(ids) == 1 and safe)
 
-  // The parent waits on a record that no longer changes. The flake check starts
-  // from `unsupervised` and shows that no unattended step ends the wait.
+  // The ADR does not say what happens. If the record stays "running", the parent
+  // waits forever, even after the child has approved and exited.
   run lostSupervisorTest = init
     .then(startParent)
     .then(begin(child(1), 1))
     .then(loseSupervisor(child(1)))
-    .expect(state == unsupervised and not(waitIsSupervised) and safe)
+    .then(endEngine(child(1), Decided(Approve)))
+    .then(serve(child(1), 1, true))
+    .expect(parentWaits and not(waitIsSupervised) and safe)
 
-  action initUnsupervised = state' = unsupervised
-  val stillWaiting = state.parent == unsupervised.parent
-
-  // One rule that would close the gap. The flake check covers all its states.
+  // One rule that would end the wait. The flake check covers its states too.
   action initReported = state' = initial({ ...adr, lostSupervisorIsUncertain: true })
   val safeAndSupervised = safe and waitIsSupervised
 
@@ -150,9 +153,10 @@ module synchronous_rounds_test {
     .then(begin(child(1), 1))
     .then(startDescendant(child(1)))
     .then(finish(child(1), Correct))
+    .expect(broken == Set("endIsProven"))
     .then(serve(child(1), 1, true))
     .then(begin(child(2), 1))
-    .expect(broken == Set("roundsDoNotOverlap"))
+    .expect(broken == Set("endIsProven", "roundsDoNotOverlap"))
 
   run retryOutsideTheBudgetTest = initWith({ ...adr, retryFailedRound: true })
     .then(startParent)
@@ -166,16 +170,18 @@ module synchronous_rounds_test {
     .expect(broken == Set("startedOnce", "withinBudget"))
 
   // The failed record says nothing about the engine that survived the server.
+  // Only a retry turns that into a second start and an overlap.
   run retryAfterRestartTest =
     initWith({ ...adr, retryFailedRound: true, restartMeansFailed: true })
       .then(startParent)
       .then(begin(child(1), 1))
       .then(crash)
       .then(restart)
+      .expect(broken == Set("endIsProven"))
       .then(serve(child(1), 1, true))
       .then(oneRound({ round: 1, variant: 1 }, 1, Correct))
       .then(begin(child(2), 1))
-      .expect(broken == Set("startedOnce", "roundsDoNotOverlap"))
+      .expect(broken == Set("endIsProven", "startedOnce", "roundsDoNotOverlap"))
 
   run replacementEscapesCancellationTest = initWith({ ...adr, cancelOneAttempt: true })
     .then(startParent)
@@ -185,29 +191,15 @@ module synchronous_rounds_test {
     .then(serve(child(1), 2, true))
     .expect(broken == Set("cancelAdmitsNothing"))
 
-  run inventedIdEscapesCancellationTest = initWith({ ...adr, cancelOneAttempt: true })
-    .then(startParent)
-    .then(requestCancel)
-    .then(serveInventedId(false))
-    .expect(broken == Set("cancelAdmitsNothing"))
+  // --- Queueing instead of refusing, an open choice -------------------------
 
-  run cancelledBetweenAdmissionAndSpawnTest =
-    initWith({ ...adr, cancelledIgnoresStarting: true })
-      .then(startParent)
-      .then(serve(child(1), 1, true))
-      .then(requestCancel)
-      .then(killParent)
-      .then(confirmCancelled)
-      .then(spawn(child(1)))
-      .expect(broken == Set("cancelledIsStopped"))
-
-  // Two outer parents fill a capacity that would suffice for either one.
+  // Three outer parents fill a capacity that would suffice for any one of them.
   run parentsStarveTheirChildrenTest = initWith({ ...adr, queueWhenFull: true })
     .then(changeOtherParents(1))
     .then(changeOtherParents(1))
     .then(startParent)
     .then(serve(child(1), 1, true))
-    .expect(broken == Set("waitCanEnd"))
+    .expect(not(waitCanEnd) and safe)
 
   // --- Designs the ADR rejects ----------------------------------------------
 
@@ -227,13 +219,43 @@ module synchronous_rounds_test {
     .then(spawn(child(2)))
     .expect(broken == Set("roundsDoNotOverlap"))
 
+  // The child did approve, but its record is uncertain when the parent reads it.
   run unknownBecomesApprovalTest = initWith({ ...adr, approveUnlessCorrect: true })
     .then(startParent)
     .then(begin(child(1), 1))
+    .then(endEngine(child(1), Decided(Approve)))
     .then(crash)
     .then(restart)
     .then(serve(child(1), 1, true))
     .expect(broken == Set("approvalIsEarned"))
+
+  // The child is admitted before the request and starts even after the report.
+  run spawnAfterCancelTest = initWith({ ...adr, spawnIgnoresCancel: true })
+    .then(startParent)
+    .then(serve(child(1), 1, true))
+    .then(requestCancel)
+    .then(killParent)
+    .then(confirmCancelled)
+    .then(spawn(child(1)))
+    .expect(broken == Set("cancelStartsNothing", "cancelledIsStopped"))
+
+  run lostSupervisorEndsTheRunTest = initWith({ ...adr, lostSupervisorMeansEnded: true })
+    .then(startParent)
+    .then(begin(child(1), 1))
+    .then(loseSupervisor(child(1)))
+    .then(recordEnd(child(1)))
+    .expect(broken == Set("endIsProven"))
+
+  // The report is wrong even if the unseen tree happens to be gone.
+  run lostSupervisorConfirmsCancelTest = initWith({ ...adr, lostSupervisorMeansEnded: true })
+    .then(startParent)
+    .then(begin(child(1), 1))
+    .then(requestCancel)
+    .then(killParent)
+    .then(loseSupervisor(child(1)))
+    .then(endEngine(child(1), Broken))
+    .then(confirmCancelled)
+    .expect(broken == Set("cancelledIsStopped"))
 
   run cancelledOnStopSentTest = initWith({ ...adr, cancelledOnStopSent: true })
     .then(startParent)

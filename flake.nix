@@ -348,9 +348,9 @@
           packages = self.packages.${system};
         in {
           ui = packages.ui;
-          # Hand-written traces, then exhaustive searches of the instance in the test
-          # module: the ADR rules, a parent whose child lost its supervisor, and the
-          # rule that would release it. Verbosity 3 logs state counts and traces.
+          # Hand-written traces, then exhaustive searches within the bounds of the test
+          # module: the ADR rules, and the variant that reports a lost supervisor.
+          # Verbosity 3 logs state counts and counterexamples.
           specs = pkgs.runCommand "rhysis-specs-check" {
             nativeBuildInputs = [ pkgs.quint ];
             JVM_ARGS = "-Xmx1G";
@@ -363,7 +363,6 @@
               quint verify "$spec" --backend tlc --tlc-config "$tlcConfigPath" --verbosity 3 "$@"
             }
             search --invariant safe
-            search --init initUnsupervised --step stepUnattended --invariant stillWaiting
             search --init initReported --invariant safeAndSupervised
             touch "$out"
           '';
