@@ -84,8 +84,8 @@ fn main_result() -> Result<()> {
                         node: node.into(),
                         port: port.into(),
                     },
-                    serde_json::from_str(&value)
-                        .map_err(|e| error("invalid-input", e.to_string()))?,
+                    rhysis_core::parse_json(value.as_bytes())
+                        .map_err(|e| error("invalid-input", e))?,
                 ));
             }
             _ => return Err(error("arguments", format!("unknown argument {arg}"))),

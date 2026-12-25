@@ -352,7 +352,8 @@ policy says per trigger, and whether the VMs it asks for have runners. The field
 are in [policy.rs](engine/crates/server/src/policy.rs). It shows the policy's
 trigger names and limits to anyone who can reach the server.
 
-Invalid graphs return 422 with structured errors and are not stored. Graph IDs
+Invalid graphs return 422 with structured errors and are not stored. JSON that
+repeats a key in an object is invalid here and in the engine's commands. Graph IDs
 are SHA-256 hashes of normalized documents (sorted object keys and edges).
 Identical pushes collapse. Send `{graph: DOCUMENT, parent: HASH}` to record
 ancestry; the first stored parent is retained. Layout and ancestry do not change

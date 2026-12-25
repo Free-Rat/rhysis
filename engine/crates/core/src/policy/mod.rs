@@ -6,7 +6,7 @@
 //! [`evaluate`] is the check at run start and the only source of a
 //! [`Capability`]; [`assess_registration`] only reports.
 
-mod json;
+pub(crate) mod json;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

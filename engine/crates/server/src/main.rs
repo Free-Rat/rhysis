@@ -10,8 +10,8 @@ use axum::{
 };
 use rhysis::validation;
 use rhysis_core::{Catalog, Document, ValidationError};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, value::RawValue, Value};
 use std::{collections::BTreeMap, convert::Infallible, path::PathBuf, sync::Arc};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -47,6 +47,18 @@ fn failure(status: StatusCode, kind: &str, message: impl Into<String>) -> ApiErr
 }
 fn internal(e: impl std::fmt::Display) -> ApiError {
     failure(StatusCode::INTERNAL_SERVER_ERROR, "io", e.to_string())
+}
+fn invalid_document(e: impl std::fmt::Display) -> ApiError {
+    failure(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid-document",
+        e.to_string(),
+    )
+}
+/// Reads a request body from its text, so that a repeated key is still there
+/// to refuse. A handler that takes `Json<Value>` has already lost it.
+fn parse_body<T: DeserializeOwned>(body: &RawValue) -> ApiResult<T> {
+    rhysis_core::parse_json(body.get().as_bytes()).map_err(invalid_document)
 }
 fn valid_id(id: &str) -> bool {
     (id.len() == 64
@@ -142,30 +154,31 @@ async fn get_package(
         .ok_or_else(|| failure(StatusCode::NOT_FOUND, "not-found", "unknown package"))?;
     Ok(Json(app.inspector.package(&name, package).await))
 }
+/// A push that wraps the document, to name the version it derives from.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphPush {
+    graph: Document,
+    parent: Option<String>,
+}
 async fn push_graph(
     State(app): State<Arc<App>>,
-    Json(body): Json<Value>,
+    Json(body): Json<Box<RawValue>>,
 ) -> ApiResult<Json<Value>> {
-    let (graph, parent) = if let Some(graph) = body.get("graph") {
-        (graph.clone(), body.get("parent").cloned())
+    let body: Value = parse_body(&body)?;
+    let push = if body.get("graph").is_some() {
+        serde_json::from_value(body)
     } else {
-        (body, None)
+        serde_json::from_value(body).map(|graph| GraphPush {
+            graph,
+            parent: None,
+        })
     };
-    let document: Document = serde_json::from_value(graph).map_err(|e| {
-        failure(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid-document",
-            e.to_string(),
-        )
-    })?;
-    if let Some(parent) = &parent {
-        let Some(id) = parent.as_str() else {
-            return Err(failure(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "invalid-parent",
-                "parent must be a graph hash",
-            ));
-        };
+    let GraphPush {
+        graph: document,
+        parent,
+    } = push.map_err(invalid_document)?;
+    if let Some(id) = &parent {
         if !valid_id(id) || !app.root.join("graphs").join(format!("{id}.json")).exists() {
             return Err(failure(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -195,7 +208,7 @@ async fn check_document(
     let _ = tokio::fs::remove_file(&temp).await;
     checked
 }
-async fn store_graph(app: &App, document: &Document, parent: Option<Value>) -> ApiResult<String> {
+async fn store_graph(app: &App, document: &Document, parent: Option<String>) -> ApiResult<String> {
     let id = rhysis_core::graph_hash(document);
     let path = app.root.join("graphs").join(format!("{id}.json"));
     // Serialize first insertion and publish complete files with atomic rename.
@@ -246,8 +259,9 @@ struct RunRecord {
 async fn start_run(
     State(app): State<Arc<App>>,
     Path(graph): Path<String>,
-    Json(request): Json<RunRequest>,
+    Json(body): Json<Box<RawValue>>,
 ) -> ApiResult<Json<Value>> {
+    let request: RunRequest = parse_body(&body)?;
     let graph_path = resource(&app, "graphs", &graph)?.with_extension("json");
     let document = read_value(graph_path.clone()).await?;
     check_process(&app, &graph_path, Some(&request.inputs)).await?;
@@ -271,7 +285,10 @@ struct GraphRunRequest {
 }
 /// Run an unregistered graph whose named packages are pinned to the store
 /// roots of the server catalog. Nothing from the request is executed or built.
-async fn run_graph(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+async fn run_graph(
+    State(app): State<Arc<App>>,
+    Json(body): Json<Box<RawValue>>,
+) -> ApiResult<Json<Value>> {
     let reject = |message: String| {
         failure(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -283,13 +300,7 @@ async fn run_graph(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiR
         vm::{is_entrypoint_path, is_store_path},
         PackageRef, PinnedPackage,
     };
-    let request: GraphRunRequest = serde_json::from_value(body).map_err(|e| {
-        failure(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid-document",
-            e.to_string(),
-        )
-    })?;
+    let request: GraphRunRequest = parse_body(&body)?;
     let mut document = request.graph;
     let mut used = std::collections::BTreeSet::new();
     for (id, node) in &mut document.nodes {

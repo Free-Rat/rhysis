@@ -1,6 +1,6 @@
 //! Graph, catalog, interface and message types shared by the rhysis engine and tools.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -9,6 +9,17 @@ pub mod vm;
 pub use policy::Policy;
 use vm::object;
 pub use vm::VmSpec;
+
+/// Parses JSON that came from a file, an argument or a request. An object that
+/// repeats a key is refused, because maps and `Value` would keep the last value
+/// and silently drop the first, which may be a VM spec.
+pub fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    let tree: policy::json::Json = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if let Some(path) = tree.repeated_key() {
+        return Err(format!("${path}: duplicate key"));
+    }
+    serde_json::from_slice(bytes).map_err(|e| e.to_string())
+}
 
 /// A node's package reference: a catalog name, or `{"name": ..., "hash": ...}`
 /// pinning that name to one catalog build. A bare name serializes as before,
@@ -344,6 +355,29 @@ mod tests {
         assert_eq!(
             error,
             r#"a: unknown package "sqare"; the catalog has: square"#
+        );
+    }
+
+    #[test]
+    fn parse_json_refuses_a_repeated_key_at_any_depth() {
+        for (json, path) in [
+            (r#"{"a": 1, "a": 1}"#, "$.a"),
+            (r#"{"vm": {}, "v\u006d": null}"#, "$.vm"),
+            (
+                r#"{"nodes": {"a.b": 1, "c": 2, "a.b": 3}}"#,
+                r#"$.nodes["a.b"]"#,
+            ),
+            (r#"[{"x": 1}, {"x": [{"y": 1, "y": 2}]}]"#, "$[1].x[0].y"),
+        ] {
+            assert_eq!(
+                parse_json::<Value>(json.as_bytes()).unwrap_err(),
+                format!("{path}: duplicate key")
+            );
+        }
+        let json = r#"{"a": {"x": 1.5, "y": null}, "b": [{"x": 1}, {"x": -1}]}"#;
+        assert_eq!(
+            parse_json::<Value>(json.as_bytes()).unwrap(),
+            serde_json::from_str::<Value>(json).unwrap()
         );
     }
 

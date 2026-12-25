@@ -24,7 +24,7 @@ pub fn read_json<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
     if bytes.len() > MAX_BYTES {
         return Err(Error::new("limits", format!("{path}: file exceeds 1 MiB")));
     }
-    serde_json::from_slice(&bytes)
+    rhysis_core::parse_json(&bytes)
         .map_err(|e| Error::new("invalid-document", format!("{path}: {e}")))
 }
 /// A payload rejected by its port's schema: the human message as before, and

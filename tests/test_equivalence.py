@@ -318,6 +318,42 @@ class Execution(unittest.TestCase):
                         for who in asking])
                     self.assertFalse(events.exists())
 
+    def test_every_command_refuses_a_repeated_key(self):
+        # The second `square` would replace the first and drop its VM spec.
+        square = '"square": {"package": "square"}'
+        text = json.dumps(self.graph)
+        self.assertIn(square, text)
+        path = self.root / "repeated.json"
+        path.write_text(text.replace(
+            square, f'"square": {{"package": "square", "vm": {json.dumps(VM_SPEC)}}}, {square}'))
+        inputs = self.root / "inputs.json"
+        inputs.write_text('{"generator.value": 1, "generator.value": 2}')
+        artifact = self.root / "repeated-artifact"
+        artifact.mkdir()
+        shutil.copy(path, artifact / "graph.json")
+        shutil.copy(args.catalog, artifact / "catalog.json")
+        seed = ["--input", "generator.value", "2"]
+        from_catalog = ["--catalog", args.catalog]
+        node, value = "$.nodes.square: duplicate key", '$["generator.value"]: duplicate key'
+        nodes = [arg for name, store_path in self.store_paths.items()
+                 for arg in ("--node", f"{name}={store_path}")]
+        for argv, error in (
+            *(([args.engine, name, path, *from_catalog], node) for name in ("check", "pin", "bundle")),
+            ([args.engine, "run", path, *from_catalog, *seed], node),
+            ([args.local, "check", path, *self.bindings], node),
+            ([args.local, "run", path, *self.bindings, *seed], node),
+            ([args.build, path, *nodes], node),
+            ([args.built, artifact, *seed], node),
+            ([args.engine, "run", args.parallel, *from_catalog, "--inputs", inputs], value),
+            ([args.engine, "run", args.parallel, *from_catalog,
+              "--input", "generator.record", '{"value": 1, "value": 2}'], "$.value: duplicate key"),
+        ):
+            with self.subTest(command=[argv[0].name, argv[1]]):
+                result = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertNotIn("[rhysis] start", result.stderr)
+
 
 def main():
     global args, catalog, builder

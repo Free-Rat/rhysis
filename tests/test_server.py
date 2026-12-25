@@ -71,7 +71,7 @@ class Server(unittest.TestCase):
     def request(self, method, path, body=None, headers=None):
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
         try:
-            connection.request(method, path, None if body is None else json.dumps(body),
+            connection.request(method, path, body if body is None or isinstance(body, str) else json.dumps(body),
                                headers or {'Content-Type': 'application/json'})
             response = connection.getresponse()
             content = response.read().decode()
@@ -592,6 +592,45 @@ class Server(unittest.TestCase):
             self.assertEqual(status, 200, run)
             self.assertEqual(self.wait_run(run['id'])['status'], 'ok')
         self.assertEqual((len(files('runs')), launches.read_text()), (2, 'x\nx\n'))
+
+    def test_repeated_and_misplaced_keys_are_refused_before_anything_is_stored(self):
+        # Written as text: a dict cannot hold the repeats, which is the point.
+        graph, vm = json.dumps(self.graph), json.dumps(VM_SPEC)
+        square = '"square": {"package": "square"}'
+        self.assertIn(square, graph)
+        stored = self.push()
+        before = sorted(p.name for p in (self.root / 'state/graphs').iterdir())
+        documents = {
+            '.vm': f'{{"vm": {vm}, "vm": null, {graph[1:]}',
+            '.nodes.square': graph.replace(square, f'"square": {{"package": "square", "vm": {vm}}}, {square}'),
+            '.nodes.square.vm': graph.replace(square, f'"square": {{"package": "square", "vm": {vm}, "vm": null}}'),
+            '.vm.network': f'{{"vm": {vm[:-1]}, "network": "none"}}, {graph[1:]}',
+        }
+        inputs, pins = '{"generator.value": 2}', json.dumps(self.pins())
+        twice = '{"generator.value": 2, "generator.value": 3}'
+        cases = [case for path, document in documents.items() for case in (
+            ('/graphs', document, f'${path}: duplicate key'),
+            ('/graphs', f'{{"graph": {document}}}', f'$.graph{path}: duplicate key'),
+            ('/runs', f'{{"graph": {document}, "inputs": {inputs}, "packages": {pins}}}',
+             f'$.graph{path}: duplicate key'))]
+        cases += [
+            ('/graphs', f'{{"graph": {graph}, "graph": {graph}}}', '$.graph: duplicate key'),
+            ('/graphs', f'{{"vm": {vm}, "graph": {graph}}}', 'unknown field `vm`, expected `graph` or `parent`'),
+            ('/runs', f'{{"graph": {graph}, "inputs": {twice}, "packages": {pins}}}',
+             '$.inputs["generator.value"]: duplicate key'),
+            ('/runs', f'{{"graph": {graph}, "inputs": {inputs}, "packages": {{"square": {{}}, {pins[1:]}}}',
+             '$.packages.square: duplicate key'),
+            (f'/graphs/{stored}/runs', f'{{"inputs": {twice}}}', '$.inputs["generator.value"]: duplicate key'),
+        ]
+        for route, body, message in cases:
+            with self.subTest(route=route, message=message):
+                json.loads(body)  # well-formed JSON, so only the repeat is wrong
+                status, response = self.request('POST', route, body)
+                self.assertEqual(status, 422, response)
+                self.assertEqual([(e['error'], e['message']) for e in response['errors']],
+                                 [('invalid-document', message)])
+        self.assertEqual(sorted(p.name for p in (self.root / 'state/graphs').iterdir()), before)
+        self.assertEqual(list((self.root / 'state/runs').iterdir()), [])
 
 if __name__ == '__main__':
     unittest.main()

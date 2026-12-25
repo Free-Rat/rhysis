@@ -10,7 +10,7 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use super::PolicyError;
 use crate::vm::is_name;
 
-pub(super) enum Json {
+pub(crate) enum Json {
     Null,
     Bool,
     Int(i128),
@@ -26,6 +26,26 @@ impl Json {
     pub fn keys(&self) -> Option<BTreeSet<&str>> {
         match self {
             Json::Object(entries) => Some(entries.iter().map(|(key, _)| key.as_str()).collect()),
+            _ => None,
+        }
+    }
+
+    /// The path, from this value down, of the first key an object repeats.
+    pub fn repeated_key(&self) -> Option<String> {
+        match self {
+            Json::Object(entries) => {
+                let mut seen = BTreeSet::new();
+                entries.iter().find_map(|(key, value)| {
+                    if !seen.insert(key) {
+                        return Some(field("", key));
+                    }
+                    value.repeated_key().map(|rest| field("", key) + &rest)
+                })
+            }
+            Json::Array(items) => items
+                .iter()
+                .enumerate()
+                .find_map(|(i, item)| item.repeated_key().map(|rest| index("", i) + &rest)),
             _ => None,
         }
     }
