@@ -320,6 +320,85 @@ class Server(unittest.TestCase):
         self.assertEqual(list((self.root/'state').glob('run-*')), [])
         self.assertEqual(self.request('GET', '/runs/' + run)[1], record)
 
+    def log_launches(self, engine=args.engine):
+        """Push a graph of one node that logs the value of each launch."""
+        launches, source = self.root / 'launches', self.root / 'logging-source'
+        source.write_text(f'#!/bin/sh\nwhile read -r line; do echo "$line" >> {launches}; done\n')
+        source.chmod(0o755)
+        catalog = json.loads(Path(args.catalog).read_text())
+        catalog['generator']['executable'] = str(source)
+        self.restart_with_catalog(catalog, engine)
+        self.graph = {'version': 1, 'nodes': {'generator': {'package': 'generator'}}, 'edges': []}
+        return self.push(), lambda: sorted(
+            json.loads(line)['data'] for line in launches.read_text().splitlines())
+
+    def test_a_client_that_hangs_up_leaves_no_run_unfinished(self):
+        graph, launched = self.log_launches()
+        runs = self.root / 'state/runs'
+        def start(run, value):
+            return self.request('POST', f'/graphs/{graph}/runs', {'id': run, 'inputs': {'generator.value': value}})
+        began = time.monotonic()
+        self.assertEqual(start(str(uuid.uuid4()), 0)[0], 200)
+        reply_time = time.monotonic() - began
+        sent = {}
+        for value in range(1, 41):
+            run = sent[value] = str(uuid.uuid4())
+            body = json.dumps({'id': run, 'inputs': {'generator.value': value}})
+            with socket.create_connection(('127.0.0.1', self.port)) as client:
+                client.sendall((f'POST /graphs/{graph}/runs HTTP/1.1\r\nHost: test\r\n'
+                                f'Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n{body}').encode())
+                if value % 2:
+                    # Hang up as soon as the run is published.
+                    deadline = time.monotonic() + 10
+                    while not (runs / run).exists():
+                        self.assertLess(time.monotonic(), deadline, 'run was never published')
+                else:
+                    time.sleep(reply_time * value / 40)
+        for path in list(runs.iterdir()):
+            self.assertEqual(self.wait_run(path.name)['status'], 'ok')
+        # Repeating a request finds its run, or starts the one that was cut off.
+        for value, run in sent.items():
+            self.assertEqual(start(run, value)[0], 200)
+            self.assertEqual(self.wait_run(run)['status'], 'ok')
+        self.assertEqual(launched(), list(range(41)))
+
+    def test_different_inputs_racing_for_one_run_id_conflict(self):
+        # Hold both checks until the other request got there too, so neither
+        # request sees the run of the other before it tries to publish its own.
+        gate, engine = self.root / 'gate', self.root / 'gated-engine'
+        engine.write_text(f'''#!{sys.executable}
+import os, sys, time
+gate = {str(gate)!r}
+if sys.argv[1] == 'check' and os.path.isdir(gate):
+    open(f'{{gate}}/{{os.getpid()}}', 'w').close()
+    deadline = time.monotonic() + 5
+    while len(os.listdir(gate)) < 2:
+        if time.monotonic() > deadline:
+            sys.exit('the other request never got to its check')
+        time.sleep(.005)
+os.execv({args.engine!r}, [{args.engine!r}, *sys.argv[1:]])
+''')
+        engine.chmod(0o755)
+        graph, launched = self.log_launches(str(engine))
+        winners = []
+        for first in range(0, 10, 2):
+            gate.mkdir()
+            run = str(uuid.uuid4())
+            def start(value):
+                return value, *self.request('POST', f'/graphs/{graph}/runs',
+                                            {'id': run, 'inputs': {'generator.value': value}})
+            with concurrent.futures.ThreadPoolExecutor(2) as workers:
+                won, lost = sorted(workers.map(start, (first, first + 1)), key=lambda reply: reply[1])
+            for path in gate.iterdir():
+                path.unlink()
+            gate.rmdir()
+            self.assertEqual((won[1], lost[1]), (200, 409), (won, lost))
+            self.assertEqual(lost[2]['errors'][0]['error'], 'run-id-conflict')
+            record = self.wait_run(run)
+            self.assertEqual((record['status'], record['inputs']), ('ok', {'generator.value': won[0]}))
+            winners.append(won[0])
+        self.assertEqual(launched(), winners)
+
     def test_live_sse_starts_before_run_finishes(self):
         # Use a source that waits, so the test observes a live line before outputs exist.
         catalog = json.loads(Path(args.catalog).read_text())
@@ -348,10 +427,10 @@ class Server(unittest.TestCase):
         self.assertEqual(record['status'],'running')
         self.assertEqual(self.wait_run(run['id'])['status'],'ok')
 
-    def restart_with_catalog(self, catalog):
+    def restart_with_catalog(self, catalog, engine=args.engine):
         self.stop()
         path=self.root/'catalog.json';path.write_text(json.dumps(catalog))
-        self.process=subprocess.Popen([args.server,'--catalog',str(path),'--engine',args.engine,
+        self.process=subprocess.Popen([args.server,'--catalog',str(path),'--engine',engine,
             '--state-dir',str(self.root/'state'),'--listen',f'127.0.0.1:{self.port}',
             '--ui',str(self.root/'ui')],stdout=self.log,stderr=self.log)
         for _ in range(200):
