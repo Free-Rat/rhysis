@@ -24,6 +24,10 @@
 // - A dead parent leaves only late requests and an occupied slot (`otherParents`).
 // - While a child has its supervisor, the server can see its real processes, also
 //   after a restart.
+// - Checking for a cancellation, starting the process and recording it is one
+//   atomic step (`spawn`). An implementation must make it so, or wait for a launch
+//   in progress before it confirms a cancellation (issue #97). In the second case
+//   that launch still breaks `cancelStartsNothing`, but not `cancelledIsStopped`.
 // - Graph hashes, inputs and authentication are out of scope. Before
 //   cancellation nobody invents child IDs: the server does not enforce the budget.
 // - Safety only. Nothing here shows that a job makes progress.
@@ -45,6 +49,7 @@ module synchronous_rounds {
     retryFailedRound: bool, // a failed child is replaced under a second ID
     restartMeansFailed: bool, // a restart records unfinished children as failed
     approveUnlessCorrect: bool, // any end other than "correct" is the terminal result
+    lostLogMeansApproved: bool, // a decision lost with the event log counts as approval
     cancelOneAttempt: bool, // only requests of the cancelled parent attempt are refused
     cancelledOnStopSent: bool, // a delivered stop counts as termination
     spawnIgnoresCancel: bool, // children admitted before a cancellation still start
@@ -62,6 +67,7 @@ module synchronous_rounds {
     retryFailedRound: false,
     restartMeansFailed: false,
     approveUnlessCorrect: false,
+    lostLogMeansApproved: false,
     cancelOneAttempt: false,
     cancelledOnStopSent: false,
     spawnIgnoresCancel: false,
@@ -325,8 +331,9 @@ module synchronous_rounds {
   action reconcile(id: Id, logSurvived: bool): bool = {
     val c = state.children.get(id)
     val attached = c.supervised and c.engine
+    val withoutLog = if (state.rules.lostLogMeansApproved) Succeeded(Approve) else Failed
     val status =
-      if (attached) Running else if (logSurvived) statusOf(c.outcome) else Failed
+      if (attached) Running else if (logSurvived) statusOf(c.outcome) else withoutLog
     all {
       state.serverUp,
       c.status == Uncertain,
@@ -515,7 +522,10 @@ module synchronous_rounds {
   val withinBudget = spawnsOf(ids) <= BUDGET
 
   val approvalIsEarned = state.parent.phase == Approved implies
-    ids.exists(id => state.children.get(id).status == Succeeded(Approve))
+    ids.exists(id => {
+      val c = state.children.get(id)
+      c.status == Succeeded(Approve) and c.outcome == Decided(Approve)
+    })
 
   val endIsProven = ids.forall(id => {
     val c = state.children.get(id)
@@ -542,7 +552,8 @@ module synchronous_rounds {
     ("endIsProven", endIsProven),
     ("cancelAdmitsNothing", cancelAdmitsNothing),
     ("cancelStartsNothing", cancelStartsNothing),
-    ("cancelledIsStopped", cancelledIsStopped)
+    ("cancelledIsStopped", cancelledIsStopped),
+    ("slotsRespected", freeSlots >= 0)
   ).filter(((_, holds)) => not(holds)).map(((name, _)) => name)
 
   val safe = broken == Set()

@@ -229,6 +229,17 @@ module synchronous_rounds_test {
     .then(serve(child(1), 1, true))
     .expect(broken == Set("approvalIsEarned"))
 
+  // The record says approved, but the child failed and its event log is lost.
+  run lostLogBecomesApprovalTest = initWith({ ...adr, lostLogMeansApproved: true })
+    .then(startParent)
+    .then(begin(child(1), 1))
+    .then(endEngine(child(1), Broken))
+    .then(crash)
+    .then(restart)
+    .then(reconcile(child(1), false))
+    .then(serve(child(1), 1, true))
+    .expect(broken == Set("approvalIsEarned"))
+
   // The child is admitted before the request and starts even after the report.
   run spawnAfterCancelTest = initWith({ ...adr, spawnIgnoresCancel: true })
     .then(startParent)
