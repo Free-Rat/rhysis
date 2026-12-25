@@ -343,6 +343,10 @@ The server exposes:
 | `GET /runs/{id}` | Run inputs, status, outputs and error |
 | `GET /runs/{id}/events` | Live or recorded SSE events |
 
+Neither run route authenticates its caller, so both refuse a valid request for a
+graph that asks for a VM, whatever the policy: 403 `policy-denied`, logged,
+before a new graph is stored or a run exists.
+
 `readiness` is information about a valid graph, never permission to run it: what the
 policy says per trigger, and whether the VMs it asks for have runners. The fields
 are in [policy.rs](engine/crates/server/src/policy.rs).

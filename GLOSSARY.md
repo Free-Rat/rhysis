@@ -91,7 +91,7 @@ Data in a node (a package default, overridden in the graph), copied into the gra
 _Avoid_: image, flavour
 
 **Policy**:
-The rules that decide which senders may start which graphs, and what the VM specs in those graphs may ask for. Default deny, allowlists and ceilings only. rhysis-server is to apply it (TODO #79). See ADR 0011.
+The rules that decide which senders may start which graphs, and what the VM specs in those graphs may ask for. Default deny, allowlists and ceilings only. rhysis-server applies it. See ADR 0011.
 _Avoid_: rules, ACL
 
 **Trigger**:

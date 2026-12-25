@@ -542,5 +542,56 @@ class Server(unittest.TestCase):
         self.assertEqual(readiness['policy']['reasons'],
                          [{'field': 'network', 'node': 'square', 'asked': 'internet', 'limit': None}])
 
+    def test_unauthenticated_routes_never_run_a_graph_that_asks_for_a_vm(self):
+        # The engine is wrapped to log every graph it is told to run, so a run
+        # that leaves no record would still show.
+        launches, engine = self.root / 'launches', self.root / 'engine'
+        launches.touch()
+        engine.write_text(f'#!/bin/sh\n[ "$1" != run ] || echo x >> {launches}\nexec {args.engine} "$@"\n')
+        engine.chmod(0o755)
+        catalog = json.loads(Path(args.catalog).read_text())
+        inputs = {'generator.value': 2}
+
+        def direct(graph, inputs):
+            return self.request('POST', '/runs', {'graph': graph, 'inputs': inputs, 'packages': self.pins()})
+
+        def registered(graph, inputs):
+            _, pushed = self.request('POST', '/graphs', graph)
+            return self.request('POST', f'/graphs/{pushed["id"]}/runs', {'inputs': inputs})
+
+        def files(kind):
+            return sorted(p.name for p in (self.root / 'state' / kind).iterdir())
+
+        denials = 0
+        for policy in (None, POLICY):
+            self.restart_with_catalog(catalog, '--engine', str(engine),
+                                      *(['--policy', self.write_policy(policy)] if policy else []))
+            for asking, who in (((None,), 'the graph'), (('square',), 'node square'),
+                                ((None, 'double'), 'the graph, node double')):
+                graph = self.with_vm(*asking)
+                _, pushed = self.request('POST', '/graphs', graph)
+                self.assertEqual(pushed['readiness']['policy']['eligible'], policy is not None)
+                graphs = files('graphs')
+                for route in (direct, registered, direct, registered):
+                    with self.subTest(policy=policy is not None, asking=asking, route=route.__name__):
+                        status, response = route(graph, inputs)
+                        self.assertEqual(status, 403, response)
+                        self.assertEqual([e['error'] for e in response['errors']], ['policy-denied'])
+                        self.assertTrue(response['errors'][0]['message'].endswith('asked for by ' + who))
+                        denials += 1
+                        # Input validation still comes first.
+                        status, response = route(graph, {'generator.value': 'bad'})
+                        self.assertEqual((status, response['errors'][0]['error']), (422, 'invalid-input'))
+                self.assertEqual(files('graphs'), graphs)
+        self.assertEqual((files('runs'), launches.read_text()), ([], ''))
+        log = (self.root / 'server.log').read_text().splitlines()
+        self.assertEqual(len([line for line in log if line.startswith('policy-denied: graph ')]), denials)
+        # The same requests without a VM spec run under the same policy.
+        for route in (direct, registered):
+            status, run = route(self.graph, inputs)
+            self.assertEqual(status, 200, run)
+            self.assertEqual(self.wait_run(run['id'])['status'], 'ok')
+        self.assertEqual((len(files('runs')), launches.read_text()), (2, 'x\nx\n'))
+
 if __name__ == '__main__':
     unittest.main()

@@ -19,6 +19,7 @@ use tokio::{
 };
 use tower_http::services::{ServeDir, ServeFile};
 
+mod admission;
 mod inspection;
 mod policy;
 
@@ -248,9 +249,11 @@ async fn start_run(
     Json(request): Json<RunRequest>,
 ) -> ApiResult<Json<Value>> {
     let graph_path = resource(&app, "graphs", &graph)?.with_extension("json");
-    read_value(graph_path.clone()).await?;
+    let document = read_value(graph_path.clone()).await?;
     check_process(&app, &graph_path, Some(&request.inputs)).await?;
-    launch_run(&app, graph, graph_path, request.inputs).await
+    let document: Document = serde_json::from_value(document).map_err(internal)?;
+    let admitted = admission::admit(graph, &document)?;
+    launch_run(&app, admitted, request.inputs).await
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -327,16 +330,17 @@ async fn run_graph(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiR
         return Err(reject("packages contains unused entries".into()));
     }
     check_document(&app, &document, Some(&request.inputs)).await?;
-    let id = store_graph(&app, &document, None).await?;
-    let graph_path = app.root.join("graphs").join(format!("{id}.json"));
-    launch_run(&app, id, graph_path, request.inputs).await
+    let admitted = admission::admit(rhysis_core::graph_hash(&document), &document)?;
+    store_graph(&app, &document, None).await?;
+    launch_run(&app, admitted, request.inputs).await
 }
 async fn launch_run(
     app: &App,
-    graph: String,
-    graph_path: PathBuf,
+    admitted: admission::Admitted,
     inputs: BTreeMap<String, Value>,
 ) -> ApiResult<Json<Value>> {
+    let graph = admitted.into_graph();
+    let graph_path = app.root.join("graphs").join(format!("{graph}.json"));
     let id = uuid::Uuid::new_v4().to_string();
     let dir = app.root.join("runs").join(&id);
     tokio::fs::create_dir(&dir).await.map_err(internal)?;

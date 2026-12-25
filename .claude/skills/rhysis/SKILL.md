@@ -21,6 +21,8 @@ When execution is requested and you know every approved output root, `POST /runs
 
 Start a run when the user's request includes execution: `POST /graphs/{id}/runs` with `{"inputs":{"node.port":VALUE}}`. Only supply unconnected input ports. Input payloads are JSON values validated against their declared schemas. The response contains a run ID and `/runs/{id}/view` link. Give the human the absolute link by resolving it against the server URL. `GET /runs/{id}` reports running/ok/failed and outputs; `GET /runs/{id}/events` streams or replays SSE. Resume with `Last-Event-ID` equal to the last received zero-based event line ID.
 
+HTTP 403 `policy-denied` means the graph asks for a VM, which these routes never grant. Report it. Never remove a `vm` field to make a graph run: that drops the isolation it asks for.
+
 ## Worked example
 
 Fetch the live catalog, then check that the packages and ports used by `graphs/parallel.json` exist and their schemas match. That checked-in document demonstrates fan-out, a join, and conditional outputs without duplicating a package catalog in this skill.
