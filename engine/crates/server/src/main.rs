@@ -20,11 +20,13 @@ use tokio::{
 use tower_http::services::{ServeDir, ServeFile};
 
 mod inspection;
+mod policy;
 
 struct App {
     root: PathBuf,
     catalog_path: PathBuf,
     catalog: Catalog,
+    policy: rhysis_core::Policy,
     engine: String,
     graph_lock: tokio::sync::Mutex<()>,
     inspector: inspection::Inspector,
@@ -173,7 +175,10 @@ async fn push_graph(
     }
     check_document(&app, &document, None).await?;
     let id = store_graph(&app, &document, parent).await?;
-    Ok(Json(json!({"id":id,"link":format!("/graphs/{id}/view")})))
+    let readiness = policy::readiness(&app.policy, &document);
+    Ok(Json(
+        json!({"id":id,"link":format!("/graphs/{id}/view"),"readiness":readiness}),
+    ))
 }
 /// Run the engine's checks on a document that is not stored yet.
 async fn check_document(
@@ -214,6 +219,7 @@ async fn graph_bundle(
     let bundle =
         validation::bundle(&document, &app.catalog, &checked).map_err(|e| internal(e.message))?;
     let mut value = serde_json::to_value(bundle).map_err(internal)?;
+    value["readiness"] = json!(policy::readiness(&app.policy, &document));
     if let Ok(meta) = read_value(path.with_extension("meta.json")).await {
         value["parent"] = meta["parent"].clone();
     }
@@ -497,7 +503,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .to_string_lossy()
         .into_owned();
     let mut ui = "ui/dist".to_string();
+    let mut policy = rhysis_core::Policy::default();
     while let Some(arg) = args.next() {
+        // After any options, since the packaged server puts its own first.
+        if arg == "policy" {
+            policy::or_exit(policy::command(&args.collect::<Vec<_>>()));
+            return Ok(());
+        }
         let value = args.next().ok_or("option requires a value")?;
         match arg.as_str() {
             "--state-dir" => root = Some(PathBuf::from(value)),
@@ -505,6 +517,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--listen" => listen = value,
             "--engine" => engine = value,
             "--ui" => ui = value,
+            "--policy" => policy = policy::or_exit(policy::load(&value)),
             _ => return Err(format!("unknown option {arg}").into()),
         }
     }
@@ -546,6 +559,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         root,
         catalog_path,
         catalog,
+        policy,
         engine,
         graph_lock: tokio::sync::Mutex::new(()),
         inspector: inspection::Inspector::new(

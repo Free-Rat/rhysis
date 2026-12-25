@@ -369,7 +369,7 @@
           '';
           server = pkgs.runCommand "rhysis-server-check" {} ''
             ${pkgs.python3}/bin/python3 ${./tests/test_server.py} \
-              --server ${packages.engine}/bin/rhysis-server \
+              --server ${packages.server}/bin/rhysis-server \
               --engine ${packages.engine}/bin/rhysis \
               --catalog ${packages.catalog} \
               --parallel ${./graphs/parallel.json} -v

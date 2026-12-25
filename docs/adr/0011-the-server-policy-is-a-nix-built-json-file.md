@@ -164,6 +164,6 @@ Reading it: `@tomasz` on Matrix may start `agent-task` and `deploy-site`, with V
 
 - rhysis-server gains a policy loader, the evaluation above, `policy check`, and a widening request on the Matrix front end. The policy types live in `crates/core`, so tests and the config repo's CI share them.
 - Every VM-running graph needs a trigger entry before it can run on the home server. A new graph, sender or role is a PR to the config repo; this is the intended friction.
-- The graph resource in the API gains a runnable mark with reasons (TODO #19).
+- The graph resource in the API gains a `readiness` with the policy result per trigger, computed from the policy loaded at start rather than stored. It reports runners apart from policy, because a version policy allows may still have none.
 - `version` leaves room to change the schema; the server accepts only versions it knows and says which it supports.
 - The glossary gains **Policy**, **Trigger** and **Widening request**.

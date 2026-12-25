@@ -15,7 +15,7 @@ Write a graph document:
 
 Nodes are addressed by graph-local names; edges have `from` and `to` arrays of `[node, port]`. Inputs and layout are separate from this document. Each destination input has one writer. Required unconnected ports are run parameters. A join starts when every required input arrives; a branch may omit an output. Unconnected output ports become the run's outputs.
 
-Push the document to `POST /graphs` as JSON. For a derived version, send `{"graph":DOCUMENT,"parent":"existing-graph-hash"}`. A valid push returns `{"id":"hash","link":"/graphs/hash/view"}`; identical normalized content returns the same ID. A rejected push returns HTTP 422 and `{"errors":[...]}`. Use each error's `error`, `node`, `port`, `edge`, `from`, `to` and `message` to correct the document, then push again. `GET /graphs/{id}` returns its self-contained bundle.
+Push the document to `POST /graphs` as JSON. For a derived version, send `{"graph":DOCUMENT,"parent":"existing-graph-hash"}`. A valid push returns `{"id":"hash","link":"/graphs/hash/view","readiness":{...}}`; `readiness` says whether the server's policy could allow the graph and is not permission to run it. Identical normalized content returns the same ID. A rejected push returns HTTP 422 and `{"errors":[...]}`. Use each error's `error`, `node`, `port`, `edge`, `from`, `to` and `message` to correct the document, then push again. `GET /graphs/{id}` returns its self-contained bundle.
 
 When execution is requested and you know every approved output root, `POST /runs` accepts `{"graph":DOCUMENT,"packages":{"NAME":{"storePath":"OUTPUT_ROOT"}},"inputs":INPUTS}` in one request. Include each used package exactly once.
 

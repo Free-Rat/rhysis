@@ -21,6 +21,15 @@ parser.add_argument('--parallel', required=True)
 args, rest = parser.parse_known_args()
 sys.argv = [sys.argv[0], *rest]
 
+VM_SPEC = {'version': 1, 'kind': 'worker', 'packages': [], 'roles': [], 'network': 'none',
+           'entrypoint': {'path': f'/nix/store/{"0" * 32}-x/bin/x', 'args': []},
+           'vcpu': 1, 'memMiB': 512, 'diskMiB': 0, 'deadlineS': 60, 'workspace': False}
+LIMITS = {'vcpu': 1, 'memMiB': 512, 'diskMiB': 64, 'deadlineS': 60, 'maxVms': 2}
+# `wide` allows two VMs like VM_SPEC; `narrow` has too little memory for one.
+POLICY = {'version': 1, 'roles': {}, 'triggers': {
+    name: {'kind': 'api', 'senders': ['token'], 'graphs': ['demo'], 'roles': [], 'limits': limits}
+    for name, limits in (('wide', LIMITS), ('narrow', {**LIMITS, 'memMiB': 256}))}}
+
 
 class Server(unittest.TestCase):
     def setUp(self):
@@ -310,12 +319,12 @@ class Server(unittest.TestCase):
         self.assertEqual(record['status'],'running')
         self.assertEqual(self.wait_run(run['id'])['status'],'ok')
 
-    def restart_with_catalog(self, catalog):
+    def restart_with_catalog(self, catalog, *options):
         self.stop()
         path=self.root/'catalog.json';path.write_text(json.dumps(catalog))
         self.process=subprocess.Popen([args.server,'--catalog',str(path),'--engine',args.engine,
             '--state-dir',str(self.root/'state'),'--listen',f'127.0.0.1:{self.port}',
-            '--ui',str(self.root/'ui')],stdout=self.log,stderr=self.log)
+            '--ui',str(self.root/'ui'),*options],stdout=self.log,stderr=self.log)
         for _ in range(200):
             try:
                 if self.request('GET','/catalog')[0]==200: return
@@ -457,6 +466,81 @@ class Server(unittest.TestCase):
         node=next(e for e in events if e['type']=='node.finished')
         self.assertEqual(node['exit_code'],7)
         self.assertTrue(node['error'])
+
+    def write_policy(self, policy):
+        path = self.root / 'policy.json'
+        path.write_text(json.dumps(policy))
+        return str(path)
+
+    def with_vm(self, *asking):
+        """The graph with a VM spec on each of ASKING: node names, or None for the graph."""
+        graph = copy.deepcopy(self.graph)
+        for node in asking:
+            (graph if node is None else graph['nodes'][node])['vm'] = VM_SPEC
+        return graph
+
+    def test_policy_check_and_start_refuse_the_same_files(self):
+        def server(*argv):
+            result = subprocess.run([args.server, *argv], capture_output=True, text=True, timeout=10)
+            return result.returncode, result.stdout, result.stderr
+        path = self.write_policy(POLICY)
+        self.assertEqual(server('policy', 'check', path), (0, f'{path}: policy OK\n', ''))
+        for argv in ((), ('check',), ('check', path, path), ('test', path)):
+            self.assertEqual(server('policy', *argv),
+                             (1, '', 'usage: rhysis-server policy check FILE\n'))
+        bad = copy.deepcopy(POLICY)
+        bad['triggers']['wide']['limits']['vcpu'] = 33
+        bad['triggers']['narrow']['roles'] = ['ghost']
+        path = self.write_policy(bad)
+        errors = (f'{path}: $.triggers.wide.limits.vcpu: 33 is out of range 1..=32\n'
+                  f'{path}: $.triggers.narrow.roles[0]: role "ghost" is not defined in $.roles\n')
+        missing = str(self.root / 'missing.json')
+        state = self.root / 'refused'
+        for file, expected in ((path, errors), (missing, f'{missing}: No such file')):
+            for argv in (('policy', 'check', file),
+                         ('--catalog', args.catalog, '--state-dir', str(state),
+                          '--listen', '127.0.0.1:0', '--policy', file)):
+                with self.subTest(argv=argv):
+                    status, stdout, stderr = server(*argv)
+                    self.assertEqual((status, stdout), (1, ''))
+                    self.assertTrue(stderr.startswith(expected), stderr)
+                    self.assertNotIn('listening', stderr)
+        self.assertFalse(state.exists())
+
+    def readiness(self, graph):
+        """Push GRAPH; the readiness it gets then, and again when retrieved."""
+        status, pushed = self.request('POST', '/graphs', graph)
+        self.assertEqual(status, 200, pushed)
+        status, bundle = self.request('GET', '/graphs/' + pushed['id'])
+        self.assertEqual(status, 200, bundle)
+        self.assertEqual(bundle['readiness'], pushed['readiness'])
+        return pushed['id'], pushed['readiness']
+
+    def test_readiness_follows_the_policy_loaded_at_start(self):
+        nothing = {'eligible': False, 'reasons': [], 'triggers': {}}
+        graph, readiness = self.readiness(self.with_vm(None, 'square'))
+        self.assertEqual(readiness, {'policy': nothing, 'runners': 'unknown'})
+        self.assertEqual(self.readiness(self.graph)[1],
+                         {'policy': {**nothing, 'eligible': True}, 'runners': 'not-required'})
+        catalog = json.loads(Path(args.catalog).read_text())
+        self.restart_with_catalog(catalog, '--policy', self.write_policy(POLICY))
+        excess = [{'field': 'memMiB', 'node': node, 'asked': 512, 'limit': 256}
+                  for node in (None, 'square')]
+        # The stored version is assessed again, not read back with its old result.
+        status, bundle = self.request('GET', '/graphs/' + graph)
+        self.assertEqual(status, 200, bundle)
+        self.assertEqual(bundle['readiness'], {'runners': 'unknown', 'policy': {
+            'eligible': True, 'reasons': [], 'triggers': {'wide': [], 'narrow': excess}}})
+        _, readiness = self.readiness(self.with_vm(None, 'square', 'double'))
+        self.assertFalse(readiness['policy']['eligible'])
+        self.assertEqual(readiness['policy']['triggers']['wide'],
+                         [{'field': 'maxVms', 'node': None, 'asked': 3, 'limit': 2}])
+        networked = self.with_vm('square')
+        networked['nodes']['square']['vm'] = {**VM_SPEC, 'network': 'internet'}
+        _, readiness = self.readiness(networked)
+        self.assertFalse(readiness['policy']['eligible'])
+        self.assertEqual(readiness['policy']['reasons'],
+                         [{'field': 'network', 'node': 'square', 'asked': 'internet', 'limit': None}])
 
 if __name__ == '__main__':
     unittest.main()

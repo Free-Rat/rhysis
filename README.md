@@ -322,6 +322,14 @@ and package identity must belong to the same output. Restart after catalog chang
 the graph and inputs before saving a pinned graph and starting a normal run.
 The response contains the run ID and viewer link. No builds or downloads occur.
 
+`--policy FILE` loads the policy (ADR 0011) once at start; an invalid file stops
+the server before it listens, with one `FILE: $.path: problem` line each. To run
+the same validation alone:
+
+```sh
+nix run path:.#server -- policy check policy.json
+```
+
 The server exposes:
 
 | Request | Result |
@@ -329,11 +337,15 @@ The server exposes:
 | `GET /catalog` | Live package interfaces, hashes and schemas |
 | `GET /catalog/{name}` | Inspect package source, definition, references, derivation and signatures |
 | `POST /runs` | Validate a graph, approved store paths and inputs, then start a run |
-| `POST /graphs` | Validate and store a graph; return `{id, link}` |
-| `GET /graphs/{id}` | Self-contained bundle |
+| `POST /graphs` | Validate and store a graph; return `{id, link, readiness}` |
+| `GET /graphs/{id}` | Self-contained bundle, with `readiness` |
 | `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess |
 | `GET /runs/{id}` | Run inputs, status, outputs and error |
 | `GET /runs/{id}/events` | Live or recorded SSE events |
+
+`readiness` is information about a valid graph, never permission to run it: what the
+policy says per trigger, and whether the VMs it asks for have runners. The fields
+are in [policy.rs](engine/crates/server/src/policy.rs).
 
 Invalid graphs return 422 with structured errors and are not stored. Graph IDs
 are SHA-256 hashes of normalized documents (sorted object keys and edges).
