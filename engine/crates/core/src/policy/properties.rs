@@ -650,3 +650,104 @@ fn decisions_match_what_was_broken() {
         Ok(coverage(case))
     });
 }
+
+/// Fails if BEFORE denies what AFTER permits, where AFTER asks for more or
+/// allows less. Where both allow, the run must not gain anything either.
+fn never_gains(
+    before: Result<Capability, Denial>,
+    after: Result<Capability, Denial>,
+) -> Result<Vec<&'static str>, TestCaseError> {
+    Ok(vec![match (before, after) {
+        (Err(_), Err(_)) => "still denied",
+        (Ok(_), Err(_)) => "now denied",
+        (Err(denial), Ok(_)) => {
+            return Err(TestCaseError::fail(format!("{denial:?} became permission")))
+        }
+        (Ok(before), Ok(after)) => {
+            prop_assert!(after.roles.is_subset(&before.roles));
+            prop_assert!(after.max_vms <= before.max_vms);
+            "still allowed"
+        }
+    }])
+}
+
+const MOVES: [(&str, usize); 3] = [
+    ("still denied", 30),
+    ("now denied", 5),
+    ("still allowed", 5),
+];
+
+/// Cuts entries and ceilings in every part of a policy, keeping it valid. Each
+/// set bit of CUT removes one entry.
+fn tighten(policy: &Value, mut cut: u64, lower: [u32; 5]) -> Value {
+    let mut policy = policy.clone();
+    let mut keep = move || {
+        cut = cut.rotate_right(1);
+        cut >> 63 == 0
+    };
+    let mut shorten = |list: &mut Value, least: usize| {
+        let list = list.as_array_mut().unwrap();
+        let first = list.first().cloned();
+        list.retain(|_| keep());
+        if list.len() < least {
+            list.extend(first);
+        }
+    };
+    for (_, trigger) in policy["triggers"].as_object_mut().unwrap() {
+        shorten(&mut trigger["senders"], 1);
+        shorten(&mut trigger["graphs"], 1);
+        shorten(&mut trigger["roles"], 0);
+        let floors = LIMIT.map(|(least, _)| least).into_iter().chain([0]);
+        for ((field, least), by) in NUMBERS.iter().chain(&["maxVms"]).zip(floors).zip(lower) {
+            let limit = trigger["limits"][*field].as_u64().unwrap() as u32;
+            trigger["limits"][*field] = limit.saturating_sub(by).max(least).into();
+        }
+    }
+    for (_, role) in policy["roles"].as_object_mut().unwrap() {
+        shorten(&mut role["networks"], 1);
+    }
+    policy
+}
+
+#[test]
+fn a_tighter_policy_never_turns_a_denial_into_permission() {
+    // Two masks, so that about a quarter of the entries go.
+    let cut = (any::<u64>(), any::<u64>()).prop_map(|(a, b)| a & b);
+    let by = || prop_oneof![4 => Just(0), 1 => Just(1), 1 => 1..100_000u32];
+    let strategy = (case(), cut, [by(), by(), by(), by(), by()])
+        .prop_map(|(case, cut, lower)| (tighten(&case.policy, cut, lower), case));
+    let name = "a_tighter_policy_never_turns_a_denial_into_permission";
+    check(name, strategy, &MOVES, |(tighter, case)| {
+        never_gains(
+            case.decide(&case.policy, &case.document),
+            case.decide(tighter, &case.document),
+        )
+    });
+}
+
+#[test]
+fn asking_for_more_never_turns_a_denial_into_permission() {
+    let by = || prop_oneof![3 => Just(0), 1 => Just(1), 1 => 1..100_000u32];
+    let raises = prop::collection::vec([by(), by(), by(), by()], 5);
+    // One more VM like the last one is a higher demand too.
+    let strategy = (case(), raises, any::<bool>()).prop_map(|(case, raises, one_more)| {
+        let mut greedier = case.setup.clone();
+        for (placed, raise) in greedier.vms.iter_mut().zip(raises) {
+            for (i, by) in raise.into_iter().enumerate() {
+                placed.vm.demand[i] = (placed.vm.demand[i] + by).min(DEMAND[i].1);
+            }
+        }
+        if let Some(last) = greedier.vms.last().filter(|_| one_more).cloned() {
+            let node = Some("one-more".into());
+            greedier.vms.push(Placed { node, ..last });
+        }
+        (greedier.document(), case)
+    });
+    let name = "asking_for_more_never_turns_a_denial_into_permission";
+    check(name, strategy, &MOVES, |(greedier, case)| {
+        never_gains(
+            case.decide(&case.policy, &case.document),
+            case.decide(&case.policy, greedier),
+        )
+    });
+}
