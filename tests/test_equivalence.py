@@ -351,10 +351,12 @@ class Execution(unittest.TestCase):
                 with error:
                     return error.code, json.load(error)
 
-        @settings(max_examples=16, derandomize=True, deadline=None)
+        # Hypothesis picks new examples when this code changes, so the places
+        # of the specs are not left to it.
+        @settings(max_examples=6, derandomize=True, deadline=None)
         @given(data=st.data(), value=st.integers(-3, 3),
                operations=st.lists(st.sampled_from(["double", "square"]), max_size=3))
-        def agree(data, value, operations):
+        def agree(on_graph, on_nodes, data, value, operations):
             note("replay: nix run path:.#verify-execution -- "
                  "Execution.test_both_run_routes_deny_a_vm_graph_and_run_it_without_vms")
             # From an empty state, so that an example does not depend on others.
@@ -371,9 +373,11 @@ class Execution(unittest.TestCase):
             packages = {name: self.packages[name] for name in names}
             inputs = {"n0.value": value}
             graph = copy.deepcopy(plain)
-            asking = data.draw(st.sets(st.sampled_from(["the graph", *ids]), min_size=1))
-            for who in sorted(asking):
-                (graph if who == "the graph" else graph["nodes"][who])["vm"] = data.draw(specs)
+            if on_graph:
+                graph["vm"] = data.draw(specs)
+            if on_nodes:
+                for node in sorted(data.draw(st.sets(st.sampled_from(ids), min_size=1))):
+                    graph["nodes"][node]["vm"] = data.draw(specs)
 
             direct = {"graph": graph, "inputs": inputs, "packages": packages}
             answers = [post("/runs", direct), post("/runs", direct)]
@@ -400,7 +404,8 @@ class Execution(unittest.TestCase):
             self.assertEqual(launches.read_text(), "x\n" * 2)
             self.assertEqual(len(list((state / "runs").iterdir())), 2)
 
-        agree()
+        for on_graph, on_nodes in ((True, False), (False, True), (True, True)):
+            agree(on_graph, on_nodes)
 
     def test_every_command_refuses_a_repeated_key(self):
         # The second `square` would replace the first and drop its VM spec.
