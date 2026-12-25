@@ -8,10 +8,10 @@ Execution: graphs/parallel.json gives the same outputs through `rhysis run`
 (bare and pinned), `rhysis-local run` (directory nodes, and a directory node
 mixed with the catalog), `rhysis-local serve`, `rhysis-server` (registered and
 direct runs) and `rhysis-built` on a graph artifact. The artifact comes from the
-real `rhysis-build` (nix build). A graph that asks for a VM runs through none of
-the local commands. With --sandbox, where nested Nix is not
+real `rhysis-build` (nix build). With --sandbox, where nested Nix is not
 available, its files come from the same script's prepare() instead, so the
 catalog entries and pins are the builder's but the final store copy is not run.
+A graph that asks for a VM runs through none of the local commands.
 """
 import argparse
 import copy
