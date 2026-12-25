@@ -104,7 +104,7 @@ impl PackageRef {
 #[derive(Clone, Serialize)]
 pub struct DocumentNode {
     pub package: PackageRef,
-    /// The VM this node asks for (ADR 0010). The engine ignores it.
+    /// The VM this node asks for (ADR 0010).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vm: Option<VmSpec>,
 }
@@ -173,7 +173,7 @@ impl<'de> Deserialize<'de> for Edge {
 #[derive(Clone, Serialize)]
 pub struct Document {
     pub version: u32,
-    /// The graph's own execution host (the graph VM, ADR 0007 and 0010). The engine ignores it.
+    /// The graph's own execution host (the graph VM, ADR 0007 and 0010).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vm: Option<VmSpec>,
     pub nodes: BTreeMap<String, DocumentNode>,

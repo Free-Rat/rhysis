@@ -271,6 +271,8 @@ nix run path:.#engine -- check graphs/parallel.json --catalog result-catalog \
 Errors identify their kind and the affected node, port or edge (the destination
 endpoint). Required unconnected inputs are valid graph parameters; `run` and
 `check --require-inputs` require their values. The runner uses the same validation.
+A graph that asks for a VM (ADR 0010) passes `check`, `pin` and `build`, but `run`
+refuses it before any node starts, because the engine starts host processes only.
 
 Record a run as a live JSON Lines event stream:
 

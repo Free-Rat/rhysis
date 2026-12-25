@@ -10,7 +10,7 @@ The design on the stocznia side (one template turns a spec into a VM, CI builds 
 
 ## The spec
 
-A document node gains an optional `vm` field, and so does the document itself for the graph's own execution host (the graph VM, ADR 0007). The engine ignores it (the engine never learns where anything runs); rhysis-server reads it for policy, and the node that asks for the VM carries the same spec.
+A document node gains an optional `vm` field, and so does the document itself for the graph's own execution host (the graph VM, ADR 0007). The engine starts host processes only, so `rhysis run` refuses a document with a `vm` before any node starts, rather than dropping the isolation it asks for; `check`, `pin` and `bundle` accept it. How the engine inside a graph VM runs such a document is open (TODO #81). rhysis-server reads the spec for policy, and the node that asks for the VM carries the same spec.
 
 | Field | Type | Meaning |
 |---|---|---|

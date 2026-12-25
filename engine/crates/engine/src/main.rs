@@ -153,6 +153,7 @@ fn main_result() -> Result<()> {
         );
         return Ok(());
     }
+    validation::refuse_vm_specs(&document)?;
     let events =
         rhysis::Events::open(event_path.as_deref(), run_id).map_err(|e| error("events", e))?;
     let inputs: std::collections::BTreeMap<_, _> =

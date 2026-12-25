@@ -299,6 +299,31 @@ pub fn check(document: &Document, catalog: &Catalog) -> Result<Checked, Vec<Erro
         Err(errors)
     }
 }
+/// Refuses a document that asks for a VM (ADR 0010), with one error per spec:
+/// this engine starts every node as a host process. Such a document is still
+/// valid, so only `run` calls this.
+pub fn refuse_vm_specs(document: &Document) -> Result<(), Vec<Error>> {
+    let errors: Vec<Error> = document
+        .vm_specs()
+        .map(|(node, _)| {
+            let error = |who: &str| {
+                Error::new(
+                    "unsupported-isolation",
+                    format!("{who} asks for a VM, which this engine cannot start"),
+                )
+            };
+            match node {
+                Some(node) => error(node).node(node),
+                None => error("the graph"),
+            }
+        })
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
 /// Required unconnected ports are run parameters. They are valid in a graph,
 /// and must be supplied when checking a concrete run.
 pub fn check_inputs(

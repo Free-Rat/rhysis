@@ -8,7 +8,8 @@ Execution: graphs/parallel.json gives the same outputs through `rhysis run`
 (bare and pinned), `rhysis-local run` (directory nodes, and a directory node
 mixed with the catalog), `rhysis-local serve`, `rhysis-server` (registered and
 direct runs) and `rhysis-built` on a graph artifact. The artifact comes from the
-real `rhysis-build` (nix build). With --sandbox, where nested Nix is not
+real `rhysis-build` (nix build). A graph that asks for a VM runs through none of
+the local commands. With --sandbox, where nested Nix is not
 available, its files come from the same script's prepare() instead, so the
 catalog entries and pins are the builder's but the final store copy is not run.
 """
@@ -32,6 +33,9 @@ args = catalog = builder = None  # set by main()
 # Requests go to 127.0.0.1 only, never through an HTTP proxy from the environment.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 LISTENING = re.compile(r"listening at (http://127\.0\.0\.1:[0-9]+)\n")
+VM_SPEC = {"version": 1, "kind": "worker", "packages": [], "roles": [], "network": "none",
+           "entrypoint": {"path": f"/nix/store/{'0' * 32}-x/bin/x", "args": []},
+           "vcpu": 1, "memMiB": 512, "diskMiB": 0, "deadlineS": 60, "workspace": False}
 
 
 def write(path, value):
@@ -157,21 +161,8 @@ class Execution(unittest.TestCase):
             filesystem_node(directory, entry, names)
             self.bindings.extend(["--node", f"{name}={directory}"])
 
-        if args.sandbox:
-            self.artifact = self.root / "artifact"
-            self.artifact.mkdir()
-            files, refs = builder.prepare(args.engine, args.parallel, store_paths)
-            expected_refs = set(store_paths.values())
-            for name in store_paths:
-                expected_refs.update(builder.store_root(s) for s in catalog[name]["schemas"])
-            self.assertEqual(set(refs), expected_refs)
-            for filename, text in files.items():
-                (self.artifact / filename).write_text(text)
-        else:
-            targets = [arg for name, path in store_paths.items()
-                       for arg in ("--node", f"{name}={path}")]
-            self.artifact = Path(command(args.build, args.parallel, *targets,
-                                         "--out-link", self.root / "artifact", timeout=300).strip())
+        self.store_paths = store_paths
+        self.artifact = self.build(args.parallel, "artifact")
         self.assertEqual(json.loads((self.artifact / "graph.json").read_text()), self.pinned)
         self.assertEqual(json.loads((self.artifact / "catalog.json").read_text()),
                          {name: catalog[name] for name in store_paths})
@@ -190,6 +181,24 @@ class Execution(unittest.TestCase):
         self.registered = self.request("/graphs", self.graph)["id"]
         self.pinned_id = self.request("/graphs", self.pinned)["id"]
         self.assertNotEqual(self.registered, self.pinned_id)
+
+    def build(self, graph_path, name):
+        """The graph artifact of GRAPH_PATH, linked or assembled as ROOT/NAME."""
+        if not args.sandbox:
+            targets = [arg for package, path in self.store_paths.items()
+                       for arg in ("--node", f"{package}={path}")]
+            return Path(command(args.build, graph_path, *targets,
+                                "--out-link", self.root / name, timeout=300).strip())
+        artifact = self.root / name
+        artifact.mkdir()
+        files, refs = builder.prepare(args.engine, graph_path, self.store_paths)
+        expected_refs = set(self.store_paths.values())
+        for package in self.store_paths:
+            expected_refs.update(builder.store_root(s) for s in catalog[package]["schemas"])
+        self.assertEqual(set(refs), expected_refs)
+        for filename, text in files.items():
+            (artifact / filename).write_text(text)
+        return artifact
 
     def serve(self, state, *argv):
         # A file keeps draining even after readiness, without a pipe or reader thread.
@@ -280,6 +289,34 @@ class Execution(unittest.TestCase):
                 with self.subTest(value=value, graph=graph_id, method="direct"):
                     body = {"graph": graph, "inputs": inputs, "packages": self.packages}
                     self.assertEqual(self.run_http("/runs", body, self.pinned_id), expected)
+
+    def test_vm_specs_are_checked_pinned_and_built_but_never_run(self):
+        seed = ["--input", "generator.value", "2"]
+        for asking in (["the graph"], ["generator"], ["the graph", "double", "square"]):
+            graph = copy.deepcopy(self.graph)
+            for who in asking:
+                (graph if who == "the graph" else graph["nodes"][who])["vm"] = VM_SPEC
+            name = asking[-1].replace(" ", "-")
+            path = write(self.root / f"vm-{name}.json", graph)
+            for check in ([args.engine, "check", path, "--catalog", args.catalog, *seed],
+                          [args.local, "check", path, *self.bindings, *seed]):
+                self.assertEqual(json.loads(command(*check)), {"errors": []})
+            pinned = pin(path, args.catalog)
+            self.assertEqual(pinned.get("vm"), graph.get("vm"))
+            artifact = self.build(path, f"artifact-{name}")
+            self.assertEqual(json.loads((artifact / "graph.json").read_text()), pinned)
+            events = self.root / f"events-{name}"
+            for argv in ([args.engine, "run", path, "--catalog", args.catalog],
+                         [args.local, "run", path, *self.bindings],
+                         [args.built, artifact]):
+                with self.subTest(asking=asking, command=argv[0].name):
+                    result = subprocess.run([*argv, *seed, "--events", events],
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                    self.assertEqual(result.stderr.splitlines(), [
+                        f"[rhysis] error: {who} asks for a VM, which this engine cannot start"
+                        for who in asking])
+                    self.assertFalse(events.exists())
 
 
 def main():
