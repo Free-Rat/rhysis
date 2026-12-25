@@ -16,15 +16,19 @@ supervised correction loop. Generate the sequence ahead of time (ADR 0009).
 Each wrapper waits for one server-managed child. A successful child returns
 a decision that selects either the next wrapper or the terminal result.
 An unknown result, failed child or exhausted budget cannot imply approval.
-The application owns the budget, evidence rules and recovery policy.
+The application owns the budget and the evidence rules.
+
+A failed or uncertain round ends the job. A retry or a replacement under
+another ID could exceed the budget or overlap work that is still running.
 
 A subgraph remains an ordinary packaged command (ADR 0006). A node can invoke
 an engine directly within its existing authority, or request a separately
 admitted run. Use the latter when recovery needs a server record. Reuse the
 same child ID and exact graph and inputs across parent attempts. On a lost
-reply, reconcile the record before retrying. A new parent attempt cannot
-refresh the budget. The parent fields in ADR 0008 help inspection. They
-cannot authenticate a caller or authorize a child.
+reply, reconcile the record before repeating the request. A new parent
+attempt may reattach to the same child but cannot refresh the budget. The
+parent fields in ADR 0008 help inspection. They cannot authenticate a caller
+or authorize a child.
 
 ## Placement and lifetime
 
@@ -33,15 +37,26 @@ explicitly permits trusted orchestration, the pinned, reviewed outer graph
 may run locally to avoid holding an idle VM. It may also run isolated.
 Directly invoked code shares its trust boundary. Keep customer code, agent
 harnesses and publication credentials outside the local parent. Enforce each
-child's required isolation independently. A waiting parent must leave capacity
-for a child. Do not start a later round until earlier execution has stopped.
+child's required isolation independently.
 
-Cancellation is asynchronous. Record the request, stop further scheduling,
-propagate the stop to active children and terminate descendants. Work may
-progress during propagation. Confirm termination before reporting cancelled
-or authorizing recovery. Preserve uncertainty when termination cannot be
-verified. Requests already sent to external systems may still take effect.
-The publisher must reconcile them separately.
+If no slot is free, the server refuses the child and the parent attempt ends
+explicitly. The server never queues children, because waiting parents could
+then hold every slot. A child has finished only once all its processes are
+proven gone, since descendants can outlive the engine. Do not start a later
+round before that. When a run loses its supervisor, its record becomes
+uncertain at once and the waiting parent gives up explicitly. A record left
+as running would keep the parent waiting forever.
+
+Cancellation is asynchronous and covers the whole job, including replacement
+parents. Record the request, stop further scheduling, propagate the stop to
+active children and terminate descendants. Work may progress during
+propagation. Wait for a launch already in progress and stop it like any other
+child, so that no process starts after the report. Confirm termination before
+reporting cancelled or authorizing recovery. Preserve uncertainty when
+termination cannot be verified. If a child approves after the request,
+cancellation wins and the job does not end as approved. Requests already sent
+to external systems may still take effect. The publisher must reconcile them
+separately.
 
 ## Consequences
 
