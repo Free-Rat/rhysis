@@ -602,21 +602,26 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let mut runs = tokio::fs::read_dir(root.join("runs")).await?;
     while let Some(entry) = runs.next_entry().await? {
         let path = entry.path().join("run.json");
-        if let Ok(mut record) = read_value(path.clone()).await {
-            if record["status"] == "running" {
-                if !entry.path().join("stopped").is_file() {
-                    return Err(format!(
-                        "{}: cannot confirm termination, reconcile before restarting",
-                        path.display()
-                    )
-                    .into());
-                }
-                record["status"] = json!("failed");
-                record["error"] = json!("server restarted during run");
-                write_value(&path, &record)
-                    .await
-                    .map_err(|error| error.1.to_string())?;
+        let mut record = read_value(path.clone()).await.map_err(|error| {
+            format!(
+                "{}: cannot read run record; confirm its processes ended, then restore it or move its folder away: {}",
+                path.display(),
+                error.1
+            )
+        })?;
+        if record["status"] == "running" {
+            if !entry.path().join("stopped").is_file() {
+                return Err(format!(
+                    "{}: cannot confirm termination, reconcile before restarting",
+                    path.display()
+                )
+                .into());
             }
+            record["status"] = json!("failed");
+            record["error"] = json!("server restarted during run");
+            write_value(&path, &record)
+                .await
+                .map_err(|error| error.1.to_string())?;
         }
     }
     let app = Arc::new(App {

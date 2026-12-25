@@ -494,6 +494,16 @@ for _ in range(1500):
         self.assertNotEqual(second.returncode, 0)
         self.assertIn(reason, second.stderr)
 
+    def supervisor(self, pids):
+        status = Path(f"/proc/{pids[0]}/status").read_text()
+        return int(status.split("PPid:")[1].split()[0])
+
+    def kill_if_alive(self, pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
     def assert_stopped(self, pids):
         (self.root / "release").touch()
         for pid in pids:
@@ -512,8 +522,7 @@ for _ in range(1500):
         self.assertEqual(record.read_bytes(), before)
 
         # Freeze supervision across server death so recovery races deterministically.
-        status = Path(f"/proc/{pids[0]}/status").read_text()
-        supervisor = int(status.split("PPid:")[1].split()[0])
+        supervisor = self.supervisor(pids)
         os.kill(supervisor, signal.SIGSTOP)
         try:
             for _ in range(500):
@@ -534,8 +543,7 @@ for _ in range(1500):
     @unittest.skipUnless(sys.platform == "linux", "requires Linux child subreaper")
     def test_service_wide_term_preserves_cleanup(self):
         run, pids = self.long_run()
-        status = Path(f"/proc/{pids[0]}/status").read_text()
-        supervisor = int(status.split("PPid:")[1].split()[0])
+        supervisor = self.supervisor(pids)
         os.kill(supervisor, signal.SIGTERM)
         os.kill(pids[0], signal.SIGTERM)
         self.stop()
@@ -557,6 +565,30 @@ for _ in range(1500):
         self.assertEqual(self.wait_run(run)["status"], "failed")
         self.assert_stopped(pids)
 
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux child subreaper")
+    def test_supervisor_death_leaves_the_run_unresolved(self):
+        run, pids = self.long_run()
+        for pid in pids:
+            self.addCleanup(self.kill_if_alive, pid)
+        supervisor = self.supervisor(pids)
+        record = self.root / "state" / "runs" / run / "run.json"
+        os.kill(supervisor, signal.SIGKILL)
+        for _ in range(500):
+            if not Path(f"/proc/{supervisor}").exists():
+                break
+            time.sleep(0.01)
+        else:
+            self.fail("server never reaped the supervisor")
+        # The engine is still alive, so nothing may report an end from here on.
+        for _ in range(50):
+            _, response = self.request("GET", "/runs/" + run)
+            self.assertNotIn(response["status"], ("ok", "failed"))
+            time.sleep(0.02)
+        os.kill(pids[0], 0)
+        self.stop()
+        self.assert_refused(f"{record}: cannot confirm termination")
+        self.assertNotIn(json.loads(record.read_text())["status"], ("ok", "failed"))
+
     def test_restart_requires_termination_evidence(self):
         self.stop()
         directory = self.root / "state" / "runs" / "interrupted"
@@ -565,6 +597,15 @@ for _ in range(1500):
         record.write_text('{"status":"running"}')
         self.assert_refused("cannot confirm termination")
         self.assertEqual(json.loads(record.read_text())["status"], "running")
+
+    def test_restart_stops_at_an_unreadable_run_record(self):
+        self.stop()
+        directory = self.root / "state" / "runs" / "cut-off"
+        directory.mkdir()
+        record = directory / "run.json"
+        record.touch()
+        self.assert_refused(f"{record}: cannot read run record")
+        self.assertEqual(record.read_bytes(), b"")
 
     def test_large_inputs_use_files_and_required_inputs_rejected(self):
         schema=self.root/'schema.json'
