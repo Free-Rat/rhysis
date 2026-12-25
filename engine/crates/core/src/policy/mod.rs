@@ -446,4 +446,6 @@ pub fn assess_registration(policy: &Policy, document: &Document) -> Registration
 }
 
 #[cfg(test)]
+mod properties;
+#[cfg(test)]
 mod tests;

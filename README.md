@@ -469,6 +469,11 @@ Rust unit tests, viewer reducer/form tests and (on Linux) the `login` app and
 `scripts/forgejo-api.sh` against a stub Forgejo. Node is only needed to build
 the viewer, not to run the packaged server.
 
+The generated policy cases (`engine/crates/core/src/policy/properties.rs`) come
+from a fixed seed, so a failure repeats. It prints the smallest failing case
+and the command to replay it. Set `PROPTEST_RNG_SEED` and `PROPTEST_CASES` to
+try other cases or more of them.
+
 The `equivalence` check (`tests/test_equivalence.py`) tests pin/check
 resolution and compares one graph's outputs across `rhysis run`,
 `rhysis-local`, `rhysis-server` and a graph artifact. Nested Nix isn't

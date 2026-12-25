@@ -214,34 +214,41 @@ fn rejects_empty_senders_and_graphs() {
 }
 
 #[test]
-fn rejects_list_lengths_outside_the_tables() {
-    let names = |n: usize| Value::from((0..n).map(|i| format!("n{i}")).collect::<Vec<_>>());
-    rejected_at(
-        &mutated(|v| v["roles"]["majtek"]["networks"] = json!([])),
-        "$.roles.majtek.networks",
-    );
-    rejected_at(
-        &mutated(|v| v["roles"]["majtek"]["networks"] = names(17)),
-        "$.roles.majtek.networks",
-    );
-    rejected_at(
-        &mutated(|v| v["triggers"]["matrix-ops"]["senders"] = names(65)),
-        "$.triggers.matrix-ops.senders",
-    );
-    rejected_at(
-        &mutated(|v| v["triggers"]["matrix-ops"]["graphs"] = names(65)),
-        "$.triggers.matrix-ops.graphs",
-    );
+fn list_lengths_are_accepted_exactly_within_the_tables() {
+    for (list, least, most) in [
+        ("/roles/majtek/networks", 1, 16),
+        ("/triggers/matrix-ops/senders", 1, 64),
+        ("/triggers/matrix-ops/graphs", 1, 64),
+        ("/triggers/matrix-ops/roles", 0, 16),
+    ] {
+        let with = |n: usize| {
+            mutated(|v| {
+                let names: Vec<_> = (0..n).map(|i| format!("n{i}")).collect();
+                // Defined as roles, so only the length can be wrong.
+                for name in &names {
+                    v["roles"][name] = json!({"networks": ["forgejo"]});
+                }
+                *v.pointer_mut(list).unwrap() = json!(names);
+            })
+        };
+        for n in [least, most] {
+            assert!(load(&with(n)).is_ok(), "{list}: {n}");
+        }
+        for n in least.checked_sub(1).into_iter().chain([most + 1]) {
+            let errors = rejected_at(&with(n), &format!("${}", list.replace('/', ".")));
+            assert_eq!(errors.len(), 1, "{list}: {n}: {errors:?}");
+        }
+    }
+}
+
+#[test]
+fn sender_lengths_count_characters() {
     rejected_at(
         &mutated(|v| v["triggers"]["matrix-ops"]["senders"] = json!(["x".repeat(257)])),
         "$.triggers.matrix-ops.senders[0]",
     );
     assert!(load(&mutated(
         |v| v["triggers"]["matrix-ops"]["senders"] = json!(["é".repeat(256)])
-    ))
-    .is_ok());
-    assert!(load(&mutated(
-        |v| v["triggers"]["matrix-ops"]["roles"] = json!([])
     ))
     .is_ok());
 }
