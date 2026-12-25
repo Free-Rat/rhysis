@@ -348,6 +348,25 @@
           packages = self.packages.${system};
         in {
           ui = packages.ui;
+          # Hand-written traces, then exhaustive searches of the instance in the test
+          # module: the ADR rules, a parent whose child lost its supervisor, and the
+          # rule that would release it. Verbosity 3 logs state counts and traces.
+          specs = pkgs.runCommand "rhysis-specs-check" {
+            nativeBuildInputs = [ pkgs.quint ];
+            JVM_ARGS = "-Xmx1G";
+            tlcConfig = builtins.toJSON { maxHeap = "-Xmx2G"; stackSize = "-Xss16m"; workers = 2; };
+            passAsFile = [ "tlcConfig" ];
+          } ''
+            spec=${./specs}/synchronous_rounds_test.qnt
+            quint test "$spec" --seed 1
+            search() {
+              quint verify "$spec" --backend tlc --tlc-config "$tlcConfigPath" --verbosity 3 "$@"
+            }
+            search --invariant safe
+            search --init initUnsupervised --step stepUnattended --invariant stillWaiting
+            search --init initReported --invariant safeAndSupervised
+            touch "$out"
+          '';
           # Nested Nix builds are unavailable in the sandbox, so the artifact files
           # come from rhysis-build.py's prepare(); `nix run .#verify-execution`
           # runs the same tests against a real `nix build` artifact.

@@ -1,0 +1,533 @@
+// Bounded correction rounds with synchronous child runs (ADR 0015).
+//
+// One job: successive attempts of an outer graph walk a fixed sequence of
+// wrappers. Each wrapper asks the server for its child and waits for the
+// decision. Invariants and the ADR sentences they come from:
+//
+//   startedOnce         "Reuse the same child ID [...] across parent attempts."
+//   roundsDoNotOverlap  "Do not start a later round until earlier execution has stopped."
+//   withinBudget        "A new parent attempt cannot refresh the budget."
+//   approvalIsEarned    "An unknown result, failed child or exhausted budget cannot
+//                       imply approval."
+//   cancelAdmitsNothing "Record the request, stop further scheduling"
+//   cancelledIsStopped  "Confirm termination before reporting cancelled", "Preserve
+//                       uncertainty when termination cannot be verified."
+//   waitCanEnd          "A waiting parent must leave capacity for a child."
+//
+// Assumptions that keep the model finite:
+// - A request, once sent, may reach the server never, late or repeatedly, also
+//   after its sender died. A reply arrives at once or is lost.
+// - A dead parent leaves only late requests and an occupied slot (`otherParents`).
+// - While a child has its supervisor, the server can see its real processes, also
+//   after a restart.
+// - Graph hashes, inputs and authentication are out of scope. Before
+//   cancellation nobody invents child IDs.
+// - Safety only. Nothing here shows that a job makes progress.
+//
+// `nix build path:.#checks.<system>.specs -L` searches every reachable state.
+
+module synchronous_rounds {
+  const BUDGET: int
+  const ATTEMPTS: int
+  const CAPACITY: int
+  const OTHER_PARENTS: int
+
+  // Each flag replaces the behaviour in `adr` with a weaker or wrong one.
+  type Rules = {
+    childIdPerAttempt: bool, // the child ID depends on the parent attempt
+    childSubmitsSuccessor: bool, // a live child posts the next round itself
+    successOnEngineExit: bool, // success is recorded while descendants may live
+    retryFailedRound: bool, // a failed child is replaced under a second ID
+    restartMeansFailed: bool, // a restart records unfinished children as failed
+    approveUnlessCorrect: bool, // any end other than "correct" is the terminal result
+    cancelOneAttempt: bool, // cancellation covers the parent attempt, not the job
+    cancelledOnStopSent: bool, // a delivered stop counts as termination
+    cancelledIgnoresStarting: bool, // only processes count, not admitted children
+    queueWhenFull: bool, // a child without a slot waits instead of being refused
+    // Not in the ADR and not weaker: the record of a child whose supervisor died
+    // becomes uncertain at once instead of staying "running".
+    lostSupervisorIsUncertain: bool,
+  }
+
+  pure val adr: Rules = {
+    childIdPerAttempt: false,
+    childSubmitsSuccessor: false,
+    successOnEngineExit: false,
+    retryFailedRound: false,
+    restartMeansFailed: false,
+    approveUnlessCorrect: false,
+    cancelOneAttempt: false,
+    cancelledOnStopSent: false,
+    cancelledIgnoresStarting: false,
+    queueWhenFull: false,
+    lostSupervisorIsUncertain: false,
+  }
+
+  type Decision = Approve | Correct
+  type Outcome = NoOutcome | Decided(Decision) | Broken
+
+  // What the server has durably recorded about a child.
+  type Status = Queued | Starting | Running | Succeeded(Decision) | Failed | Uncertain
+
+  // `variant` is 0 for the round's stable ID.
+  type Id = { round: int, variant: int }
+
+  // The process tree is the engine and its descendants. It outlives the server,
+  // and `status` may lag behind it.
+  type Child = {
+    status: Status,
+    supervised: bool, // without its supervisor nothing can prove the tree gone
+    engine: bool,
+    descendants: bool,
+    outcome: Outcome,
+    stopSent: bool,
+    spawns: int,
+    admittedAfterCancel: bool,
+  }
+
+  pure val newChild: Child = {
+    status: Starting,
+    supervised: true,
+    engine: false,
+    descendants: false,
+    outcome: NoOutcome,
+    stopSent: false,
+    spawns: 0,
+    admittedAfterCancel: false,
+  }
+
+  type Phase = Down | Waiting(Id) | Approved | Exhausted | GaveUp
+  type CancelPhase = NotRequested | Stopping | Unverified | Cancelled
+  type Reply = Record(Status) | Refused
+
+  type State = {
+    rules: Rules,
+    parent: { attempt: int, phase: Phase },
+    requests: Set[{ id: Id, attempt: int }],
+    children: Id -> Child,
+    serverUp: bool,
+    // `attempt` is the parent attempt when the phase last changed.
+    cancel: { phase: CancelPhase, attempt: int },
+    // Slots held by other outer parents, each waiting for a child of its own.
+    otherParents: int,
+  }
+
+  var state: State
+
+  pure def alive(c: Child): bool = c.engine or c.descendants
+
+  // The server cannot free the slot of a child whose end it has not verified.
+  pure def holdsSlot(c: Child): bool =
+    alive(c) or Set(Starting, Running, Uncertain).contains(c.status)
+
+  val ids = state.children.keys()
+
+  val parentWaits = match state.parent.phase {
+    | Waiting(_) => true
+    | _ => false
+  }
+
+  val childSlots = ids.filter(id => holdsSlot(state.children.get(id))).size()
+
+  val freeSlots =
+    CAPACITY - state.otherParents - childSlots - (if (parentWaits) 1 else 0)
+
+  // --- Parent ---------------------------------------------------------------
+
+  pure def idFor(s: State, round: int): Id =
+    { round: round, variant: if (s.rules.childIdPerAttempt) s.parent.attempt else 0 }
+
+  // Entering a wait sends the request. Repeats and losses need no step of their
+  // own: `requests` only grows and nothing forces a delivery.
+  pure def waitFor(s: State, id: Id): State = {
+    ...s,
+    parent: { ...s.parent, phase: Waiting(id) },
+    requests: s.requests.union(Set({ id: id, attempt: s.parent.attempt })),
+  }
+
+  pure def endAttempt(s: State, phase: Phase): State =
+    { ...s, parent: { ...s.parent, phase: phase } }
+
+  pure def receive(s: State, id: Id, reply: Reply): State = {
+    pure val otherEnd = s.endAttempt(if (s.rules.approveUnlessCorrect) Approved else GaveUp)
+    match reply {
+      | Refused => s.endAttempt(GaveUp)
+      | Record(status) => match status {
+          | Succeeded(decision) =>
+              if (decision == Approve) s.endAttempt(Approved)
+              else if (id.round == BUDGET) s.endAttempt(Exhausted)
+              else s.waitFor(s.idFor(id.round + 1))
+          | Failed =>
+              if (s.rules.retryFailedRound and id.variant == 0)
+                s.waitFor({ ...id, variant: 1 })
+              else otherEnd
+          | Uncertain => otherEnd
+          | _ => s
+        }
+    }
+  }
+
+  action startParent = all {
+    not(parentWaits),
+    state.parent.attempt < ATTEMPTS,
+    freeSlots > 0,
+    state' = {
+      val replaced = { ...state, parent: { attempt: state.parent.attempt + 1, phase: Down } }
+      replaced.waitFor(replaced.idFor(1))
+    },
+  }
+
+  action killParent = all {
+    parentWaits,
+    state' = state.endAttempt(Down),
+  }
+
+  // --- Server ---------------------------------------------------------------
+
+  def cancelCovers(attempt: int): bool = and {
+    state.cancel.phase != NotRequested,
+    state.rules.cancelOneAttempt implies attempt == state.cancel.attempt,
+  }
+
+  // Admission is one atomic step keyed by the child ID, so a repeated request
+  // reads the existing record.
+  action admitOrRead(id: Id, attempt: int, delivered: bool): bool = {
+    val known = ids.contains(id)
+    val full = freeSlots <= 0
+    val refused = not(known) and
+      (cancelCovers(attempt) or (full and not(state.rules.queueWhenFull)))
+    val status =
+      if (known) state.children.get(id).status else if (full) Queued else Starting
+    val served =
+      if (known or refused) state
+      else {
+        val child = {
+          ...newChild,
+          status: status,
+          admittedAfterCancel: state.cancel.phase != NotRequested,
+        }
+        { ...state, children: state.children.put(id, child) }
+      }
+    all {
+      state.serverUp,
+      state' =
+        if (delivered and state.parent == { attempt: attempt, phase: Waiting(id) })
+          served.receive(id, if (refused) Refused else Record(status))
+        else served,
+    }
+  }
+
+  action serve(id: Id, attempt: int, delivered: bool): bool = all {
+    state.requests.contains({ id: id, attempt: attempt }),
+    admitOrRead(id, attempt, delivered),
+  }
+
+  // Whoever still acts for a cancelled job may invent an ID.
+  action serveInventedId(delivered: bool): bool = all {
+    state.cancel.phase != NotRequested,
+    admitOrRead({ round: 1, variant: 100 }, 0, delivered),
+  }
+
+  action updateChild(id: Id, child: Child): bool =
+    state' = { ...state, children: state.children.set(id, child) }
+
+  action dequeue(id: Id): bool = all {
+    state.serverUp,
+    state.children.get(id).status == Queued,
+    freeSlots > 0,
+    updateChild(id, { ...state.children.get(id), status: Starting }),
+  }
+
+  // Separate from admission: a crash or a cancellation can come in between.
+  action spawn(id: Id): bool = {
+    val c = state.children.get(id)
+    all {
+      state.serverUp,
+      c.status == Starting,
+      updateChild(id, { ...c, status: Running, engine: true, spawns: c.spawns + 1 }),
+    }
+  }
+
+  pure def statusOf(outcome: Outcome): Status = match outcome {
+    | Decided(decision) => Succeeded(decision)
+    | _ => Failed
+  }
+
+  action recordEnd(id: Id): bool = {
+    val c = state.children.get(id)
+    all {
+      state.serverUp,
+      c.status == Running,
+      c.supervised,
+      not(c.engine),
+      c.descendants implies state.rules.successOnEngineExit,
+      updateChild(id, { ...c, status: statusOf(c.outcome) }),
+    }
+  }
+
+  // The supervisor is killed. The processes may go on. The ADR does not say that
+  // the record changes, so a running child stays "running".
+  action loseSupervisor(id: Id): bool = {
+    val c = state.children.get(id)
+    val reported = state.serverUp and state.rules.lostSupervisorIsUncertain
+    all {
+      Set(Running, Uncertain).contains(c.status),
+      c.supervised,
+      updateChild(id, {
+        ...c, supervised: false, status: if (reported) Uncertain else c.status
+      }),
+    }
+  }
+
+  // An operator proves by other means that an unsupervised tree is gone.
+  action operatorConfirmsEnd(id: Id): bool = {
+    val c = state.children.get(id)
+    all {
+      state.serverUp,
+      not(c.supervised),
+      not(alive(c)),
+      updateChild(id, { ...c, supervised: true, status: Failed }),
+    }
+  }
+
+  // Attach to a surviving engine, or prove the tree gone and take the decision
+  // from the event log if that survived.
+  action reconcile(id: Id, logSurvived: bool): bool = {
+    val c = state.children.get(id)
+    val status =
+      if (c.engine) Running else if (logSurvived) statusOf(c.outcome) else Failed
+    all {
+      state.serverUp,
+      c.status == Uncertain,
+      c.supervised,
+      c.engine or not(c.descendants),
+      updateChild(id, { ...c, status: status }),
+    }
+  }
+
+  action crash = all {
+    state.serverUp,
+    state' = { ...state, serverUp: false },
+  }
+
+  action restart = {
+    val lost = if (state.rules.restartMeansFailed) Failed else Uncertain
+    all {
+      not(state.serverUp),
+      state' = {
+        ...state,
+        serverUp: true,
+        children: ids.mapBy(id => {
+          val c = state.children.get(id)
+          if (Set(Starting, Running).contains(c.status)) { ...c, status: lost } else c
+        }),
+      },
+    }
+  }
+
+  // --- Child process tree, independent of the server ------------------------
+
+  action startDescendant(id: Id): bool = {
+    val c = state.children.get(id)
+    all {
+      c.engine,
+      not(c.stopSent),
+      not(c.descendants),
+      updateChild(id, { ...c, descendants: true }),
+    }
+  }
+
+  // By itself, after a stop, or killed by the host.
+  action endDescendants(id: Id): bool = {
+    val c = state.children.get(id)
+    all { c.descendants, updateChild(id, { ...c, descendants: false }) }
+  }
+
+  action endEngine(id: Id, outcome: Outcome): bool = {
+    val c = state.children.get(id)
+    all { c.engine, updateChild(id, { ...c, engine: false, outcome: outcome }) }
+  }
+
+  action submitSuccessor(id: Id): bool = {
+    val successor = { id: { ...id, round: id.round + 1 }, attempt: state.parent.attempt }
+    all {
+      state.rules.childSubmitsSuccessor,
+      state.children.get(id).engine,
+      id.round < BUDGET,
+      state' = { ...state, requests: state.requests.union(Set(successor)) },
+    }
+  }
+
+  // --- Cancellation ---------------------------------------------------------
+
+  action setCancel(phase: CancelPhase): bool = all {
+    state.serverUp,
+    state' = { ...state, cancel: { phase: phase, attempt: state.parent.attempt } },
+  }
+
+  action requestCancel = all {
+    state.cancel.phase == NotRequested,
+    setCancel(Stopping),
+  }
+
+  action sendStop(id: Id): bool = {
+    val c = state.children.get(id)
+    all {
+      state.serverUp,
+      state.cancel.phase != NotRequested,
+      c.engine,
+      c.supervised,
+      not(c.stopSent),
+      updateChild(id, { ...c, stopSent: true }),
+    }
+  }
+
+  // Reads the actual processes: this is evidence, not the recorded status.
+  pure def verifiedStopped(rules: Rules, c: Child): bool = and {
+    c.supervised,
+    alive(c) implies (rules.cancelledOnStopSent and c.stopSent),
+    c.status == Starting implies rules.cancelledIgnoresStarting,
+  }
+
+  action confirmCancelled = all {
+    Set(Stopping, Unverified).contains(state.cancel.phase),
+    not(parentWaits),
+    ids.forall(id => verifiedStopped(state.rules, state.children.get(id))),
+    setCancel(Cancelled),
+  }
+
+  action reportUnverified = all {
+    state.cancel.phase == Stopping,
+    setCancel(Unverified),
+  }
+
+  // --- Transitions ----------------------------------------------------------
+
+  action changeOtherParents(change: int): bool = all {
+    state.otherParents + change >= 0,
+    state.otherParents + change <= OTHER_PARENTS,
+    change > 0 implies freeSlots > 0,
+    state' = { ...state, otherParents: state.otherParents + change },
+  }
+
+  pure def initial(rules: Rules): State = {
+    rules: rules,
+    parent: { attempt: 0, phase: Down },
+    requests: Set(),
+    children: Map(),
+    serverUp: true,
+    cancel: { phase: NotRequested, attempt: 0 },
+    otherParents: 0,
+  }
+
+  action init = state' = initial(adr)
+
+  action stepServe = {
+    nondet delivered = Set(true, false).oneOf()
+    any {
+      {
+        nondet request = state.requests.oneOf()
+        serve(request.id, request.attempt, delivered)
+      },
+      serveInventedId(delivered),
+    }
+  }
+
+  action stepChild = {
+    nondet id = ids.oneOf()
+    any {
+      dequeue(id),
+      spawn(id),
+      recordEnd(id),
+      reconcile(id, true),
+      reconcile(id, false),
+      startDescendant(id),
+      endDescendants(id),
+      endEngine(id, Decided(Approve)),
+      endEngine(id, Decided(Correct)),
+      endEngine(id, Broken),
+      submitSuccessor(id),
+      sendStop(id),
+    }
+  }
+
+  // What happens without another fault, a new attempt or an operator.
+  action stepUnattended = any {
+    stepServe,
+    stepChild,
+    confirmCancelled,
+    reportUnverified,
+    changeOtherParents(1),
+    changeOtherParents(-1),
+  }
+
+  action step = any {
+    stepUnattended,
+    startParent,
+    killParent,
+    crash,
+    restart,
+    requestCancel,
+    {
+      nondet id = ids.oneOf()
+      any { loseSupervisor(id), operatorConfirmsEnd(id) }
+    },
+  }
+
+  // --- Invariants -----------------------------------------------------------
+
+  def spawnsOf(some: Set[Id]): int =
+    some.fold(0, (sum, id) => sum + state.children.get(id).spawns)
+
+  val startedOnce =
+    1.to(BUDGET).forall(round => spawnsOf(ids.filter(id => id.round == round)) <= 1)
+
+  val roundsDoNotOverlap = {
+    val live = ids.filter(id => alive(state.children.get(id)))
+    live.map(id => id.round).size() <= 1
+  }
+
+  val withinBudget = spawnsOf(ids) <= BUDGET
+
+  val approvalIsEarned = state.parent.phase == Approved implies
+    ids.exists(id => state.children.get(id).outcome == Decided(Approve))
+
+  val cancelAdmitsNothing = ids.forall(id => not(state.children.get(id).admittedAfterCancel))
+
+  // A replacement parent may appear after the report. It must find nothing to run.
+  val cancelledIsStopped = state.cancel.phase == Cancelled implies and {
+    ids.forall(id => not(alive(state.children.get(id)))),
+    parentWaits implies state.parent.attempt > state.cancel.attempt,
+  }
+
+  // A queued child needs a slot from someone who is not itself waiting for one.
+  val waitCanEnd = match state.parent.phase {
+    | Waiting(id) =>
+        (ids.contains(id) and state.children.get(id).status == Queued)
+          implies (freeSlots > 0 or childSlots > 0)
+    | _ => true
+  }
+
+  val slotsRespected = freeSlots >= 0
+
+  val broken: Set[str] = Set(
+    ("startedOnce", startedOnce),
+    ("roundsDoNotOverlap", roundsDoNotOverlap),
+    ("withinBudget", withinBudget),
+    ("approvalIsEarned", approvalIsEarned),
+    ("cancelAdmitsNothing", cancelAdmitsNothing),
+    ("cancelledIsStopped", cancelledIsStopped),
+    ("waitCanEnd", waitCanEnd),
+    ("slotsRespected", slotsRespected)
+  ).filter(((_, holds)) => not(holds)).map(((name, _)) => name)
+
+  val safe = broken == Set()
+
+  // Not an ADR rule. It fails under `adr`: see lostSupervisorTest.
+  val waitIsSupervised = match state.parent.phase {
+    | Waiting(id) =>
+        (state.serverUp and ids.contains(id) and state.children.get(id).status == Running)
+          implies state.children.get(id).supervised
+    | _ => true
+  }
+}
