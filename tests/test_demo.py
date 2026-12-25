@@ -464,18 +464,19 @@ print(json.dumps({{"port": "value", "data": record}}))
         inputs = self.root / "inputs.json"
         inputs.write_text(json.dumps({"generator.record": record}))
         output = json.dumps({"port": "value", "data": self.record(17)})
-        for code in (0, 7):
-            with self.subTest(code=code):
+        for body, code, expected in (
+            ("", 0, "start figlet"),
+            ("sys.exit(7)", 1, "generator: node exited unsuccessfully"),
+            ("os.kill(os.getpid(), 9)", 1, "generator: node exited unsuccessfully"),
+            ("print('not JSON')", 1, "generator: invalid output JSON Line"),
+        ):
+            with self.subTest(body=body):
                 catalog = copy.deepcopy(self.catalog)
                 self.package(catalog, self.parity, "generator")["executable"] = self.script(
-                    "unread", f"import sys\nprint({output!r})\nsys.exit({code})\n")
+                    "unread", f"import os, sys\nprint({output!r}, flush=True)\n{body}\n")
                 result = self.engine(self.parity, catalog, "--inputs", str(inputs))
-                if code == 0:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(json.loads(result.stdout)["port"], "figlet.text")
-                else:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("generator: writing node stdin", result.stderr)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn(expected, result.stderr)
 
     def test_stderr_is_prefixed_and_capped(self):
         for body,success in (("print('diagnostic',file=sys.stderr); print('diagnostic2',file=sys.stderr)",True),("sys.stderr.write('x' * (1024*1024+1))",False)):

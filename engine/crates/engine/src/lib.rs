@@ -243,11 +243,10 @@ fn invoke(
         let status = status?;
         let result = (|| -> std::result::Result<Vec<Message>, Failure> {
             let messages = read_result?;
-            if let Err(e) = written {
-                // A node may succeed without reading its input.
-                if e.kind() != ErrorKind::BrokenPipe || !status.success() {
-                    return Err(format!("writing node stdin: {e}").into());
-                }
+            match written {
+                // A node may stop reading early; its exit status decides below.
+                Err(e) if e.kind() == ErrorKind::BrokenPipe => {}
+                written => written.map_err(|e| format!("writing node stdin: {e}"))?,
             }
             logged?;
             if !status.success() {
