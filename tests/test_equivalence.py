@@ -11,7 +11,8 @@ direct runs) and `rhysis-built` on a graph artifact. The artifact comes from the
 real `rhysis-build` (nix build). With --sandbox, where nested Nix is not
 available, its files come from the same script's prepare() instead, so the
 catalog entries and pins are the builder's but the final store copy is not run.
-A graph that asks for a VM runs through none of the local commands.
+A graph that asks for a VM runs through none of the local commands, and both run
+routes of `rhysis-server` deny generated ones alike, leaving nothing behind.
 """
 import argparse
 import copy
@@ -24,10 +25,11 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import given, note, settings, strategies as st
 
 args = catalog = builder = None  # set by main()
 # Requests go to 127.0.0.1 only, never through an HTTP proxy from the environment.
@@ -317,6 +319,88 @@ class Execution(unittest.TestCase):
                         f"[rhysis] error: {who} asks for a VM, which this engine cannot start"
                         for who in asking])
                     self.assertFalse(events.exists())
+
+    def test_both_run_routes_deny_a_vm_graph_and_run_it_without_vms(self):
+        # The engine is wrapped to log every graph it is told to run, so a run
+        # that leaves no record would still show.
+        launches, wrapper = self.root / "launches", self.root / "engine"
+        wrapper.write_text(f'#!/bin/sh\n[ "$1" != run ] || echo x >> {launches}\nexec {args.engine} "$@"\n')
+        wrapper.chmod(0o755)
+        # The policy allows every generated graph, so only the route can deny.
+        limits = {"vcpu": 4, "memMiB": 4096, "diskMiB": 4096, "deadlineS": 3600, "maxVms": 5}
+        policy = write(self.root / "policy.json", {
+            "version": 1, "roles": {"build": {"networks": ["forge"]}},
+            "triggers": {"api": {"kind": "api", "senders": ["token"], "graphs": ["demo"],
+                                 "roles": ["build"], "limits": limits}}})
+        base = self.serve("admission", args.engine.with_name("rhysis-server"), "--catalog", args.catalog,
+                          "--engine", wrapper, "--ui", self.root, "--policy", policy)
+        state = self.root / "admission"
+        specs = st.builds(
+            lambda identity, demand: {**VM_SPEC, **identity, **demand},
+            st.sampled_from([{}, {"roles": ["build"]}, {"roles": ["build"], "network": "forge"}]),
+            st.fixed_dictionaries({name: st.integers(1, limit) for name, limit in limits.items()
+                                   if name != "maxVms"}))
+
+        def left():
+            return {str(path.relative_to(state)) for path in state.rglob("*")}
+
+        def post(route, body):
+            try:
+                return 200, self.request(route, body, base=base)
+            except urllib.error.HTTPError as error:
+                with error:
+                    return error.code, json.load(error)
+
+        @settings(max_examples=16, derandomize=True, deadline=None)
+        @given(data=st.data(), value=st.integers(-3, 3),
+               operations=st.lists(st.sampled_from(["double", "square"]), max_size=3))
+        def agree(data, value, operations):
+            note("replay: nix run path:.#verify-execution -- "
+                 "Execution.test_both_run_routes_deny_a_vm_graph_and_run_it_without_vms")
+            # From an empty state, so that an example does not depend on others.
+            for path in [*(state / "graphs").iterdir(), *(state / "runs").iterdir()]:
+                shutil.rmtree(path) if path.is_dir() else path.unlink()
+            launches.write_text("")
+            empty = left()
+            names = ["generator", *operations]
+            ids = [f"n{i}" for i in range(len(names))]
+            plain = {"version": 1,
+                     "nodes": {node: {"package": {"name": name, "hash": catalog[name]["hash"]}}
+                               for node, name in zip(ids, names)},
+                     "edges": [{"from": [a, "value"], "to": [b, "value"]} for a, b in zip(ids, ids[1:])]}
+            packages = {name: self.packages[name] for name in names}
+            inputs = {"n0.value": value}
+            graph = copy.deepcopy(plain)
+            asking = data.draw(st.sets(st.sampled_from(["the graph", *ids]), min_size=1))
+            for who in sorted(asking):
+                (graph if who == "the graph" else graph["nodes"][who])["vm"] = data.draw(specs)
+
+            direct = {"graph": graph, "inputs": inputs, "packages": packages}
+            answers = [post("/runs", direct), post("/runs", direct)]
+            self.assertEqual(left(), empty)
+            pushed = self.request("/graphs", graph, base=base)
+            self.assertTrue(pushed["readiness"]["policy"]["eligible"])
+            route = f"/graphs/{pushed['id']}/runs"
+            answers += [post(route, {"inputs": inputs}), post(route, {"inputs": inputs})]
+            stored = empty | {f"graphs/{pushed['id']}.json"}
+            self.assertEqual(left(), stored)
+            status, body = answers[0]
+            self.assertEqual((status, [e["error"] for e in body["errors"]]), (403, ["policy-denied"]))
+            self.assertEqual(answers, [answers[0]] * 4)
+
+            expected = value
+            for name in operations:
+                expected = expected * 2 if name == "double" else expected ** 2
+            plain_id = self.request("/graphs", plain, base=base)["id"]
+            for route, body in ((f"/graphs/{plain_id}/runs", {"inputs": inputs}),
+                                ("/runs", {**direct, "graph": plain})):
+                [output] = self.run_http(route, body, plain_id, base=base)
+                self.assertEqual((output["port"], output["data"]["value"]), (f"{ids[-1]}.value", expected))
+            # By now a run started by a denied request would show too.
+            self.assertEqual(launches.read_text(), "x\n" * 2)
+            self.assertEqual(len(list((state / "runs").iterdir())), 2)
+
+        agree()
 
     def test_every_command_refuses_a_repeated_key(self):
         # The second `square` would replace the first and drop its VM spec.

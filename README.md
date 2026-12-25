@@ -476,7 +476,8 @@ try other cases or more of them.
 
 The `equivalence` check (`tests/test_equivalence.py`) tests pin/check
 resolution and compares one graph's outputs across `rhysis run`,
-`rhysis-local`, `rhysis-server` and a graph artifact. Nested Nix isn't
+`rhysis-local`, `rhysis-server` and a graph artifact. It also sends generated
+graphs with VMs to both run routes of `rhysis-server`. Nested Nix isn't
 available in the sandbox, so the check writes the artifact's catalog and
 pinned graph with `prepare()` from `scripts/rhysis-build.py` and skips the
 final `nix build`. Run `nix run .#verify-execution` to run the same tests
