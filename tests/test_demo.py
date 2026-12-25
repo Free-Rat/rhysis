@@ -457,6 +457,26 @@ print(json.dumps({{"port": "value", "data": record}}))
         result = self.run_graph(self.parity,catalog=catalog)
         self.assertNotEqual(result.returncode,0)
 
+    def test_unread_input_fails_only_a_failing_node(self):
+        # More than a pipe holds, so writing the input always fails.
+        record = self.record()
+        record["metadata"]["tags"] = ["x" * 200_000]
+        inputs = self.root / "inputs.json"
+        inputs.write_text(json.dumps({"generator.record": record}))
+        output = json.dumps({"port": "value", "data": self.record(17)})
+        for code in (0, 7):
+            with self.subTest(code=code):
+                catalog = copy.deepcopy(self.catalog)
+                self.package(catalog, self.parity, "generator")["executable"] = self.script(
+                    "unread", f"import sys\nprint({output!r})\nsys.exit({code})\n")
+                result = self.engine(self.parity, catalog, "--inputs", str(inputs))
+                if code == 0:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)["port"], "figlet.text")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("generator: writing node stdin", result.stderr)
+
     def test_stderr_is_prefixed_and_capped(self):
         for body,success in (("print('diagnostic',file=sys.stderr); print('diagnostic2',file=sys.stderr)",True),("sys.stderr.write('x' * (1024*1024+1))",False)):
             catalog=copy.deepcopy(self.catalog)

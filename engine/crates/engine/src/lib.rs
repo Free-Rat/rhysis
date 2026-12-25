@@ -2,7 +2,7 @@ pub mod validation;
 use rhysis_core::{Endpoint, Event, Interface, Message, Node, PayloadError};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use validation::{payload as validate_payload, Rejected, Schemas, Site, MAX_BYTES};
@@ -243,7 +243,12 @@ fn invoke(
         let status = status?;
         let result = (|| -> std::result::Result<Vec<Message>, Failure> {
             let messages = read_result?;
-            written.map_err(|e| format!("writing node stdin: {e}"))?;
+            if let Err(e) = written {
+                // A node may succeed without reading its input.
+                if e.kind() != ErrorKind::BrokenPipe || !status.success() {
+                    return Err(format!("writing node stdin: {e}").into());
+                }
+            }
             logged?;
             if !status.success() {
                 return Err("node exited unsuccessfully".into());
