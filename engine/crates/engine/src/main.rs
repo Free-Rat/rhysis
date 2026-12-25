@@ -7,6 +7,12 @@ type Result<T> = std::result::Result<T, Vec<ValidationError>>;
 fn error(kind: &str, message: impl Into<String>) -> Vec<ValidationError> {
     vec![ValidationError::new(kind, message)]
 }
+/// The run and node that started this engine (ADR 0008). An engine always sets
+/// both variables for its nodes, so one alone or an empty one is not a parent.
+fn parent() -> Option<(String, String)> {
+    let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+    Some((set("RHYSIS_PARENT_RUN")?, set("RHYSIS_PARENT_NODE")?))
+}
 fn main_result() -> Result<()> {
     const USAGE: &str = "usage: rhysis run|check|bundle|pin GRAPH.json --catalog CATALOG.json [--input NODE.PORT JSON | --inputs INPUTS.json] [--events PATH] [--require-inputs] [--text|--json]";
     let mut args = std::env::args().skip(1);
@@ -157,11 +163,14 @@ fn main_result() -> Result<()> {
         rhysis::Events::open(event_path.as_deref(), run_id).map_err(|e| error("events", e))?;
     let inputs: std::collections::BTreeMap<_, _> =
         seeds.iter().map(|(ep, v)| (ep.id(), v.clone())).collect();
+    let mut started =
+        json!({"protocol":1,"graph":rhysis_core::graph_hash(&document),"inputs":inputs});
+    if let Some((run, node)) = parent() {
+        started["parent_run"] = json!(run);
+        started["parent_node"] = json!(node);
+    }
     events
-        .emit(
-            "run.started",
-            json!({"protocol":1,"graph":rhysis_core::graph_hash(&document),"inputs":inputs}),
-        )
+        .emit("run.started", started)
         .map_err(|e| error("events", e))?;
     let result = rhysis::run(&checked, seeds, &events);
     let fields = match &result {
