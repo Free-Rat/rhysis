@@ -1,5 +1,6 @@
 ---
 status: accepted
+depends-on: [rhysis ADR 0001]
 ---
 
 # A pre-built catalog resolves package names; the engine never evaluates Nix

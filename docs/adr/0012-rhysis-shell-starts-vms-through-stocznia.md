@@ -1,5 +1,6 @@
 ---
 status: accepted
+depends-on: [rhysis ADR 0006, rhysis ADR 0007, rhysis ADR 0010, stocznia ADR 0001]
 ---
 
 # rhysis-shell starts VMs through stocznia with a spec, a role and a credential file

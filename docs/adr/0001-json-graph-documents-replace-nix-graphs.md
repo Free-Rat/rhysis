@@ -1,5 +1,6 @@
 ---
 status: accepted, partly superseded by 0009 (Nix is the authoring format; JSON stays the compiled form)
+depends-on: []
 ---
 
 # JSON graph documents replace Nix graph expressions

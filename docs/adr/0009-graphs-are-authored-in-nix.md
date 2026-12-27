@@ -1,5 +1,7 @@
 ---
 status: accepted
+depends-on: [rhysis ADR 0002]
+replaces: [rhysis ADR 0001 (authoring format)]
 ---
 
 # Graphs are authored in Nix; the graph document is their compiled form

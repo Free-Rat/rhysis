@@ -1,5 +1,6 @@
 ---
 status: accepted
+depends-on: [rhysis ADR 0003, rhysis ADR 0004]
 ---
 
 # Visual tooling: static viewer, then a separate server; observability before editing

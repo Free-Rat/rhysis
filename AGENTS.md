@@ -15,3 +15,9 @@ Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+Link each ADR backwards in its frontmatter: `depends-on` (decisions it builds on), `replaces`, and `source` (the issue where it was made). Use full IDs such as `rhysis ADR 0010` or `fr-factory#64`. To see what builds on a decision, search for its ID in all factory repos. Mark a replaced decision `superseded by <ID>`.
+
+### Sibling repos
+
+fr-factory (factory modules, decisions across repos in `docs/adr/`), stocznia (VMs), locja (issue graph), lore_sharing (first customer). Current factory work: fr-factory#54.

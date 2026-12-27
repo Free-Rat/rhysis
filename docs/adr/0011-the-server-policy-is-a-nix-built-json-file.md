@@ -1,5 +1,6 @@
 ---
 status: accepted
+depends-on: [fr-factory ADR 0004, rhysis ADR 0004, rhysis ADR 0007, rhysis ADR 0010]
 ---
 
 # The server policy is a Nix-built JSON file, default deny
@@ -9,6 +10,8 @@ Extends ADR 0007 and 0010. rhysis-server applies **policy**: the rules that deci
 ## Format
 
 The file is **JSON**, produced by Nix (`builtins.toJSON` over an attribute set), so the config repo's review and CI cover it and it is a store path on the host. rhysis-server takes it with `--policy <file>`. Without it the server starts with an **empty policy**, which denies every run that needs a VM or a trigger; running a graph without VM specs from localhost (ADR 0005) is unchanged.
+
+> **Not enforced yet (TODO #79).** The server on `main` has no `--policy` and does not look at VM specs: it starts such a run as a process on its own host.
 
 The file is **data only**. Unknown fields are rejected, as for the VM spec. Names (roles, profiles, triggers) match `^[a-z0-9][a-z0-9-]{0,30}$`, as in ADR 0010. Nothing in the file is interpolated into shell or Nix code.
 
@@ -108,7 +111,7 @@ A sender or graph outside the trigger's lists (steps 1 to 3) is denied outright 
 
 ## Reload
 
-The file is read **once, at start**. There is no file watcher and no reload endpoint. A new policy is a new Nix build, rolled out by restarting rhysis-server on switch. A run that has started keeps the capability it was given and finishes under it; a restart does not stop runs. If the new file is invalid the server does not start, and the failure shows at activation.
+The file is read **once, at start**. There is no file watcher and no reload endpoint. A new policy is a new Nix build, rolled out by restarting rhysis-server on switch. A run that has started keeps the capability it was given and finishes under it. Local runs must end when the server stops (fr-factory ADR 0004; TODO #83, today the engine keeps running). Whether a run in a VM survives a restart is a separate decision (TODO stocznia#16). If the new file is invalid the server does not start, and the failure shows at activation.
 
 ## Example
 
