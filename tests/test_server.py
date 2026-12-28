@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
@@ -322,6 +323,31 @@ class Server(unittest.TestCase):
             except OSError: pass
             time.sleep(.02)
         self.fail('server failed to restart')
+
+    def test_server_runs_are_top_level_and_parent_their_nested_runs(self):
+        catalog = json.loads(Path(args.catalog).read_text())
+        nested, log = self.root/'nested.json', self.root/'nested.jsonl'
+        nested.write_text(json.dumps({'version': 1, 'nodes': {'source': {'package': 'generator'}}, 'edges': []}))
+        command = [args.engine, 'run', str(nested), '--catalog', args.catalog, '--events', str(log)]
+        source = self.root/'nested-source'
+        source.write_text(f'#!{sys.executable}\nimport subprocess, sys\nsys.stdin.read()\n'
+                          f'subprocess.run({command!r}, check=True, stdout=subprocess.DEVNULL)\n')
+        source.chmod(0o755)
+        catalog['generator']['executable'] = str(source)
+        # As if a node of some other run had started the server.
+        stale = {'RHYSIS_PARENT_RUN': 'stale', 'RHYSIS_PARENT_NODE': 'stale'}
+        with unittest.mock.patch.dict(os.environ, stale):
+            self.restart_with_catalog(catalog)
+        graph = self.push()
+        _, run = self.request('POST', f'/graphs/{graph}/runs', {'inputs': {'generator.value': 2}})
+        record = self.wait_run(run['id'])
+        self.assertEqual(record['status'], 'ok', record)
+        _, text = self.request('GET', f'/runs/{run["id"]}/events')
+        started = json.loads(next(line[6:] for line in text.splitlines() if line.startswith('data: ')))
+        self.assertEqual(started['type'], 'run.started')
+        self.assertFalse({'parent_run', 'parent_node'} & started.keys(), started)
+        child = json.loads(log.read_text().splitlines()[0])
+        self.assertEqual((child.get('parent_run'), child.get('parent_node')), (run['id'], 'generator'))
 
     def test_large_inputs_use_files_and_required_inputs_rejected(self):
         schema=self.root/'schema.json'

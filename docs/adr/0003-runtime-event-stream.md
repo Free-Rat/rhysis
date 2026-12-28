@@ -8,13 +8,15 @@ The engine writes runtime **events** as JSON Lines to a path given by `--events 
 
 Protocol 1 vocabulary; every event carries `run` and a timestamp:
 
-- `run.started` {protocol, graph, inputs}
+- `run.started` {protocol, graph, inputs, parent_run?, parent_node?}
 - `node.started` {node}
 - `node.log` {node, line}
 - `edge.transferred` {edge, from, to, data}
 - `node.finished` {node, status: `ok` | `failed`, exit_code, error?, payload_error?}
 - `node.skipped` {node, reason}
 - `run.finished` {status, outputs, error?, payload_errors?}
+
+`parent_run` and `parent_node` are present together, on a nested run only (ADR 0008); they come from the environment, so they are for inspection and never prove who the caller is.
 
 A schema rejection identifies the port and failing JSON Pointer using `PayloadError` in [rhysis-core](../../engine/crates/core/src/lib.rs). A failed run can report several rejections. Preflight errors expose the same object under `errors[].payload`. An invalid output never generates a transfer.
 

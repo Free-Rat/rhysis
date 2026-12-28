@@ -152,6 +152,9 @@ export type RunStarted = EventBase & {
   protocol: number
   graph: string
   inputs: Record<string, JsonValue>
+  /** Set together, on a nested run only; for inspection (ADR 0003). */
+  parent_run?: string
+  parent_node?: string
 }
 
 export type NodeStarted = EventBase & {
