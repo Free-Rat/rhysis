@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+import uuid
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
@@ -283,6 +284,136 @@ class Server(unittest.TestCase):
             self.assertEqual([int(line[4:]) for line in resumed.splitlines() if line.startswith('id: ')], ids[3:])
             self.assertEqual(self.request('GET', f'/runs/{run}/events', headers={'Last-Event-ID':'bad'})[0],400)
 
+    def test_a_caller_chosen_run_id_starts_one_run(self):
+        # A second engine would truncate the event log, so count its first node.
+        catalog = json.loads(Path(args.catalog).read_text())
+        launches, source = self.root / 'launches', self.root / 'counting-source'
+        source.write_text(f'#!/bin/sh\necho x >> {launches}\nexec {catalog["generator"]["executable"]}\n')
+        source.chmod(0o755)
+        catalog['generator']['executable'] = str(source)
+        self.restart_with_catalog(catalog)
+        graph = self.push()
+        run = str(uuid.uuid4())
+        def start(value=2, run=run, graph=graph):
+            return self.request('POST', f'/graphs/{graph}/runs', {'id': run, 'inputs': {'generator.value': value}})
+        with concurrent.futures.ThreadPoolExecutor(8) as workers:
+            replies = list(workers.map(lambda _: start(), range(8)))
+        self.assertEqual(replies, [(200, {'id': run, 'link': f'/runs/{run}/view'})] * 8)
+        record = self.wait_run(run)
+        self.assertEqual(record['status'], 'ok', record)
+        self.assertEqual(start(), replies[0])
+        self.assertEqual(self.request('GET', '/runs/' + run)[1], record)
+        changed = copy.deepcopy(self.graph)
+        changed['nodes']['double']['package'] = 'square'
+        other = self.request('POST', '/graphs', changed)[1]['id']
+        for status, response in (start(3), start(graph=other)):
+            self.assertEqual((status, response['errors'][0]['error']), (409, 'run-id-conflict'))
+        self.assertEqual(start(run='../escape')[0], 422)
+        self.assertEqual([p.name for p in (self.root/'state/runs').iterdir()], [run])
+        self.assertEqual(list((self.root/'state').glob('run-*')), [])
+        (self.root/'state/run-cut-off.tmp').mkdir()
+        # The ID outlives the server and the packages the run was started with.
+        del catalog['square']
+        self.restart_with_catalog(catalog)
+        self.assertEqual(start(), replies[0])
+        self.assertEqual(start(run=str(uuid.uuid4()))[0], 422)
+        self.assertEqual(launches.read_text(), 'x\n')
+        self.assertEqual(list((self.root/'state').glob('run-*')), [])
+        self.assertEqual(self.request('GET', '/runs/' + run)[1], record)
+
+    def log_launches(self, engine=args.engine):
+        """Push a graph of one node that logs the value of each launch."""
+        launches, source = self.root / 'launches', self.root / 'logging-source'
+        source.write_text(f'#!/bin/sh\nwhile read -r line; do echo "$line" >> {launches}; done\n')
+        source.chmod(0o755)
+        catalog = json.loads(Path(args.catalog).read_text())
+        catalog['generator']['executable'] = str(source)
+        self.restart_with_catalog(catalog, engine)
+        self.graph = {'version': 1, 'nodes': {'generator': {'package': 'generator'}}, 'edges': []}
+        return self.push(), lambda: sorted(
+            json.loads(line)['data'] for line in launches.read_text().splitlines())
+
+    def test_a_run_is_found_under_every_spelling_of_its_id(self):
+        graph, launched = self.log_launches()
+        run = str(uuid.uuid4())
+        spellings = (run.upper(), run.replace('-', ''), run)
+        for spelling in spellings:
+            reply = self.request('POST', f'/graphs/{graph}/runs', {'id': spelling, 'inputs': {'generator.value': 2}})
+            self.assertEqual(reply, (200, {'id': run, 'link': f'/runs/{run}/view'}))
+        record = self.wait_run(run)
+        events = self.request('GET', f'/runs/{run}/events')
+        for spelling in spellings:
+            self.assertEqual(self.request('GET', '/runs/' + spelling), (200, record))
+            self.assertEqual(self.request('GET', f'/runs/{spelling}/events'), events)
+        self.assertEqual(launched(), [2])
+
+    def test_a_client_that_hangs_up_leaves_no_run_unfinished(self):
+        graph, launched = self.log_launches()
+        runs = self.root / 'state/runs'
+        def start(run, value):
+            return self.request('POST', f'/graphs/{graph}/runs', {'id': run, 'inputs': {'generator.value': value}})
+        began = time.monotonic()
+        self.assertEqual(start(str(uuid.uuid4()), 0)[0], 200)
+        reply_time = time.monotonic() - began
+        sent = {}
+        for value in range(1, 41):
+            run = sent[value] = str(uuid.uuid4())
+            body = json.dumps({'id': run, 'inputs': {'generator.value': value}})
+            with socket.create_connection(('127.0.0.1', self.port)) as client:
+                client.sendall((f'POST /graphs/{graph}/runs HTTP/1.1\r\nHost: test\r\n'
+                                f'Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n{body}').encode())
+                if value % 2:
+                    # Hang up as soon as the run is published.
+                    deadline = time.monotonic() + 10
+                    while not (runs / run).exists():
+                        self.assertLess(time.monotonic(), deadline, 'run was never published')
+                else:
+                    time.sleep(reply_time * value / 40)
+        for path in list(runs.iterdir()):
+            self.assertEqual(self.wait_run(path.name)['status'], 'ok')
+        # Repeating a request finds its run, or starts the one that was cut off.
+        for value, run in sent.items():
+            self.assertEqual(start(run, value)[0], 200)
+            self.assertEqual(self.wait_run(run)['status'], 'ok')
+        self.assertEqual(launched(), list(range(41)))
+
+    def test_different_inputs_racing_for_one_run_id_conflict(self):
+        # Hold both checks until the other request got there too, so neither
+        # request sees the run of the other before it tries to publish its own.
+        gate, engine = self.root / 'gate', self.root / 'gated-engine'
+        engine.write_text(f'''#!{sys.executable}
+import os, sys, time
+gate = {str(gate)!r}
+if sys.argv[1] == 'check' and os.path.isdir(gate):
+    open(f'{{gate}}/{{os.getpid()}}', 'w').close()
+    deadline = time.monotonic() + 5
+    while len(os.listdir(gate)) < 2:
+        if time.monotonic() > deadline:
+            sys.exit('the other request never got to its check')
+        time.sleep(.005)
+os.execv({args.engine!r}, [{args.engine!r}, *sys.argv[1:]])
+''')
+        engine.chmod(0o755)
+        graph, launched = self.log_launches(str(engine))
+        winners = []
+        for first in range(0, 10, 2):
+            gate.mkdir()
+            run = str(uuid.uuid4())
+            def start(value):
+                return value, *self.request('POST', f'/graphs/{graph}/runs',
+                                            {'id': run, 'inputs': {'generator.value': value}})
+            with concurrent.futures.ThreadPoolExecutor(2) as workers:
+                won, lost = sorted(workers.map(start, (first, first + 1)), key=lambda reply: reply[1])
+            for path in gate.iterdir():
+                path.unlink()
+            gate.rmdir()
+            self.assertEqual((won[1], lost[1]), (200, 409), (won, lost))
+            self.assertEqual(lost[2]['errors'][0]['error'], 'run-id-conflict')
+            record = self.wait_run(run)
+            self.assertEqual((record['status'], record['inputs']), ('ok', {'generator.value': won[0]}))
+            winners.append(won[0])
+        self.assertEqual(launched(), winners)
+
     def test_live_sse_starts_before_run_finishes(self):
         # Use a source that waits, so the test observes a live line before outputs exist.
         catalog = json.loads(Path(args.catalog).read_text())
@@ -311,10 +442,10 @@ class Server(unittest.TestCase):
         self.assertEqual(record['status'],'running')
         self.assertEqual(self.wait_run(run['id'])['status'],'ok')
 
-    def restart_with_catalog(self, catalog):
+    def restart_with_catalog(self, catalog, engine=args.engine):
         self.stop()
         path=self.root/'catalog.json';path.write_text(json.dumps(catalog))
-        self.process=subprocess.Popen([args.server,'--catalog',str(path),'--engine',args.engine,
+        self.process=subprocess.Popen([args.server,'--catalog',str(path),'--engine',engine,
             '--state-dir',str(self.root/'state'),'--listen',f'127.0.0.1:{self.port}',
             '--ui',str(self.root/'ui')],stdout=self.log,stderr=self.log)
         for _ in range(200):
