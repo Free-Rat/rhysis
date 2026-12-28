@@ -411,6 +411,9 @@ async fn launch_run(
         .arg("--run-id")
         .arg(&id)
         .arg("--json")
+        // A request starts this run, not whichever node may have started the server.
+        .env_remove("RHYSIS_PARENT_RUN")
+        .env_remove("RHYSIS_PARENT_NODE")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     cmd.arg("--inputs").arg(dir.join("inputs.json"));

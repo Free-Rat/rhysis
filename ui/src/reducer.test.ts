@@ -16,6 +16,7 @@ import {
 import {
   type Event,
   type RunStarted,
+  isEvent,
   parseBundle,
   unconnectedInputs,
 } from './types'
@@ -64,6 +65,16 @@ describe('applyEvent', () => {
     expect(state.cursor).toBe(1)
     expect(state.startedAt).toBe(1000)
     expect(isFinished(state)).toBe(false)
+  })
+
+  it('run.started of a nested run folds the same live and in replay', () => {
+    const nested: RunStarted = { ...started, parent_run: 'r0', parent_node: 'step' }
+    const topLevel = applyEvent(initialRunState(bundle.graph), started)
+    expect(isEvent(nested)).toBe(true)
+    expect(applyEvent(initialRunState(bundle.graph), nested)).toEqual(topLevel)
+    const recorded = parseBundle({ ...bundle, events: [nested] })
+    expect(recorded.events).toEqual([nested])
+    expect(replay(recorded.graph, recorded.events as Event[])).toEqual(topLevel)
   })
 
   it('node.started moves a node to running', () => {

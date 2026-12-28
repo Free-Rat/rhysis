@@ -457,6 +457,27 @@ print(json.dumps({{"port": "value", "data": record}}))
         result = self.run_graph(self.parity,catalog=catalog)
         self.assertNotEqual(result.returncode,0)
 
+    def test_unread_input_fails_only_a_failing_node(self):
+        # More than a pipe holds, so writing the input always fails.
+        record = self.record()
+        record["metadata"]["tags"] = ["x" * 200_000]
+        inputs = self.root / "inputs.json"
+        inputs.write_text(json.dumps({"generator.record": record}))
+        output = json.dumps({"port": "value", "data": self.record(17)})
+        for body, code, expected in (
+            ("", 0, "start figlet"),
+            ("sys.exit(7)", 1, "generator: node exited unsuccessfully"),
+            ("os.kill(os.getpid(), 9)", 1, "generator: node exited unsuccessfully"),
+            ("print('not JSON')", 1, "generator: invalid output JSON Line"),
+        ):
+            with self.subTest(body=body):
+                catalog = copy.deepcopy(self.catalog)
+                self.package(catalog, self.parity, "generator")["executable"] = self.script(
+                    "unread", f"import os, sys\nprint({output!r}, flush=True)\n{body}\n")
+                result = self.engine(self.parity, catalog, "--inputs", str(inputs))
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn(expected, result.stderr)
+
     def test_stderr_is_prefixed_and_capped(self):
         for body,success in (("print('diagnostic',file=sys.stderr); print('diagnostic2',file=sys.stderr)",True),("sys.stderr.write('x' * (1024*1024+1))",False)):
             catalog=copy.deepcopy(self.catalog)
@@ -480,6 +501,48 @@ print(json.dumps({{"port": "value", "data": record}}))
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(events[0]["type"],"run.started")
         self.assertEqual(events[-1]["type"],"run.finished")
+
+    def run_started(self, command, log, **parent):
+        """Run an engine command with only the given parent variables; its first event."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("RHYSIS_PARENT_")}
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30, env=env | parent)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(Path(log).read_text().splitlines()[0])
+
+    def test_nested_runs_record_their_direct_parent(self):
+        # outer -> middle -> leaf: the first two each hold a node that runs the next graph.
+        command, logs = None, {}
+        for level in ("leaf", "middle", "outer"):
+            catalog = copy.deepcopy(self.catalog)
+            if command:
+                catalog["generator"]["executable"] = self.script(
+                    f"{level}-node", "import subprocess, sys\nsys.stdin.read()\n"
+                    f"subprocess.run({command!r}, check=True, stdout=subprocess.DEVNULL)\n")
+            graph = {"version": 1, "nodes": {f"{level}-node": {"package": "generator"}}, "edges": []}
+            paths = {name: self.root / f"{level}-{name}" for name in ("graph", "catalog", "events")}
+            paths["graph"].write_text(json.dumps(graph))
+            paths["catalog"].write_text(json.dumps(catalog))
+            logs[level] = paths["events"]
+            command = [args.engine, "run", str(paths["graph"]), "--catalog", str(paths["catalog"]),
+                       "--events", str(paths["events"])]
+        outer = self.run_started(command, logs["outer"])
+        middle, leaf = (json.loads(logs[level].read_text().splitlines()[0]) for level in ("middle", "leaf"))
+        self.assertEqual(len({outer["run"], middle["run"], leaf["run"]}), 3)
+        self.assertFalse({"parent_run", "parent_node"} & outer.keys())
+        self.assertEqual((middle.get("parent_run"), middle.get("parent_node")), (outer["run"], "outer-node"))
+        self.assertEqual((leaf.get("parent_run"), leaf.get("parent_node")), (middle["run"], "middle-node"))
+
+    def test_parent_is_recorded_only_when_both_variables_are_set(self):
+        catalog, log = self.root / "catalog.json", self.root / "events.jsonl"
+        catalog.write_text(json.dumps(self.catalog))
+        graph = {"version": 1, "nodes": {"source": {"package": "generator"}}, "edges": []}
+        command = [args.engine, "run", self.write_graph(graph), "--catalog", str(catalog), "--events", str(log)]
+        for run, node, recorded in (("r0", "step", {"parent_run": "r0", "parent_node": "step"}),
+                                    ("r0", None, {}), (None, "step", {}), ("r0", "", {}), ("", "step", {})):
+            with self.subTest(run=run, node=node):
+                parent = {"RHYSIS_PARENT_RUN": run, "RHYSIS_PARENT_NODE": node}
+                started = self.run_started(command, log, **{k: v for k, v in parent.items() if v is not None})
+                self.assertEqual({k: v for k, v in started.items() if k.startswith("parent_")}, recorded)
 
     def test_bundle_self_contained_and_hash_stable(self):
         result,events=self.events()

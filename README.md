@@ -176,8 +176,9 @@ nix run path:.#parallel -- --input generator.record \
 
 Supply either `generator.value` or `generator.record`, not both.
 
-Input record order has no meaning. The executable reads until EOF and addresses
-values by port name. All node stdout is JSON Lines, including renderer output:
+Input record order has no meaning. The executable addresses values by port name.
+It may stop reading before EOF, or not read at all: exit code 0 means that it had
+what it needed. All node stdout is JSON Lines, including renderer output:
 figlet and cowsay are wrapped in nodes that encode their multiline text as a
 JSON string. Node stderr is inherited for logs.
 
@@ -192,7 +193,9 @@ The result has the form `{"port":"cowsay.text","data":"..."}`.
 
 Each invocation runs one DAG activation, and each node starts at most once.
 All required inputs must be available before it starts; optional inputs are
-declared with `"required": false`. Processes receive only their input records.
+declared with `"required": false`. Processes receive only their input records on
+stdin, and their run ID and node name in `RHYSIS_PARENT_RUN` and
+`RHYSIS_PARENT_NODE` (ADR 0008).
 The invocation itself supplies the correlation context, so node messages need
 no IDs. A node may emit at most one value per declared output port; conditional
 nodes may omit outputs. Exit and stdout EOF complete the activation.
