@@ -129,7 +129,7 @@ sys.exit(7)
         for arguments, message in cases:
             with self.subTest(arguments=arguments):
                 result = run([args.shell, *arguments], cwd=self.root, env=environment)
-                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.returncode, 120)
                 self.assertEqual(result.stdout, b"")
                 self.assertIn(message, result.stderr.decode())
                 self.assertFalse(self.marker.exists())

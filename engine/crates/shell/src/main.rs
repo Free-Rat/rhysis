@@ -114,7 +114,7 @@ fn main() -> ExitCode {
         Ok(command) => command,
         Err(error) => {
             eprintln!("[rhysis-shell] error: {error}\n{USAGE}");
-            return ExitCode::from(2);
+            return ExitCode::from(120);
         }
     };
     let program = command.program.clone();
