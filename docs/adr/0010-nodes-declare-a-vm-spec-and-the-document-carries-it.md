@@ -1,5 +1,6 @@
 ---
 status: proposed
+depends-on: [rhysis ADR 0002, rhysis ADR 0004, rhysis ADR 0007, rhysis ADR 0009]
 ---
 
 # Nodes declare a VM spec, and the graph document carries it
