@@ -16,10 +16,11 @@ supervised correction loop. Generate the sequence ahead of time (ADR 0009).
 Each wrapper waits for one server-managed child. A successful child returns
 a decision that selects either the next wrapper or the terminal result.
 An unknown result, failed child or exhausted budget cannot imply approval.
-The application owns the budget and the evidence rules.
 
-A failed or uncertain round ends the job. A retry or a replacement under
-another ID could exceed the budget or overlap work that is still running.
+The server reports what happened to a child: its decision, failed, uncertain,
+refused or cancelled. The pinned, reviewed parent graph decides what follows:
+the next round, a repeat, asking again or stopping. It owns the budget, the
+evidence rules, retries and timeouts. A repeat is a new run with a new ID.
 
 A subgraph remains an ordinary packaged command (ADR 0006). A node can invoke
 an engine directly within its existing authority, or request a separately
@@ -39,13 +40,14 @@ Directly invoked code shares its trust boundary. Keep customer code, agent
 harnesses and publication credentials outside the local parent. Enforce each
 child's required isolation independently.
 
-If no slot is free, the server refuses the child and the parent attempt ends
-explicitly. The server never queues children, because waiting parents could
-then hold every slot. A child has finished only once all its processes are
-proven gone, since descendants can outlive the engine. Do not start a later
-round before that. When a run loses its supervisor, its record becomes
-uncertain at once and the waiting parent gives up explicitly. A record left
-as running would keep the parent waiting forever.
+If no slot is free, the server refuses the child and says so. The parent
+decides whether to ask again. The server never queues children, because
+waiting parents could then hold every slot. A child has finished only once
+all its processes are proven gone, since descendants can outlive the engine.
+The parent must not start a later round or a repeat before that. When a run
+loses its supervisor, its record becomes uncertain at once and the waiting
+parent is told. A record left as running would keep the parent waiting
+forever.
 
 Cancellation is asynchronous and covers the whole job, including replacement
 parents. Record the request, stop further scheduling, propagate the stop to
