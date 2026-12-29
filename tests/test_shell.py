@@ -137,6 +137,20 @@ sys.exit(7)
         self.assertEqual(run([*LOCAL, program]).returncode, 0)
         self.assertTrue(self.marker.exists())
 
+    def test_program_may_exit_with_the_rejection_status(self):
+        # 120 is also the shell's rejection status, so only the marker shows a launch.
+        program = self.script(
+            "exit-120",
+            f"""
+import sys
+with open({str(self.marker)!r}, "a") as marker:
+    marker.write("launched\\n")
+sys.exit(120)
+""",
+        )
+        self.assertEqual(run([*LOCAL, program]).returncode, 120)
+        self.assertEqual(self.marker.read_text(), "launched\n")
+
     def test_programs_that_cannot_start(self):
         plain = self.root / "plain"
         plain.write_text("")
