@@ -1128,6 +1128,40 @@ with open(""")
                 for value in (self.password, self.headers['Authorization'], self.verifier.read_text()):
                     self.assertNotIn(value.encode(), file.read_bytes())
 
+    def test_launch_uses_store_artifact_even_if_history_changes_after_check(self):
+        # The shell runs after the check. Replace the writable copy at that boundary.
+        entry = self.deployment['graphs'][0]
+        artifact = args.fixtures / 'a'
+        self.assertFalse(artifact.stat().st_mode & 0o222)
+        history = self.root / 'state/graphs' / (entry['id'] + '.json')
+        script = self.shell.read_text().replace('os.execv(', f"""import pathlib
+assert sys.argv[7] == {str(artifact)!r}
+pathlib.Path({str(history)!r}).write_bytes(pathlib.Path({str(args.fixtures / 'b')!r}).read_bytes())
+os.execv(""")
+        self.shell.write_text(script)
+        status, reply = self.request('POST', self.route, {'inputs': {'a.value': 3}})
+        self.assertEqual(status, 200, reply)
+        result = self.wait_run(reply['id'])
+        self.assertEqual(result['status'], 'ok', result)
+        self.assertEqual(history.read_bytes(), (args.fixtures / 'b').read_bytes())
+
+    def test_restart_closes_live_events(self):
+        self.shell.write_text(f'#!{sys.executable}\nimport time\ntime.sleep(30)\n')
+        status, reply = self.request('POST', self.route, {})
+        self.assertEqual(status, 200, reply)
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request('GET', '/runs/' + reply['id'] + '/events', headers=self.headers)
+        response = conn.getresponse()
+        self.assertEqual(response.status, 200)
+        self.stop()
+        with self.assertRaises((http.client.IncompleteRead, ConnectionResetError)):
+            response.read()
+        deadline = time.monotonic() + 5
+        while not (self.root / 'state/runs' / reply['id'] / 'stopped').exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+
     def test_lost_reply_rotation_and_follow_up(self):
         run = str(uuid.uuid4())
         body = {'id': run, 'inputs': {'a.value': 3}}
@@ -1183,8 +1217,11 @@ with open(""")
         self.stop()
         Path(self.deployment['policy']).write_text('{"version":1,"roles":{},"triggers":{}}')
         self.start()
-        self.assertEqual(self.request('POST', self.route, body), (200, original))
-        self.assertEqual(self.request('POST', self.route, {})[0], 403)
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            replies = list(pool.map(lambda data: self.request('POST', self.route, data),
+                                    [body, {}, body, {}]))
+        self.assertEqual(replies[::2], [(200, original)] * 2)
+        self.assertEqual([status for status, _ in replies[1::2]], [403, 403])
         self.assertEqual(len(self.shell_uses()), 1)
 
     def test_startup_refusals(self):
