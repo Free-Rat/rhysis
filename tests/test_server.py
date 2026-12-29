@@ -1,10 +1,13 @@
 """Exercise the server's real engine subprocess, storage and SSE resume path."""
 import argparse
+import base64
 import concurrent.futures
 import copy
+import hashlib
 import http.client
 import json
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -21,6 +24,7 @@ parser.add_argument('--server', required=True)
 parser.add_argument('--engine', required=True)
 parser.add_argument('--shell', required=True)
 parser.add_argument('--catalog', required=True)
+parser.add_argument('--fixtures', type=Path)
 parser.add_argument('--parallel', required=True)
 args, rest = parser.parse_known_args()
 sys.argv = [sys.argv[0], *rest]
@@ -31,7 +35,7 @@ MACHINE_ID = Path('/etc/machine-id')
 MACHINE = MACHINE_ID.read_text().strip() if MACHINE_ID.is_file() else ''
 
 
-class Server(unittest.TestCase):
+class ServerClient(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='rhysis-server-test-')
         self.addCleanup(self.temp.cleanup)
@@ -56,13 +60,19 @@ os.execv({args.shell!r}, [{args.shell!r}, *sys.argv[1:]])
         self.shell.chmod(0o755)
         self.log = (self.root / 'server.log').open('w')
         self.addCleanup(self.log.close)
-        self.process = subprocess.Popen([
+        self.graph = json.loads(Path(args.parallel).read_text())
+        self.command = [
             # A relative engine path must work although the shell refuses one.
             args.server, '--catalog', args.catalog, '--engine', os.path.relpath(args.engine),
             '--shell', str(self.shell),
             '--state-dir', str(self.root / 'state'), '--listen', f'127.0.0.1:{self.port}',
             '--ui', str(self.root / 'ui'),
-        ], stdout=self.log, stderr=self.log, env={**os.environ, 'RHYSIS_ROOT': str(self.root / 'repo')})
+        ]
+        self.env = {**os.environ, 'RHYSIS_ROOT': str(self.root / 'repo')}
+        self.start()
+
+    def start(self):
+        self.process = subprocess.Popen(self.command, stdout=self.log, stderr=self.log, env=self.env)
         self.addCleanup(self.stop)
         deadline = time.monotonic() + 10
         while True:
@@ -75,7 +85,6 @@ os.execv({args.shell!r}, [{args.shell!r}, *sys.argv[1:]])
             if self.process.poll() is not None or time.monotonic() > deadline:
                 self.fail((self.root / 'server.log').read_text())
             time.sleep(.02)
-        self.graph = json.loads(Path(args.parallel).read_text())
 
     def stop(self):
         if self.process.poll() is None:
@@ -118,6 +127,8 @@ os.execv({args.shell!r}, [{args.shell!r}, *sys.argv[1:]])
             uses.append((pid, runtime, command))
         return uses
 
+
+class Server(ServerClient):
     def test_catalog_graph_storage_and_deduplication(self):
         status, catalog = self.request('GET', '/catalog')
         self.assertEqual(status, 200)
@@ -1047,6 +1058,167 @@ for _ in range(1500):
         node=next(e for e in events if e['type']=='node.finished')
         self.assertEqual(node['exit_code'],7)
         self.assertTrue(node['error'])
+
+
+@unittest.skipUnless(args.fixtures, 'requires Nix fixture graphs')
+class Restricted(ServerClient):
+    def rotate(self):
+        self.password = secrets.token_hex(32)
+        pair = ('operator:' + self.password).encode()
+        self.headers = {'Authorization': 'Basic ' + base64.b64encode(pair).decode(),
+                        'Content-Type': 'application/json', 'X-Rhysis-Client': '1'}
+        self.verifier.write_text(hashlib.sha256(pair).hexdigest())
+
+    def request(self, method, path, body=None, headers=None):
+        return super().request(method, path, body, self.headers if headers is None else headers)
+
+    def approve(self, fixture):
+        path = args.fixtures / fixture
+        encoded = json.dumps(json.loads(path.read_text()), sort_keys=True, separators=(',', ':'))
+        graph = hashlib.sha256(encoded.encode()).hexdigest()
+        self.deployment['graphs'] = [{'ref': 'demo', 'id': graph, 'path': str(path)}]
+        self.config.write_text(json.dumps(self.deployment))
+        return f'/graphs/{graph}/runs'
+
+    def start(self):
+        if '--restricted' not in self.command:
+            self.config = self.root / 'deployment.json'
+            self.command += ['--restricted', str(self.config)]
+            self.env['CREDENTIALS_DIRECTORY'] = str(self.root / 'credentials')
+            self.verifier = Path(self.env['CREDENTIALS_DIRECTORY']) / 'rhysis-verifier'
+            self.verifier.parent.mkdir()
+            self.rotate()
+            policy = self.root / 'policy.json'
+            policy.write_text(json.dumps({'version': 1, 'roles': {}, 'triggers': {'local': {
+                'kind': 'api', 'senders': ['operator'], 'graphs': ['demo'], 'roles': [],
+                'limits': {'vcpu': 1, 'memMiB': 512, 'diskMiB': 64, 'deadlineS': 1, 'maxVms': 0}
+            }}}))
+            self.deployment = {'operator': 'operator', 'trigger': 'local', 'policy': str(policy)}
+            self.route = self.approve('a')
+            script = self.shell.read_text().replace('with open(', """assert 'CREDENTIALS_DIRECTORY' not in os.environ
+assert 'RHYSIS_ROOT' not in os.environ
+with open(""")
+            self.shell.write_text(script)
+        super().start()
+
+    def test_route_boundary(self):
+        for path in ['/', '/assets/test.js', '/catalog', '/catalog/x', '/graphs/x/view',
+                     '/runs/x/view', '/runs/x', '/runs/x/events', self.route[:-5]]:
+            self.assertEqual(self.request('GET', path, headers={})[0], 401, path)
+        self.assertEqual(self.request('GET', '/')[0], 200)
+        for auth in ['Basic !!!', 'Bearer invalid', 'Basic ' + self.verifier.read_text()]:
+            self.assertEqual(self.request('GET', '/', headers={'Authorization': auth})[0], 401)
+        for path in ['/graphs', '/runs', self.route]:
+            self.assertEqual(self.request('POST', path, {}, {})[0], 401)
+        for path in ['/graphs', '/runs']:
+            self.assertEqual(self.request('POST', path, {})[0], 403)
+        browser = self.headers.copy()
+        del browser['X-Rhysis-Client']
+        for origin in [None, 'null', 'https://other.invalid']:
+            headers = dict(browser, Origin=origin) if origin else browser
+            self.assertEqual(self.request('POST', self.route, {}, headers)[0], 403)
+        self.assertEqual(self.request('GET', '/', headers=dict(browser, Host='wrong'))[0], 421)
+        self.assertFalse(self.shell_uses())
+        browser['Origin'] = f'http://127.0.0.1:{self.port}'
+        status, reply = self.request('POST', self.route, {}, browser)
+        self.assertEqual(status, 200, reply)
+        self.assertEqual(self.wait_run(reply['id'])['status'], 'ok')
+        for file in [self.root / 'server.log', self.shell_log, *(self.root / 'state').rglob('*')]:
+            if file.is_file():
+                for value in (self.password, self.headers['Authorization'], self.verifier.read_text()):
+                    self.assertNotIn(value.encode(), file.read_bytes())
+
+    def test_lost_reply_rotation_and_follow_up(self):
+        run = str(uuid.uuid4())
+        body = {'id': run, 'inputs': {'a.value': 3}}
+        old = self.headers
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        conn.request('POST', self.route, json.dumps(body), old)
+        # Discard the response once the durable run is observable.
+        try:
+            deadline = time.monotonic() + 10
+            while not (self.root / 'state/runs' / run).exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+        finally:
+            conn.close()
+        record = self.wait_run(run)
+        self.assertEqual(record['status'], 'ok', record)
+        self.stop()
+        self.rotate()
+        new = self.approve('b')
+        self.start()
+        self.assertEqual(self.request('POST', self.route, body, old)[0], 401)
+        for suffix in ['', '/events', '/view']:
+            path = '/runs/' + run + suffix
+            self.assertEqual(self.request('GET', path, headers=old)[0], 401)
+            self.assertEqual(self.request('GET', path)[0], 200)
+        self.assertEqual(self.request('POST', self.route, body)[1]['id'], run)
+        self.assertEqual(self.request('POST', new, body)[0], 409)
+        self.assertEqual(self.request('POST', self.route, {'id': run})[0], 409)
+        self.assertEqual(self.request('POST', self.route, {})[0], 403)
+        self.assertEqual(len(self.shell_uses()), 1)
+        status, reply = self.request('POST', new, {})
+        self.assertEqual(status, 200, reply)
+        self.assertEqual(self.wait_run(reply['id'])['status'], 'ok')
+
+    def test_policy_is_independent_of_version_approval(self):
+        self.stop()
+        policy = Path(self.deployment['policy'])
+        original = json.loads(policy.read_text())
+        for field, value in [('kind', 'matrix'), ('graphs', ['other']), ('senders', ['other'])]:
+            changed = copy.deepcopy(original)
+            changed['triggers']['local'][field] = value
+            policy.write_text(json.dumps(changed))
+            self.start()
+            self.assertEqual(self.request('POST', self.route, {})[0], 403)
+            self.stop()
+        self.assertFalse(self.shell_uses())
+
+    def test_withdrawn_policy_allows_only_history(self):
+        body = {'id': str(uuid.uuid4())}
+        status, original = self.request('POST', self.route, body)
+        self.assertEqual(status, 200, original)
+        self.assertEqual(self.wait_run(body['id'])['status'], 'ok')
+        self.stop()
+        Path(self.deployment['policy']).write_text('{"version":1,"roles":{},"triggers":{}}')
+        self.start()
+        self.assertEqual(self.request('POST', self.route, body), (200, original))
+        self.assertEqual(self.request('POST', self.route, {})[0], 403)
+        self.assertEqual(len(self.shell_uses()), 1)
+
+    def test_startup_refusals(self):
+        self.stop()
+
+        def refused(command):
+            result = subprocess.run(command, env=self.env, capture_output=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(self.password.encode(), result.stderr)
+
+        refused(self.command[:-2])
+        refused(self.command + ['--listen', '0.0.0.0:3000'])
+        overlay = self.root / 'catalog.json'
+        overlay.write_bytes(Path(args.catalog).read_bytes())
+        refused(self.command + ['--catalog', str(overlay)])
+        for fixture in ['vm', 'node-vm', 'unpinned']:
+            self.approve(fixture)
+            refused(self.command)
+        self.approve('a')
+        self.deployment['graphs'][0]['path'] = str(args.fixtures / 'b')
+        self.config.write_text(json.dumps(self.deployment))
+        refused(self.command)
+        self.deployment['operator'] = 'another'
+        self.approve('a')
+        refused(self.command)
+        self.deployment['operator'] = 'operator'
+        self.approve('a')
+        refused(self.command + ['--state-dir', str(self.root / 'ui')])
+        self.verifier.write_text('broken')
+        refused(self.command)
+        self.verifier.unlink()
+        refused(self.command)
+        self.assertFalse(self.shell_uses())
+
 
 if __name__ == '__main__':
     unittest.main()

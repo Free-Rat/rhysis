@@ -20,9 +20,12 @@ use tokio::{
 use tower_http::services::{ServeDir, ServeFile};
 
 mod inspection;
+mod login;
+mod restricted;
 mod supervision;
 
 struct App {
+    restricted: Option<restricted::Restricted>,
     writer: std::fs::File,
     root: PathBuf,
     catalog_path: PathBuf,
@@ -190,6 +193,9 @@ async fn check_process(
     inputs: Option<&BTreeMap<String, Value>>,
 ) -> ApiResult<()> {
     let mut cmd = Command::new(&app.engine);
+    if app.restricted.is_some() {
+        cmd.env_clear();
+    }
     cmd.arg("check")
         .arg(path)
         .arg("--catalog")
@@ -350,12 +356,19 @@ async fn start_run(
     Json(request): Json<RunRequest>,
 ) -> ApiResult<Json<Value>> {
     let graph_path = resource(&app, "graphs", &graph)?.with_extension("json");
-    read_value(graph_path.clone()).await?;
+    if app.restricted.is_none() {
+        read_value(graph_path.clone()).await?;
+    }
     let id = request.id.unwrap_or_else(uuid::Uuid::new_v4).to_string();
     // Before the checks: a run that exists stays found under a changed catalog.
     if let Some(found) = existing_run(&app, &id, &graph, &request.inputs).await? {
         return Ok(found);
     }
+    // A replay is a history read. Only a fresh launch needs current approval.
+    let graph_path = match &app.restricted {
+        Some(profile) => profile.admit(&graph).await?,
+        None => graph_path,
+    };
     check_process(&app, &graph_path, Some(&request.inputs)).await?;
     launch_run(&app, id, graph, graph_path, request.inputs).await
 }
@@ -512,6 +525,9 @@ async fn launch_run(
     let stdout = std::fs::File::create(staged.join("outputs.jsonl")).map_err(internal)?;
     let stderr = std::fs::File::create(staged.join("engine.log")).map_err(internal)?;
     let mut cmd = supervision::prepare(&app.writer, &dir, &app.shell).map_err(internal)?;
+    if app.restricted.is_some() {
+        cmd.env_clear();
+    }
     cmd.args(["run", "--runtime", runtime, "--"])
         .arg(&app.engine)
         .arg("run")
@@ -666,6 +682,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[tokio::main]
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
+    let mut restricted = None;
     let mut root = None;
     let mut catalog_path = None;
     let mut listen = "127.0.0.1:3000".to_string();
@@ -675,6 +692,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(arg) = args.next() {
         let value = args.next().ok_or("option requires a value")?;
         match arg.as_str() {
+            "--restricted" => restricted = Some(value),
             "--state-dir" => root = Some(PathBuf::from(value)),
             "--catalog" => catalog_path = Some(value),
             "--listen" => listen = value,
@@ -683,6 +701,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             "--ui" => ui = value,
             _ => return Err(format!("unknown option {arg}").into()),
         }
+    }
+    if restricted.is_some() && root.is_none() {
+        return Err("--restricted requires --state-dir".into());
     }
     let root = root.unwrap_or_else(|| {
         std::env::var_os("XDG_STATE_HOME")
@@ -698,23 +719,40 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let engine = std::path::absolute(engine)?;
     let catalog: Catalog =
         validation::read_json(&catalog_path).map_err(|e| e.message.into_string())?;
+    let restricted = restricted
+        .as_deref()
+        .map(|file| restricted::Restricted::load(file, &listen, &catalog_path, &catalog))
+        .transpose()?;
     create_dir_durable(&root)
         .map_err(|error| format!("cannot create {}: {error}", root.display()))?;
     let writer = std::fs::File::open(&root)?;
     writer
         .try_lock()
         .map_err(|error| format!("cannot lock {}: {error}", root.display()))?;
+    restricted::bind(&root, restricted.as_ref())?;
     for kind in ["graphs", "runs"] {
         tokio::fs::create_dir_all(root.join(kind)).await?;
     }
-    // The engine must read the same catalog that approved the request, even
-    // if the operator replaces the original file while the server is running.
-    use sha2::{Digest, Sha256};
-    let bytes = serde_json::to_vec(&catalog)?;
-    let catalog_path = root.join(format!("catalog-{:x}.json", Sha256::digest(&bytes)));
-    let temp = root.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-    tokio::fs::write(&temp, bytes).await?;
-    tokio::fs::rename(temp, &catalog_path).await?;
+    let catalog_path = if let Some(profile) = &restricted {
+        // Keep a history copy for inspection. Never execute from writable state.
+        for (id, path) in profile.artifacts() {
+            let graph = read_value(path.into()).await.map_err(|e| e.1.to_string())?;
+            write_value(&root.join("graphs").join(format!("{id}.json")), &graph)
+                .await
+                .map_err(|e| e.1.to_string())?;
+        }
+        PathBuf::from(catalog_path)
+    } else {
+        // The engine must read the same catalog that approved the request, even
+        // if the operator replaces the original file while the server is running.
+        use sha2::{Digest, Sha256};
+        let bytes = serde_json::to_vec(&catalog)?;
+        let catalog_path = root.join(format!("catalog-{:x}.json", Sha256::digest(&bytes)));
+        let temp = root.join(format!("{}.tmp", uuid::Uuid::new_v4()));
+        tokio::fs::write(&temp, bytes).await?;
+        tokio::fs::rename(temp, &catalog_path).await?;
+        catalog_path
+    };
     // A request that was cut off before its run existed leaves its staging folder.
     let mut entries = tokio::fs::read_dir(&root).await?;
     while let Some(entry) = entries.next_entry().await? {
@@ -761,7 +799,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|error| error.1.to_string())?;
         }
     }
+    let login = restricted.as_ref().map(|profile| profile.login.clone());
     let app = Arc::new(App {
+        restricted,
         writer,
         root,
         catalog_path,
@@ -776,13 +816,22 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         ),
     });
     let index = PathBuf::from(&ui).join("index.html");
-    let router = Router::new()
+    let router = if login.is_some() {
+        let deny = || async { StatusCode::FORBIDDEN };
+        Router::new()
+            .route("/graphs", post(deny))
+            .route("/runs", post(deny))
+            .route("/catalog/{name}", get(deny))
+    } else {
+        Router::new()
+            .route("/graphs", post(push_graph))
+            .route("/runs", post(run_graph))
+            .route("/catalog/{name}", get(get_package))
+    };
+    let router = router
         .route("/catalog", get(get_catalog))
-        .route("/catalog/{name}", get(get_package))
-        .route("/graphs", post(push_graph))
         .route("/graphs/{id}", get(graph_bundle))
         .route("/graphs/{id}/runs", post(start_run))
-        .route("/runs", post(run_graph))
         .route("/runs/{id}", get(run_record))
         .route("/runs/{id}/events", get(run_events))
         .route_service("/graphs/{id}/view", ServeFile::new(index.clone()))
@@ -790,6 +839,13 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .fallback_service(ServeDir::new(ui).not_found_service(ServeFile::new(index)))
         .layer(DefaultBodyLimit::max(validation::MAX_BYTES))
         .with_state(app);
+    let router = match login {
+        Some(login) => router.layer(axum::middleware::from_fn_with_state(
+            login,
+            login::require_login,
+        )),
+        None => router,
+    };
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     eprintln!(
         "rhysis-server listening at http://{}",

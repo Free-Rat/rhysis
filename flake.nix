@@ -379,8 +379,24 @@
               --node cowsay=${packages.cowsay-node} -v
             touch "$out"
           '';
-          server = pkgs.runCommand "rhysis-server-check" {} ''
+          server = let
+            fixtures = pkgs.runCommand "restricted-graphs" { nativeBuildInputs = [ pkgs.jq ]; } ''
+              mkdir "$out"
+              for name in a b; do
+                jq --arg name "$name" '{version:1, edges:[], nodes:{($name):{
+                  package:{name:"generator", hash:.generator.hash}
+                }}}' ${packages.catalog} > "$out/$name"
+              done
+              jq '.nodes.a.package = "generator"' "$out/a" > "$out/unpinned"
+              jq '.vm = {version:1,kind:"worker",entrypoint:{
+                path:"/nix/store/00000000000000000000000000000000-x/bin/x",args:[]},
+                packages:[],vcpu:1,memMiB:512,diskMiB:0,deadlineS:600,
+                network:"none",roles:[],workspace:false}' "$out/a" > "$out/vm"
+              jq '.nodes.a.vm = .vm | del(.vm)' "$out/vm" > "$out/node-vm"
+            '';
+          in pkgs.runCommand "rhysis-server-check" {} ''
             ${pkgs.python3}/bin/python3 ${./tests/test_server.py} \
+              --fixtures ${fixtures} \
               --server ${packages.engine}/bin/rhysis-server \
               --shell ${packages.shell}/bin/rhysis-shell \
               --engine ${packages.engine}/bin/rhysis \
