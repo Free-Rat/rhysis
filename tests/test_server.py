@@ -46,6 +46,7 @@ class Server(unittest.TestCase):
         # the PID and arguments of each use before handing over to it.
         self.shell = self.root / 'logging-shell'
         self.shell_log = self.root / 'shell.jsonl'
+        self.shell_log.touch()
         self.shell.write_text(f'''#!{sys.executable}
 import json, os, sys
 with open({str(self.shell_log)!r}, 'a') as log:
@@ -106,6 +107,16 @@ os.execv({args.shell!r}, [{args.shell!r}, *sys.argv[1:]])
                 return record
             time.sleep(.02)
         self.fail('run did not finish')
+
+    def shell_uses(self):
+        """PID, runtime and engine subcommand of each use of the shell."""
+        uses = []
+        for line in self.shell_log.read_text().splitlines():
+            pid, run, option, runtime, separator, engine, command, *_ = json.loads(line)
+            self.assertEqual((run, option, separator), ('run', '--runtime', '--'))
+            self.assertTrue(os.path.isabs(engine), engine)
+            uses.append((pid, runtime, command))
+        return uses
 
     def test_catalog_graph_storage_and_deduplication(self):
         status, catalog = self.request('GET', '/catalog')
@@ -505,7 +516,11 @@ for _ in range(1500):
             if (self.root / "ready").exists() and (self.root / "pids").exists():
                 pids = (self.root / "pids").read_text().split()
                 if len(pids) == 3:
-                    return response["id"], list(map(int, pids))
+                    pids = list(map(int, pids))
+                    # The engine took over the process and group of the shell.
+                    self.assertEqual(self.shell_uses(), [(pids[0], "local", "run")])
+                    self.assertEqual(os.getpgid(pids[0]), pids[0])
+                    return response["id"], pids
             time.sleep(0.01)
         self.fail("node and child never became ready")
 
@@ -547,6 +562,15 @@ for _ in range(1500):
                 os.kill(pid, 0)
         time.sleep(0.1)
         self.assertFalse((self.root / "late").exists())
+
+    def assert_next_run_is_clean(self, run):
+        record = self.request("GET", "/runs/" + run)
+        graph, body = record[1]["graph"], {"inputs": {"generator.value": 2}}
+        status, response = self.request("POST", f"/graphs/{graph}/runs", body)
+        self.assertEqual(status, 200, response)
+        self.assertEqual(self.wait_run(response["id"])["status"], "ok")
+        self.assertEqual([use[1:] for use in self.shell_uses()], [("local", "run")] * 2)
+        self.assertEqual(self.request("GET", "/runs/" + run), record)
 
     @unittest.skipUnless(sys.platform == "linux", "requires Linux child subreaper")
     def test_server_death_holds_writer_lock_through_cleanup(self):
@@ -691,6 +715,7 @@ for _ in range(1500):
         self.restart_with_catalog(json.loads(Path(args.catalog).read_text()))
         self.assertEqual(self.wait_run(run)["status"], "failed")
         self.assert_stopped(pids)
+        self.assert_next_run_is_clean(run)
 
     @unittest.skipUnless(sys.platform == "linux", "requires Linux child subreaper")
     def test_engine_death_stops_node_and_detached_child_before_failure(self):
@@ -698,6 +723,7 @@ for _ in range(1500):
         os.kill(pids[0], signal.SIGKILL)
         self.assertEqual(self.wait_run(run)["status"], "failed")
         self.assert_stopped(pids)
+        self.assert_next_run_is_clean(run)
 
     def lose_supervisor(self):
         """Start a run and kill its supervisor, so that its processes survive."""
@@ -899,6 +925,40 @@ for _ in range(1500):
         self.assertNotEqual(again['id'], run['id'])
         self.assertEqual(self.wait_run(again['id'])['graph'], record['graph'])
         self.assertEqual(len(list((self.root/'state/graphs').glob('*.json'))), 1)
+
+    def test_a_graph_that_requires_a_vm_never_runs_on_the_host(self):
+        commands, engine = self.root / 'commands', self.root / 'logging-engine'
+        engine.write_text(f'#!/bin/sh\necho "$1" >> {commands}\nexec {args.engine} "$@"\n')
+        engine.chmod(0o755)
+        self.restart_with_catalog(json.loads(Path(args.catalog).read_text()), str(engine))
+        self.graph['vm'] = {
+            'version': 1, 'kind': 'worker',
+            'entrypoint': {'path': '/nix/store/' + '0' * 32 + '-x/bin/x', 'args': []},
+            'packages': [], 'vcpu': 1, 'memMiB': 512, 'diskMiB': 0, 'deadlineS': 600,
+            'network': 'none', 'roles': [], 'workspace': False,
+        }
+        graph, run = self.push(), str(uuid.uuid4())
+        stored = f'/graphs/{graph}/runs', {'id': run, 'inputs': {'generator.value': 2}}
+        inline = '/runs', {'graph': self.graph, 'inputs': {'generator.value': 2}, 'packages': self.pins()}
+        for uses, (path, body) in enumerate((stored, inline), 1):
+            with self.subTest(path=path):
+                status, reply = self.request('POST', path, body)
+                self.assertEqual(status, 200, reply)
+                record = self.wait_run(reply['id'])
+                self.assertEqual((record['status'], record['outputs']), ('failed', []))
+                self.assertIn('exit status: 120', record['error'])
+                self.assertIn('[rhysis-shell] error: unsupported runtime "vm"', record['error'])
+                _, events = self.request('GET', f'/runs/{reply["id"]}/events')
+                self.assertNotIn('data: ', events)
+                self.assertEqual([use[1:] for use in self.shell_uses()], [('vm', 'run')] * uses)
+        # Repeating the request finds the refused run instead of trying again.
+        before = self.request('GET', '/runs/' + run)
+        self.assertEqual(self.request('POST', *stored), (200, {'id': run, 'link': f'/runs/{run}/view'}))
+        status, reply = self.request('POST', stored[0], {'id': run, 'inputs': {'generator.value': 3}})
+        self.assertEqual((status, reply['errors'][0]['error']), (409, 'run-id-conflict'))
+        self.assertEqual(self.request('GET', '/runs/' + run), before)
+        self.assertEqual(len(self.shell_uses()), 2)
+        self.assertEqual(set(commands.read_text().split()), {'check'})
 
     def test_direct_run_rejects_bad_pins_before_persistence(self):
         pins = self.pins()
