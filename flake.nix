@@ -47,6 +47,14 @@
             cargoBuildFlags = [ "-p" "rhysis" "-p" "rhysis-server" ];
             meta.mainProgram = "rhysis";
           };
+          shell = pkgs.rustPlatform.buildRustPackage {
+            pname = "rhysis-shell";
+            inherit (self.packages.${system}.engine) version src;
+            cargoLock.lockFile = ./engine/Cargo.lock;
+            cargoBuildFlags = [ "-p" "rhysis-shell" ];
+            cargoTestFlags = [ "-p" "rhysis-shell" ];
+            meta.mainProgram = "rhysis-shell";
+          };
           # Source edits do not rebuild the installed development dependencies.
           ui-deps = pkgs.buildNpmPackage {
             pname = "rhysis-ui-deps";
@@ -386,6 +394,15 @@
               --nodes ${./local-nodes} \
               --graph ${./graphs/local-toy.json} \
               --launcher ${self.apps.${system}.local.program} -v
+            touch "$out"
+          '';
+          shell = pkgs.runCommand "rhysis-shell-check" {} ''
+            ${pkgs.python3}/bin/python3 ${./tests/test_shell.py} \
+              --shell ${packages.shell}/bin/rhysis-shell \
+              --interpreter ${pkgs.runtimeShell} \
+              --engine ${packages.engine}/bin/rhysis \
+              --catalog ${packages.catalog} \
+              --graph ${./graphs/parity.json} -v
             touch "$out"
           '';
           demo = pkgs.runCommand "rhysis-demo-check" {} ''

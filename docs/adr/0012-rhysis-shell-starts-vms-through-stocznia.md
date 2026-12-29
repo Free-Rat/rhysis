@@ -78,6 +78,8 @@ Docker reserves 125 to 127 for the tool. Here a guest's code is passed through u
 | `125` | stocznia unreachable, connection lost, or internal failure. |
 | `128 + n` | The shell got signal `n` (cancel), after it asked stocznia to destroy the VM. |
 
+With `--runtime local` the shell replaces itself with the program, so the program's own exit code passes through unchanged, also above 119. The shell itself uses `120` when it refuses the command, `127` when the program does not exist and `126` when it cannot be started for another reason. A local program can return these codes too, so there they are a strong hint, not proof. A runtime the shell does not support is refused with `120`, and nothing is started.
+
 Every failure prints one line on stderr with the cause, for example `[rhysis-shell] error: spec sha256:9f2c... is not in the capability`. stocznia returns a stable machine reason with each refusal; the shell prints it and maps it to the code.
 
 ## Deadline and cancel
