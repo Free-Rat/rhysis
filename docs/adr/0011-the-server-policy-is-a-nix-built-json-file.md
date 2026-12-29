@@ -1,14 +1,19 @@
 ---
 status: accepted
+depends-on: [fr-factory ADR 0004, rhysis ADR 0004, rhysis ADR 0007, rhysis ADR 0010]
 ---
 
 # The server policy is a Nix-built JSON file, default deny
+
+> See [proposed ADR 0013](0013-restricted-local-service.md) for restricted local admission and restart semantics.
 
 Extends ADR 0007 and 0010. rhysis-server applies **policy**: the rules that decide which senders may start which graphs, and what the VM specs in those graphs may ask for (ADR 0010). ADR 0010 settled that policy is a declarative file in the factory's config repo, built by Nix, read by rhysis-server at start, default deny. This ADR fixes the file's format, its fields and bounds, how it is validated and evaluated, and how it relates to Matrix approvals.
 
 ## Format
 
 The file is **JSON**, produced by Nix (`builtins.toJSON` over an attribute set), so the config repo's review and CI cover it and it is a store path on the host. rhysis-server takes it with `--policy <file>`. Without it the server starts with an **empty policy**, which denies every run that needs a VM or a trigger; running a graph without VM specs from localhost (ADR 0005) is unchanged.
+
+> **Not enforced yet (TODO #79).** The server on `main` has no `--policy` and does not look at VM specs: it starts such a run as a process on its own host.
 
 The file is **data only**. Unknown fields are rejected, as for the VM spec. Names (roles, profiles, triggers) match `^[a-z0-9][a-z0-9-]{0,30}$`, as in ADR 0010. Nothing in the file is interpolated into shell or Nix code.
 
@@ -52,7 +57,7 @@ The ranges are the schema's hard cap; they are looser than a sensible policy and
 
 The first factory host (4 CPU threads, 8 GiB RAM) tightens them in its policy: no trigger allows more than `vcpu` 4, `memMiB` 4096 or `maxVms` 4. That matches stocznia's own limit of 4 VMs on that host (stocznia ADR 4). A larger host raises these numbers in its own policy, not in this schema.
 
-The network profile `none` (no network) always exists and is allowed to every spec, with or without roles. Any other profile must be listed in the `networks` of each role the spec carries.
+The network profile `none` (no network) always exists and is allowed to every spec, with or without roles. Any other profile must be listed in the `networks` of each role the spec carries, and the spec must carry at least one role: a spec with no roles may use only `none`, since no role vouches for more.
 
 ## Validation of the file
 
@@ -69,7 +74,7 @@ For a run request the checks run in this order, and the first failure ends the e
 3. **Graph.** The graph's ref is in the trigger's `graphs`.
 4. **Each VM spec** in the resolved version (the graph's own `vm` and every node's `vm`):
    1. every entry of the spec's `roles` is in the trigger's `roles`;
-   2. the spec's `network` is `none`, or is in the `networks` of every role the spec carries;
+   2. the spec's `network` is `none`, or the spec carries at least one role and `network` is in the `networks` of every role it carries;
    3. `vcpu`, `memMiB`, `diskMiB` and `deadlineS` are each at most the trigger's limit.
 5. **Count.** The number of VMs the run can hold at once (the graph VM plus the version's VM nodes, a static upper bound) is at most `maxVms`.
 
@@ -108,7 +113,7 @@ A sender or graph outside the trigger's lists (steps 1 to 3) is denied outright 
 
 ## Reload
 
-The file is read **once, at start**. There is no file watcher and no reload endpoint. A new policy is a new Nix build, rolled out by restarting rhysis-server on switch. A run that has started keeps the capability it was given and finishes under it; a restart does not stop runs. If the new file is invalid the server does not start, and the failure shows at activation.
+The file is read **once, at start**. There is no file watcher and no reload endpoint. A new policy is a new Nix build, rolled out by restarting rhysis-server on switch. A run that has started keeps the capability it was given and finishes under it. Local runs must end when the server stops (fr-factory ADR 0004; TODO #83, today the engine keeps running). Whether a run in a VM survives a restart is a separate decision (TODO stocznia#16). If the new file is invalid the server does not start, and the failure shows at activation.
 
 ## Example
 

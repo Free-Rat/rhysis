@@ -1,8 +1,11 @@
 ---
 status: accepted
+depends-on: [rhysis ADR 0003, rhysis ADR 0004]
 ---
 
 # Visual tooling: static viewer, then a separate server; observability before editing
+
+> See [proposed ADR 0014](0014-catalog-history-and-retention.md) for durable catalog history and retention.
 
 Visual tooling is built observability-first; editing on the canvas is the goal but comes later. The intended loop is an agent pushing a graph through an HTTP API and handing a human a link to watch it.
 

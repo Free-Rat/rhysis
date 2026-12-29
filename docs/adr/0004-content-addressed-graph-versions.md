@@ -1,5 +1,6 @@
 ---
 status: accepted
+depends-on: [rhysis ADR 0001]
 ---
 
 # Graph versions are immutable and content-addressed

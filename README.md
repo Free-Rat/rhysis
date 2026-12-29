@@ -176,8 +176,9 @@ nix run path:.#parallel -- --input generator.record \
 
 Supply either `generator.value` or `generator.record`, not both.
 
-Input record order has no meaning. The executable reads until EOF and addresses
-values by port name. All node stdout is JSON Lines, including renderer output:
+Input record order has no meaning. The executable addresses values by port name.
+It may stop reading before EOF, or not read at all: exit code 0 means that it had
+what it needed. All node stdout is JSON Lines, including renderer output:
 figlet and cowsay are wrapped in nodes that encode their multiline text as a
 JSON string. Node stderr is inherited for logs.
 
@@ -192,7 +193,9 @@ The result has the form `{"port":"cowsay.text","data":"..."}`.
 
 Each invocation runs one DAG activation, and each node starts at most once.
 All required inputs must be available before it starts; optional inputs are
-declared with `"required": false`. Processes receive only their input records.
+declared with `"required": false`. Processes receive only their input records on
+stdin, and their run ID and node name in `RHYSIS_PARENT_RUN` and
+`RHYSIS_PARENT_NODE` (ADR 0008).
 The invocation itself supplies the correlation context, so node messages need
 no IDs. A node may emit at most one value per declared output port; conditional
 nodes may omit outputs. Exit and stdout EOF complete the activation.
@@ -239,7 +242,17 @@ nix build path:.#engine path:.#generator path:.#condition
 ```
 
 The engine is a Cargo workspace under `engine/`: `crates/core` holds the graph
-document, catalog, interface, bundle, event and message types; `crates/engine` is the `rhysis` CLI and shared validation/scheduler library; `crates/server` is the HTTP server.
+document, catalog, interface, bundle, event and message types; `crates/engine` is the `rhysis` CLI and shared validation/scheduler library; `crates/server` is the HTTP server; `crates/shell` is `rhysis-shell`.
+
+`rhysis-shell` runs an already built program on an explicitly named runtime:
+
+```sh
+nix run path:.#shell -- run --runtime local -- /absolute/program ARG...
+```
+
+Only `local` exists so far. It replaces itself with the program and provides no
+isolation: the program has your privileges and environment. The server does not
+use it yet, and `rhysis` can still be called directly.
 
 Run the end-to-end tests and enter the Rust/Python development environment:
 
@@ -329,7 +342,7 @@ The server exposes:
 | `POST /runs` | Validate a graph, approved store paths and inputs, then start a run |
 | `POST /graphs` | Validate and store a graph; return `{id, link}` |
 | `GET /graphs/{id}` | Self-contained bundle |
-| `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess. With an optional `id` (a UUID the caller chose) a repeated request finds its run; another graph or other inputs under that ID give 409 |
+| `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess. With an optional `id` (a UUID the caller chose) a repeated request finds its run; another graph or other inputs under that ID give 409. A 200 means that the run exists, not that it succeeded: read its status, and use a new ID for a new attempt |
 | `GET /runs/{id}` | Run inputs, status, outputs and error |
 | `GET /runs/{id}/events` | Live or recorded SSE events |
 
@@ -356,7 +369,10 @@ is intended for local use and has no authentication. There is no storage GC yet.
 One server owns a state directory. On Linux, [run supervision](engine/crates/server/src/supervision.rs)
 requires a matching procfs and stops descendants after server or engine death.
 On macOS keep children in the engine process group. Retry a busy state directory
-after cleanup. If startup cannot confirm termination (including older interrupted
+after cleanup. Keep state local to one host. Linux can confirm termination
+across reboots with a stable, unique machine ID and a changed kernel boot ID.
+Reconcile external writes before retrying even after a reboot.
+If startup cannot confirm termination (including older interrupted
 runs), keep the service stopped and verify processes and effects. Only after
 confirming termination, create the empty `stopped` file beside the affected
 `run.json` and restart. A remote write may still land. The bare server
@@ -454,7 +470,7 @@ Pass tool arguments after `--`, for example
 `nix run path:.#ui-test -- src/router.test.ts`.
 Browser checks require system Chromium; `CHROMIUM_PATH` overrides its location.
 
-`nix flake check path:.` checks the engine demos, server API/SSE integration,
+`nix flake check path:.` checks the engine demos, `rhysis-shell`, server API/SSE integration,
 Rust unit tests, viewer reducer/form tests and (on Linux) the `login` app and
 `scripts/forgejo-api.sh` against a stub Forgejo. Node is only needed to build
 the viewer, not to run the packaged server.

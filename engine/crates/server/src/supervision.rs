@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     io,
     os::unix::process::CommandExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{self, Command, ExitStatus, Stdio},
     thread,
     time::Duration,
@@ -23,6 +23,11 @@ pub fn prepare(lock: &File, dir: &Path, engine: &str) -> io::Result<tokio::proce
     Ok(cmd)
 }
 
+/// Flush the entries of a folder to disk.
+pub fn sync_dir(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
 extern "C" fn keep_supervising(_: libc::c_int) {}
 
 pub fn dispatch() -> io::Result<()> {
@@ -37,7 +42,12 @@ pub fn dispatch() -> io::Result<()> {
         .to_string_lossy()
         .parse::<libc::pid_t>()
         .map_err(io::Error::other)?;
-    let stopped = args.next().ok_or_else(missing)?;
+    let stopped = PathBuf::from(args.next().ok_or_else(missing)?);
+    let mut folders = stopped.ancestors().skip(1);
+    let (Some(run), Some(runs), Some(root)) = (folders.next(), folders.next(), folders.next())
+    else {
+        return Err(io::Error::other("the run has no state folder"));
+    };
     let mut engine = Command::new(args.next().ok_or_else(missing)?);
     engine.args(args).stdin(Stdio::null()).process_group(0);
 
@@ -67,6 +77,10 @@ pub fn dispatch() -> io::Result<()> {
         fs::metadata("/proc/thread-self/children")?;
     }
 
+    // The server renamed the run from the state root into the runs folder just
+    // before this. No engine may have effects for a run a power loss can undo.
+    sync_dir(runs)?;
+    sync_dir(root)?;
     let alive = || server == unsafe { libc::getppid() };
     if !alive() {
         return Err(io::Error::other("server exited before launch"));
@@ -74,7 +88,9 @@ pub fn dispatch() -> io::Result<()> {
     // A supervisor crash during execution leaves no proof. Do not recover
     // such a run just because its lock was released.
     fs::remove_file(&stopped)?;
-    let status = match engine.spawn() {
+    // The proof must not reappear after a power loss either. If that cannot be
+    // ensured no engine starts, so the proof is true again and is restored.
+    let status = match sync_dir(run).and_then(|()| engine.spawn()) {
         Ok(mut child) => Ok(supervise(&mut child, alive)?),
         Err(error) => Err(error),
     };

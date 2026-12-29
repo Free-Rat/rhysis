@@ -1,5 +1,6 @@
 ---
 status: accepted
+depends-on: [rhysis ADR 0006]
 ---
 
 # The server validates runs and decides the execution host

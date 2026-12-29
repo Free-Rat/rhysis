@@ -62,6 +62,8 @@ fn resource(app: &App, kind: &str, id: &str) -> ApiResult<PathBuf> {
             "unknown resource",
         ));
     }
+    // A UUID has several spellings; its folder has the canonical one.
+    let id = uuid::Uuid::parse_str(id).map_or_else(|_| id.into(), |id| id.to_string());
     Ok(app.root.join(kind).join(id))
 }
 async fn read_value(path: PathBuf) -> ApiResult<Value> {
@@ -80,6 +82,106 @@ async fn write_value(path: &std::path::Path, value: &Value) -> ApiResult<()> {
         .await
         .map_err(internal)?;
     tokio::fs::rename(temp, path).await.map_err(internal)
+}
+/// Commit a terminal record without losing its predecessor on a partial write.
+async fn finish_run(dir: &std::path::Path, value: &Value) -> ApiResult<()> {
+    let temp = dir.join(format!("run.{}.tmp", uuid::Uuid::new_v4()));
+    tokio::fs::write(&temp, serde_json::to_vec(value).map_err(internal)?)
+        .await
+        .map_err(internal)?;
+    sync(&temp).await?;
+    tokio::fs::rename(temp, dir.join("run.json"))
+        .await
+        .map_err(internal)?;
+    sync(dir).await
+}
+/// Flush a file or folder to disk.
+async fn sync(path: &std::path::Path) -> ApiResult<()> {
+    let file = tokio::fs::File::open(path).await.map_err(internal)?;
+    file.sync_all().await.map_err(internal)
+}
+/// Create a folder and its missing ancestors, flushing each new entry to disk.
+fn create_dir_durable(path: &std::path::Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    let parent = match path.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => std::path::Path::new("."),
+        Some(parent) => parent,
+        None => return Err(std::io::Error::other("the folder has no parent")),
+    };
+    create_dir_durable(parent)?;
+    let created = match std::fs::create_dir(path) {
+        Ok(()) => true,
+        // Another process created it just now.
+        Err(_) if path.is_dir() => false,
+        Err(e) => return Err(e),
+    };
+    supervision::sync_dir(parent).inspect_err(|_| {
+        // Otherwise the next start would take the folder for a durable one.
+        if created {
+            let _ = std::fs::remove_dir(path);
+        }
+    })
+}
+const BOOT_FILE: &str = "boot.json";
+/// The Linux boot a run was started in. No local process outlives its boot, so
+/// a later boot of the same machine proves that the run's processes ended. It
+/// says nothing about the effects they had outside the machine.
+///
+/// Kept out of run.json, which is served to clients: machine IDs are private.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootEvidence {
+    boot: String,
+    /// Without it, another boot ID could be that of another machine sharing
+    /// the state folder, so the evidence never proves anything.
+    machine: Option<String>,
+}
+impl BootEvidence {
+    fn current() -> std::io::Result<Self> {
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+        let boot = boot.trim_end().to_owned();
+        if !valid_boot(&boot) {
+            return Err(std::io::Error::other("the kernel boot ID is invalid"));
+        }
+        let machine = std::fs::read_to_string("/etc/machine-id")
+            .ok()
+            .map(|id| id.trim_end().to_owned())
+            .filter(|id| valid_machine(id));
+        Ok(Self { boot, machine })
+    }
+    /// Whether `self` is an earlier boot of the machine that `now` describes.
+    fn ended_before(&self, now: &Self) -> bool {
+        valid_boot(&self.boot)
+            && valid_boot(&now.boot)
+            && self.boot != now.boot
+            && self.machine.as_deref().is_some_and(valid_machine)
+            && self.machine == now.machine
+    }
+}
+/// Only the kernel's own spelling: another one of the same ID must not look
+/// like another boot.
+fn valid_boot(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|uuid| !uuid.is_nil() && uuid.to_string() == id)
+}
+fn valid_machine(id: &str) -> bool {
+    id.len() == 32
+        && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        && id.bytes().any(|c| c != b'0')
+}
+/// Missing, unreadable or malformed evidence proves nothing.
+fn ended_with_prior_boot(run: &std::path::Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(run.join(BOOT_FILE)) else {
+        return false;
+    };
+    let Ok(started) = serde_json::from_slice::<BootEvidence>(&bytes) else {
+        return false;
+    };
+    BootEvidence::current().is_ok_and(|now| started.ended_before(&now))
 }
 async fn check_process(
     app: &App,
@@ -367,6 +469,10 @@ async fn launch_run(
     inputs: BTreeMap<String, Value>,
 ) -> ApiResult<Json<Value>> {
     let dir = app.root.join("runs").join(&id);
+    let boot = cfg!(target_os = "linux")
+        .then(BootEvidence::current)
+        .transpose()
+        .map_err(internal)?;
     // Filled aside and renamed, so a run either has its record or does not exist.
     let staged = app.root.join(format!("run-{}.tmp", uuid::Uuid::new_v4()));
     tokio::fs::create_dir(&staged).await.map_err(internal)?;
@@ -389,6 +495,13 @@ async fn launch_run(
         .await
         .map_err(internal)?;
     write_value(&staged.join("inputs.json"), &json!(record.inputs)).await?;
+    // Recovery after a power loss needs the record and the boot it belongs to.
+    if let Some(boot) = boot {
+        write_value(&staged.join(BOOT_FILE), &json!(boot)).await?;
+        sync(&staged.join(BOOT_FILE)).await?;
+    }
+    sync(&staged.join("run.json")).await?;
+    sync(&staged).await?;
     // Keep engine outputs on disk; node stderr is already in its event log.
     let stdout = std::fs::File::create(staged.join("outputs.jsonl")).map_err(internal)?;
     let stderr = std::fs::File::create(staged.join("engine.log")).map_err(internal)?;
@@ -401,11 +514,17 @@ async fn launch_run(
         .arg(dir.join("events.jsonl"))
         .arg("--run-id")
         .arg(&id)
-        .arg("--json");
+        .arg("--json")
+        // A request starts this run, not whichever node may have started the server.
+        .env_remove("RHYSIS_PARENT_RUN")
+        .env_remove("RHYSIS_PARENT_NODE");
+    // The supervisor's stdin is the writer lock, and it must outlive this
+    // server to clean up: neither replace its stdin nor kill it on drop.
     cmd.arg("--inputs").arg(dir.join("inputs.json"));
     cmd.stdout(stdout).stderr(stderr);
     std::fs::File::create_new(staged.join("stopped")).map_err(internal)?;
-    // Publish and spawn without a cancellation point.
+    // Publish and spawn without a cancellation point. The supervisor makes the
+    // rename durable before it starts the engine.
     if let Err(e) = std::fs::rename(&staged, &dir) {
         let _ = tokio::fs::remove_dir_all(&staged).await;
         // A concurrent request with the same ID won; only it starts the engine.
@@ -453,12 +572,7 @@ async fn launch_run(
                     }
                     Err(e) => record.error = Some(e.to_string()),
                 }
-                if let Err(e) = write_value(
-                    &dir.join("run.json"),
-                    &serde_json::to_value(record).unwrap(),
-                )
-                .await
-                {
+                if let Err(e) = finish_run(&dir, &serde_json::to_value(record).unwrap()).await {
                     eprintln!("could not finish run metadata: {}", e.1);
                 }
             });
@@ -469,7 +583,7 @@ async fn launch_run(
             record.error = Some(e.to_string());
             let record = serde_json::to_value(record).map_err(internal)?;
             // In its own task, so that the client cannot cancel it either.
-            tokio::spawn(async move { write_value(&dir.join("run.json"), &record).await })
+            tokio::spawn(async move { finish_run(&dir, &record).await })
                 .await
                 .map_err(internal)??;
             return Err(internal(e));
@@ -574,7 +688,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let catalog_path = catalog_path.ok_or("--catalog is required")?;
     let catalog: Catalog =
         validation::read_json(&catalog_path).map_err(|e| e.message.into_string())?;
-    std::fs::create_dir_all(&root)?;
+    create_dir_durable(&root)
+        .map_err(|error| format!("cannot create {}: {error}", root.display()))?;
     let writer = std::fs::File::open(&root)?;
     writer
         .try_lock()
@@ -610,16 +725,28 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             )
         })?;
         if record["status"] == "running" {
-            if !entry.path().join("stopped").is_file() {
-                return Err(format!(
-                    "{}: cannot confirm termination, reconcile before restarting",
-                    path.display()
-                )
-                .into());
-            }
+            let error = match std::fs::metadata(entry.path().join("stopped")) {
+                Ok(stopped) if stopped.is_file() => {
+                    "server restarted during run. Local processes ended. External effects are unknown."
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && ended_with_prior_boot(&entry.path()) =>
+                {
+                    "machine restarted during run. Local processes ended. External effects are unknown."
+                }
+                _ => {
+                    return Err(format!(
+                        "{}: cannot confirm termination, reconcile before restarting",
+                        path.display()
+                    )
+                    .into())
+                }
+            };
+            // Only the record changes: the run is never started again.
             record["status"] = json!("failed");
-            record["error"] = json!("server restarted during run");
-            write_value(&path, &record)
+            record["error"] = json!(error);
+            finish_run(&entry.path(), &record)
                 .await
                 .map_err(|error| error.1.to_string())?;
         }
@@ -659,4 +786,58 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     );
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BootEvidence;
+
+    const OLD: &str = "0b5c1d9e-6a3f-4c82-9d17-2f4e8a6b0c31";
+    const NOW: &str = "7e2a94c6-15bd-4f08-a3e9-c86d0f1b5a72";
+    const MACHINE: &str = "4d8f0a2b6c1e4937b5a08e7d3c9f1264";
+
+    fn evidence(boot: &str, machine: Option<&str>) -> BootEvidence {
+        BootEvidence {
+            boot: boot.into(),
+            machine: machine.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn only_another_boot_of_the_same_machine_proves_termination() {
+        let now = evidence(NOW, Some(MACHINE));
+        assert!(evidence(OLD, Some(MACHINE)).ended_before(&now));
+        assert!(!evidence(NOW, Some(MACHINE)).ended_before(&now));
+
+        let other = MACHINE.replace('4', "5");
+        for machine in [None, Some(""), Some("uninitialized"), Some(other.as_str())] {
+            assert!(
+                !evidence(OLD, machine).ended_before(&now),
+                "machine {machine:?}"
+            );
+        }
+        // Two unknown or equally invalid machines are not the same machine.
+        for machine in [None, Some(""), Some("00000000000000000000000000000000")] {
+            assert!(!evidence(OLD, machine).ended_before(&evidence(NOW, machine)));
+        }
+    }
+
+    #[test]
+    fn malformed_boot_ids_prove_nothing() {
+        let now = evidence(NOW, Some(MACHINE));
+        for boot in [
+            String::new(),
+            "unknown".into(),
+            "00000000-0000-0000-0000-000000000000".into(),
+            OLD.to_uppercase(),
+            OLD.replace('-', ""),
+            format!("{{{OLD}}}"),
+            format!("{OLD}\n"),
+            NOW.to_uppercase(),
+        ] {
+            let malformed = evidence(&boot, Some(MACHINE));
+            assert!(!malformed.ended_before(&now), "started in {boot:?}");
+            assert!(!now.ended_before(&malformed), "now in {boot:?}");
+        }
+    }
 }

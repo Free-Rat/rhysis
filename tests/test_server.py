@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import uuid
 from pathlib import Path
 
@@ -22,6 +23,11 @@ parser.add_argument('--catalog', required=True)
 parser.add_argument('--parallel', required=True)
 args, rest = parser.parse_known_args()
 sys.argv = [sys.argv[0], *rest]
+
+BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
+MACHINE_ID = Path('/etc/machine-id')
+# Containers and build sandboxes may have no machine ID, or an empty file.
+MACHINE = MACHINE_ID.read_text().strip() if MACHINE_ID.is_file() else ''
 
 
 class Server(unittest.TestCase):
@@ -333,6 +339,20 @@ class Server(unittest.TestCase):
         return self.push(), lambda: sorted(
             json.loads(line)['data'] for line in launches.read_text().splitlines())
 
+    def test_a_run_is_found_under_every_spelling_of_its_id(self):
+        graph, launched = self.log_launches()
+        run = str(uuid.uuid4())
+        spellings = (run.upper(), run.replace('-', ''), run)
+        for spelling in spellings:
+            reply = self.request('POST', f'/graphs/{graph}/runs', {'id': spelling, 'inputs': {'generator.value': 2}})
+            self.assertEqual(reply, (200, {'id': run, 'link': f'/runs/{run}/view'}))
+        record = self.wait_run(run)
+        events = self.request('GET', f'/runs/{run}/events')
+        for spelling in spellings:
+            self.assertEqual(self.request('GET', '/runs/' + spelling), (200, record))
+            self.assertEqual(self.request('GET', f'/runs/{spelling}/events'), events)
+        self.assertEqual(launched(), [2])
+
     def test_a_client_that_hangs_up_leaves_no_run_unfinished(self):
         graph, launched = self.log_launches()
         runs = self.root / 'state/runs'
@@ -539,6 +559,104 @@ for _ in range(1500):
             os.kill(supervisor, signal.SIGCONT)
 
         self.check_recovery(supervisor, run, pids)
+        error = self.request("GET", "/runs/" + run)[1]["error"]
+        self.assertIn("server restarted", error)
+        self.assertIn("External effects are unknown", error)
+
+    def test_stopped_run_is_recovered_with_unknown_external_effects(self):
+        self.stop()
+        run = str(uuid.uuid4())
+        directory = self.root / "state" / "runs" / run
+        directory.mkdir()
+        (directory / "run.json").write_text('{"status":"running"}')
+        (directory / "stopped").touch()
+        self.restart_with_catalog(json.loads(Path(args.catalog).read_text()))
+        _, record = self.request("GET", "/runs/" + run)
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("server restarted", record["error"])
+        self.assertIn("External effects are unknown", record["error"])
+
+    def make_unsyncable(self, folder):
+        """Allow changing a folder's entries but not opening it to flush them."""
+        folder.chmod(0o300)
+        self.addCleanup(folder.chmod, 0o700)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_supervisor_syncs_the_run_before_starting_the_engine(self):
+        launched, engine = self.root / "launched", self.root / "marking-engine"
+        engine.write_text(f"#!/bin/sh\n: > '{launched}'\n")
+        engine.chmod(0o755)
+
+        def supervise(name, unsyncable=None):
+            root = self.root / name
+            directory = root / "runs" / "run"
+            directory.mkdir(parents=True)
+            stopped = directory / "stopped"
+            # The supervisor creates an empty file, so this tells them apart.
+            stopped.write_text("published")
+            if unsyncable is not None:
+                self.make_unsyncable(root / unsyncable)
+            result = subprocess.run(
+                [args.server, "--supervise-run", str(os.getpid()), str(stopped), str(engine)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            return result, stopped.read_text()
+
+        for name, unsyncable, marker in (
+            # The publication is synced before the marker is removed.
+            ("source", ".", "published"),
+            ("destination", "runs", "published"),
+            # The removal is synced before the engine starts, or else undone.
+            ("removal", "runs/run", ""),
+        ):
+            with self.subTest(name):
+                result, stopped = supervise(name, unsyncable)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("PermissionDenied", result.stderr)
+                self.assertFalse(launched.exists())
+                self.assertEqual(stopped, marker)
+        result, stopped = supervise("durable")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(launched.exists())
+        self.assertEqual(stopped, "")
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_run_that_cannot_be_made_durable_fails_without_launching(self):
+        graph, _ = self.log_launches()
+        self.make_unsyncable(self.root / "state" / "runs")
+        run = str(uuid.uuid4())
+        body = {"id": run, "inputs": {"generator.value": 2}}
+        reply = self.request("POST", f"/graphs/{graph}/runs", body)
+        self.assertEqual(reply, (200, {"id": run, "link": f"/runs/{run}/view"}))
+        record = self.wait_run(run)
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("PermissionDenied", record["error"])
+        self.assertEqual(self.request("POST", f"/graphs/{graph}/runs", body), reply)
+        self.assertFalse((self.root / "launches").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_state_folder_that_cannot_be_made_durable_is_refused(self):
+        parent = self.root / "unsyncable"
+        parent.mkdir()
+        self.make_unsyncable(parent)
+        state = parent / "new" / "state"
+        # The second start must not accept what the first one could not sync.
+        for _ in range(2):
+            result = subprocess.run(
+                [args.server, "--catalog", args.catalog, "--listen", "127.0.0.1:0",
+                 "--state-dir", str(state)],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"cannot create {state}", result.stderr)
+            self.assertFalse((parent / "new").exists())
 
     @unittest.skipUnless(sys.platform == "linux", "requires Linux child subreaper")
     def test_service_wide_term_preserves_cleanup(self):
@@ -565,20 +683,23 @@ for _ in range(1500):
         self.assertEqual(self.wait_run(run)["status"], "failed")
         self.assert_stopped(pids)
 
-    @unittest.skipUnless(sys.platform == "linux", "requires Linux child subreaper")
-    def test_supervisor_death_leaves_the_run_unresolved(self):
+    def lose_supervisor(self):
+        """Start a run and kill its supervisor, so that its processes survive."""
         run, pids = self.long_run()
         for pid in pids:
             self.addCleanup(self.kill_if_alive, pid)
         supervisor = self.supervisor(pids)
-        record = self.root / "state" / "runs" / run / "run.json"
         os.kill(supervisor, signal.SIGKILL)
         for _ in range(500):
             if not Path(f"/proc/{supervisor}").exists():
-                break
+                return run, pids
             time.sleep(0.01)
-        else:
-            self.fail("server never reaped the supervisor")
+        self.fail("server never reaped the supervisor")
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux child subreaper")
+    def test_supervisor_death_leaves_the_run_unresolved(self):
+        run, pids = self.lose_supervisor()
+        record = self.root / "state" / "runs" / run / "run.json"
         # The engine is still alive, so nothing may report an end from here on.
         for _ in range(50):
             _, response = self.request("GET", "/runs/" + run)
@@ -586,8 +707,85 @@ for _ in range(1500):
             time.sleep(0.02)
         os.kill(pids[0], 0)
         self.stop()
+        # The run is bound to this very boot, which the detached child survives in.
+        evidence = json.loads((record.parent / "boot.json").read_text())
+        self.assertEqual(evidence["boot"], BOOT_ID.read_text().strip())
+        os.kill(pids[2], 0)
         self.assert_refused(f"{record}: cannot confirm termination")
+        os.kill(pids[2], 0)
         self.assertNotIn(json.loads(record.read_text())["status"], ("ok", "failed"))
+
+    @unittest.skipUnless(
+        sys.platform == "linux" and len(MACHINE) == 32, "requires a Linux machine ID"
+    )
+    def test_reboot_recovers_the_run_without_starting_it_again(self):
+        run, pids = self.lose_supervisor()
+        directory = self.root / "state" / "runs" / run
+        self.stop()
+        # A reboot ends every process and changes the boot ID. Do the first and
+        # rewrite the run's evidence, as the kernel's ID cannot be changed.
+        for pid in pids:
+            self.kill_if_alive(pid)
+        self.assertFalse((directory / "stopped").exists())
+        evidence = json.loads((directory / "boot.json").read_text())
+        self.assertEqual(
+            evidence,
+            {
+                "boot": BOOT_ID.read_text().strip(),
+                "machine": MACHINE,
+            },
+        )
+        self.assert_refused("cannot confirm termination")
+        evidence["boot"] = str(uuid.uuid4())
+        (directory / "boot.json").write_text(json.dumps(evidence))
+        events = (directory / "events.jsonl").read_bytes()
+
+        self.restart_with_catalog(json.loads(Path(args.catalog).read_text()))
+        _, record = self.request("GET", "/runs/" + run)
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("machine restarted", record["error"])
+        self.assertIn("External effects", record["error"])
+        # Repeating the request finds the failed run instead of launching it.
+        reply = self.request(
+            "POST",
+            f"/graphs/{record['graph']}/runs",
+            {"id": run, "inputs": record["inputs"]},
+        )
+        self.assertEqual(reply, (200, {"id": run, "link": record["link"]}))
+        self.assertEqual(self.request("GET", "/runs/" + run), (200, record))
+        self.assertEqual((directory / "events.jsonl").read_bytes(), events)
+        self.assertEqual([p.name for p in directory.parent.iterdir()], [run])
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux boot IDs")
+    def test_same_or_invalid_boot_evidence_is_refused(self):
+        self.stop()
+        directory = self.root / "state" / "runs" / "interrupted"
+        directory.mkdir()
+        record = directory / "run.json"
+        record.write_text('{"status":"running"}')
+        now, prior = BOOT_ID.read_text().strip(), "0b5c1d9e-6a3f-4c82-9d17-2f4e8a6b0c31"
+        machine = MACHINE or "a" * 32
+        other = ("b" if machine[0] == "a" else "a") + machine[1:]
+        for evidence in (
+            "",
+            "{",
+            "null",
+            prior,
+            json.dumps({"machine": machine}),
+            json.dumps({"boot": prior}),
+            json.dumps({"boot": prior, "machine": None}),
+            json.dumps({"boot": prior, "machine": other}),
+            json.dumps({"boot": prior, "machine": machine, "extra": 1}),
+            json.dumps({"boot": now, "machine": machine}),
+            json.dumps({"boot": now.upper(), "machine": machine}),
+            json.dumps({"boot": prior.upper(), "machine": machine}),
+            json.dumps({"boot": prior.replace("-", ""), "machine": machine}),
+            json.dumps({"boot": str(uuid.UUID(int=0)), "machine": machine}),
+        ):
+            with self.subTest(evidence=evidence):
+                (directory / "boot.json").write_text(evidence)
+                self.assert_refused(f"{record}: cannot confirm termination")
+                self.assertEqual(record.read_text(), '{"status":"running"}')
 
     def test_restart_requires_termination_evidence(self):
         self.stop()
@@ -606,6 +804,31 @@ for _ in range(1500):
         record.touch()
         self.assert_refused(f"{record}: cannot read run record")
         self.assertEqual(record.read_bytes(), b"")
+
+    def test_server_runs_are_top_level_and_parent_their_nested_runs(self):
+        catalog = json.loads(Path(args.catalog).read_text())
+        nested, log = self.root/'nested.json', self.root/'nested.jsonl'
+        nested.write_text(json.dumps({'version': 1, 'nodes': {'source': {'package': 'generator'}}, 'edges': []}))
+        command = [args.engine, 'run', str(nested), '--catalog', args.catalog, '--events', str(log)]
+        source = self.root/'nested-source'
+        source.write_text(f'#!{sys.executable}\nimport subprocess, sys\nsys.stdin.read()\n'
+                          f'subprocess.run({command!r}, check=True, stdout=subprocess.DEVNULL)\n')
+        source.chmod(0o755)
+        catalog['generator']['executable'] = str(source)
+        # As if a node of some other run had started the server.
+        stale = {'RHYSIS_PARENT_RUN': 'stale', 'RHYSIS_PARENT_NODE': 'stale'}
+        with unittest.mock.patch.dict(os.environ, stale):
+            self.restart_with_catalog(catalog)
+        graph = self.push()
+        _, run = self.request('POST', f'/graphs/{graph}/runs', {'inputs': {'generator.value': 2}})
+        record = self.wait_run(run['id'])
+        self.assertEqual(record['status'], 'ok', record)
+        _, text = self.request('GET', f'/runs/{run["id"]}/events')
+        started = json.loads(next(line[6:] for line in text.splitlines() if line.startswith('data: ')))
+        self.assertEqual(started['type'], 'run.started')
+        self.assertFalse({'parent_run', 'parent_node'} & started.keys(), started)
+        child = json.loads(log.read_text().splitlines()[0])
+        self.assertEqual((child.get('parent_run'), child.get('parent_node')), (run['id'], 'generator'))
 
     def test_large_inputs_use_files_and_required_inputs_rejected(self):
         schema=self.root/'schema.json'

@@ -1,8 +1,11 @@
 ---
 status: accepted
+depends-on: [rhysis ADR 0003, rhysis ADR 0005]
 ---
 
 # Engine, shell and server are separate parts; a graph runs on an execution host
+
+> See [proposed ADR 0013](0013-restricted-local-service.md) for restricted local admission and restart semantics.
 
 rhysis is "pipes for graphs". A **node** is a CLI command packaged with Nix, and it is executed as a package (by its store path): everything about how it executes (spawning a microVM, calling an agent harness, sending a Matrix message) lives inside the node, which also works outside rhysis. rhysis itself is split into three parts:
 
@@ -20,5 +23,5 @@ The engine never learns where it runs. Nodes may spawn further hosts, commands o
 ## Consequences
 
 - Cancelling a run is killing its rhysis-shell process; rhysis-shell must then destroy the host.
-- If the server restarts mid-run it loses the pipe. rhysis-shell should also write events to the run's directory (e.g. a share with the VM) so the server can resume reading.
+- If the server restarts mid-run it loses the pipe. rhysis-shell should also write events to the run's directory (e.g. a share with the VM) so the server can resume reading. For local runs this is replaced by fr-factory ADR 0004: they end with the server.
 - In the factory's MVP graph this means four VMs: one host for the graph, and one per agent node (planner, worker, reviewer), each spawned by its node.

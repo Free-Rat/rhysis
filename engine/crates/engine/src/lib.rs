@@ -2,7 +2,7 @@ pub mod validation;
 use rhysis_core::{Endpoint, Event, Interface, Message, Node, PayloadError};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use validation::{payload as validate_payload, Rejected, Schemas, Site, MAX_BYTES};
@@ -126,6 +126,10 @@ fn invoke(
     }
     events.emit("node.started", json!({"node":name}))?;
     let mut child = Command::new(&node.executable)
+        // ADR 0008: a node learns its run and its own name, so a nested run can
+        // record its parent and an agent node can mark its commits.
+        .env("RHYSIS_PARENT_RUN", &events.run)
+        .env("RHYSIS_PARENT_NODE", name)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -243,7 +247,11 @@ fn invoke(
         let status = status?;
         let result = (|| -> std::result::Result<Vec<Message>, Failure> {
             let messages = read_result?;
-            written.map_err(|e| format!("writing node stdin: {e}"))?;
+            match written {
+                // A node may stop reading early; its exit status decides below.
+                Err(e) if e.kind() == ErrorKind::BrokenPipe => {}
+                written => written.map_err(|e| format!("writing node stdin: {e}"))?,
+            }
             logged?;
             if !status.success() {
                 return Err("node exited unsuccessfully".into());

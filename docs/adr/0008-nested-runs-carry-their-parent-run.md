@@ -1,5 +1,6 @@
 ---
 status: accepted
+depends-on: [rhysis ADR 0003, rhysis ADR 0006]
 ---
 
 # Nested runs carry their parent run's ID
