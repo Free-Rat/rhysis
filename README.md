@@ -319,7 +319,7 @@ sidecar can override positions. Select nodes, ports and edges to inspect schemas
 interfaces, logs and payloads. Recorded events can be stepped, scrubbed and played
 back in transfer waves.
 
-Start the local graph and run server with the built viewer:
+Start the development server with the built viewer:
 
 ```sh
 nix run path:.#server -- --state-dir /tmp/rhysis-state
@@ -334,7 +334,7 @@ and package identity must belong to the same output. Restart after catalog chang
 the graph and inputs before saving a pinned graph and starting a normal run.
 The response contains the run ID and viewer link. No builds or downloads occur.
 
-The server exposes:
+The development server exposes:
 
 | Request | Result |
 | --- | --- |
@@ -354,7 +354,7 @@ ancestry; the first stored parent is retained. Layout and ancestry do not change
 the content hash. Storage is `graphs/<hash>.json` with optional `.meta.json`
 ancestry, and `runs/<id>/{run.json,inputs.json,events.jsonl,outputs.jsonl,engine.log}`.
 
-Anyone with server access can read source for packages in the loaded catalog.
+Anyone with development server access can read source for packages in the loaded catalog.
 The definition comes from the current checkout (`RHYSIS_ROOT` or the working
 directory) and may differ from the build. Inspection queries Nix on demand.
 If Nix is unavailable, `references_note` flags any references inferred from
@@ -364,8 +364,8 @@ for limits and partial results.
 Graph links open `/graphs/{id}/view`, with schema-derived run input forms. Run
 links open `/runs/{id}/view`, using the same event reducer as recorded replay.
 SSE IDs are zero-based event line offsets; `Last-Event-ID` resumes after the last
-received event. Each concurrent run gets its own engine subprocess. The server
-is intended for local use and has no authentication. There is no storage GC yet.
+received event. Each concurrent run gets its own engine subprocess. Development mode
+has no authentication. There is no storage GC yet.
 
 One server owns a state directory. On Linux, [run supervision](engine/crates/server/src/supervision.rs)
 requires a matching procfs and stops descendants after server or engine death.
@@ -379,6 +379,28 @@ confirming termination, create the empty `stopped` file beside the affected
 `run.json` and restart. A remote write may still land. The bare server
 cannot contain loss of the supervisor itself. For services use systemd cgroup
 cleanup as a second boundary.
+
+### Restricted local fixtures
+
+Add `--restricted deployment.json` and give `--state-dir` a new, private directory.
+Use a dedicated account, numeric loopback address and trusted, pinned fixtures only.
+Local execution shares the service account's privileges. Never publish this HTTP
+listener or use customer code or secrets here.
+
+See [the deployment schema](engine/crates/server/src/restricted.rs) and
+[the working example](tests/test_server.py) in `Restricted`. Use a reviewed graph
+ID alongside its immutable Nix store file. Launch by ID. The deployment supplies
+the ref and API trigger for [policy](docs/adr/0011-the-server-policy-is-a-nix-built-json-file.md).
+Uploads, inline execution, checkout inspection and VM requests are disabled.
+
+Use HTTP Basic with the operator name and a randomly generated 32-byte password
+encoded as 64 hex characters. Provision only the hex SHA-256 digest of the exact
+`operator:password` bytes (no newline) as the systemd credential `rhysis-verifier`.
+Keep the password on the client. Never pass it in command arguments or URLs.
+For writes, browsers send the matching Origin. Clients without Origin must send
+`X-Rhysis-Client: 1`. Rotate the verifier on restart, keeping the operator name.
+The operator can still inspect previous runs and retrieve a matching retry.
+Starting new work always needs current approval.
 
 ### Local nodes (no catalog rebuild)
 
