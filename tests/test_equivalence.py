@@ -186,7 +186,8 @@ class Execution(unittest.TestCase):
         self.local_url = self.serve("overlay", args.local, "serve")
         self.overlay = self.request("/graphs", mixed, base=self.local_url)["id"]
         self.base = self.serve("state", args.engine.with_name("rhysis-server"),
-                               "--catalog", args.catalog, "--engine", args.engine, "--ui", self.root)
+                               "--catalog", args.catalog, "--engine", args.engine, "--shell", args.shell,
+                               "--ui", self.root)
         self.registered = self.request("/graphs", self.graph)["id"]
         self.pinned_id = self.request("/graphs", self.pinned)["id"]
         self.assertNotEqual(self.registered, self.pinned_id)
@@ -285,7 +286,7 @@ class Execution(unittest.TestCase):
 def main():
     global args, catalog, builder
     parser = argparse.ArgumentParser()
-    for flag in ("engine", "catalog", "local", "build", "built", "parallel", "schemas", "script"):
+    for flag in ("engine", "shell", "catalog", "local", "build", "built", "parallel", "schemas", "script"):
         parser.add_argument("--" + flag, required=True, type=Path)
     parser.add_argument("--sandbox", action="store_true",
                         help="assemble the artifact with SCRIPT's prepare(), without nested Nix")

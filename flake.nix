@@ -97,6 +97,7 @@
               exec ${self.packages.${system}.engine}/bin/rhysis-server \
                 --catalog ${self.packages.${system}.catalog} \
                 --engine ${self.packages.${system}.engine}/bin/rhysis \
+                --shell ${self.packages.${system}.shell}/bin/rhysis-shell \
                 --ui ${self.packages.${system}.ui} "$@"
             '';
           };
@@ -191,6 +192,7 @@
             text = ''
               export RHYSIS_FORGEJO_API=${./scripts/forgejo-api.sh}
               exec python3 -I ${./scripts/rhysis-local.py} ${packages.engine}/bin \
+                ${packages.shell}/bin/rhysis-shell \
                 ${packages.catalog} ${packages.schemas} ${packages.ui} \
                 ${./scripts/local-catalog.py} "$@"
             '';
@@ -295,6 +297,7 @@
               text = ''
                 exec ${pkgs.python3.withPackages (ps: [ ps.hypothesis ])}/bin/python3 ${./tests/test_equivalence.py} \
                   --engine ${packages.engine}/bin/rhysis --catalog ${packages.catalog} \
+                  --shell ${packages.shell}/bin/rhysis-shell \
                   --local ${self.apps.${system}.local.program} --parallel ${./graphs/parallel.json} \
                   --schemas ${packages.schemas} --script ${./scripts/rhysis-build.py} \
                   --build ${self.apps.${system}.build.program} --built ${self.apps.${system}.built.program} "$@"
@@ -315,6 +318,7 @@
             vite build --configLoader runner
             exec node scripts/server-browser-check.mjs \
               ${packages.engine}/bin/rhysis-server ${packages.engine}/bin/rhysis \
+              ${packages.shell}/bin/rhysis-shell \
               ${packages.catalog} ${./graphs/parallel.json} "$@"
           '';
           ui-examples = uiCommand "ui-examples" ''exec node scripts/write-examples.mjs "$@"'';
@@ -378,6 +382,7 @@
           server = pkgs.runCommand "rhysis-server-check" {} ''
             ${pkgs.python3}/bin/python3 ${./tests/test_server.py} \
               --server ${packages.engine}/bin/rhysis-server \
+              --shell ${packages.shell}/bin/rhysis-shell \
               --engine ${packages.engine}/bin/rhysis \
               --catalog ${packages.catalog} \
               --parallel ${./graphs/parallel.json} -v
@@ -386,6 +391,7 @@
           local = pkgs.runCommand "rhysis-local-check" { nativeBuildInputs = [ pkgs.git ]; } ''
             ${pkgs.python3}/bin/python3 ${./tests/test_local.py} \
               --server ${packages.engine}/bin/rhysis-server \
+              --shell ${packages.shell}/bin/rhysis-shell \
               --engine ${packages.engine}/bin/rhysis \
               --catalog ${packages.catalog} \
               --schemas ${packages.schemas} \

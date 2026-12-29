@@ -13,12 +13,12 @@ use std::{
 const MODE: &str = "--supervise-run";
 const POLL: Duration = Duration::from_millis(10);
 
-pub fn prepare(lock: &File, dir: &Path, engine: &str) -> io::Result<tokio::process::Command> {
+pub fn prepare(lock: &File, dir: &Path, program: &str) -> io::Result<tokio::process::Command> {
     let mut cmd = tokio::process::Command::new(std::env::current_exe()?);
     cmd.arg(MODE)
         .arg(process::id().to_string())
         .arg(dir.join("stopped"))
-        .arg(engine)
+        .arg(program)
         .stdin(lock.try_clone()?);
     Ok(cmd)
 }

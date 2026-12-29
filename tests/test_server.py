@@ -19,6 +19,7 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument('--server', required=True)
 parser.add_argument('--engine', required=True)
+parser.add_argument('--shell', required=True)
 parser.add_argument('--catalog', required=True)
 parser.add_argument('--parallel', required=True)
 args, rest = parser.parse_known_args()
@@ -41,10 +42,23 @@ class Server(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             self.port = sock.getsockname()[1]
+        # The packaged shell leaves no trace once it became the engine, so log
+        # the PID and arguments of each use before handing over to it.
+        self.shell = self.root / 'logging-shell'
+        self.shell_log = self.root / 'shell.jsonl'
+        self.shell.write_text(f'''#!{sys.executable}
+import json, os, sys
+with open({str(self.shell_log)!r}, 'a') as log:
+    log.write(json.dumps([os.getpid(), *sys.argv[1:]]) + '\\n')
+os.execv({args.shell!r}, [{args.shell!r}, *sys.argv[1:]])
+''')
+        self.shell.chmod(0o755)
         self.log = (self.root / 'server.log').open('w')
         self.addCleanup(self.log.close)
         self.process = subprocess.Popen([
-            args.server, '--catalog', args.catalog, '--engine', args.engine,
+            # A relative engine path must work although the shell refuses one.
+            args.server, '--catalog', args.catalog, '--engine', os.path.relpath(args.engine),
+            '--shell', str(self.shell),
             '--state-dir', str(self.root / 'state'), '--listen', f'127.0.0.1:{self.port}',
             '--ui', str(self.root / 'ui'),
         ], stdout=self.log, stderr=self.log, env={**os.environ, 'RHYSIS_ROOT': str(self.root / 'repo')})
@@ -429,7 +443,7 @@ os.execv({args.engine!r}, [{args.engine!r}, *sys.argv[1:]])
         catalog['generator']['executable']=str(source)
         path=self.root/'catalog.json'; path.write_text(json.dumps(catalog))
         self.stop()
-        self.process=subprocess.Popen([args.server,'--catalog',str(path),'--engine',args.engine,'--state-dir',str(self.root/'state'),'--listen',f'127.0.0.1:{self.port}','--ui',str(self.root/'ui')],stdout=self.log,stderr=self.log)
+        self.process=subprocess.Popen([args.server,'--catalog',str(path),'--engine',args.engine,'--shell',str(self.shell),'--state-dir',str(self.root/'state'),'--listen',f'127.0.0.1:{self.port}','--ui',str(self.root/'ui')],stdout=self.log,stderr=self.log)
         for _ in range(200):
             try:
                 if self.request('GET','/catalog')[0]==200: break
@@ -451,7 +465,7 @@ os.execv({args.engine!r}, [{args.engine!r}, *sys.argv[1:]])
     def restart_with_catalog(self, catalog, engine=args.engine):
         self.stop()
         path=self.root/'catalog.json';path.write_text(json.dumps(catalog))
-        self.process=subprocess.Popen([args.server,'--catalog',str(path),'--engine',engine,
+        self.process=subprocess.Popen([args.server,'--catalog',str(path),'--engine',engine,'--shell',str(self.shell),
             '--state-dir',str(self.root/'state'),'--listen',f'127.0.0.1:{self.port}',
             '--ui',str(self.root/'ui')],stdout=self.log,stderr=self.log)
         for _ in range(200):
@@ -501,6 +515,8 @@ for _ in range(1500):
                 args.server,
                 "--catalog",
                 args.catalog,
+                "--shell",
+                args.shell,
                 "--listen",
                 "127.0.0.1:0",
                 "--state-dir",
@@ -647,8 +663,8 @@ for _ in range(1500):
         # The second start must not accept what the first one could not sync.
         for _ in range(2):
             result = subprocess.run(
-                [args.server, "--catalog", args.catalog, "--listen", "127.0.0.1:0",
-                 "--state-dir", str(state)],
+                [args.server, "--catalog", args.catalog, "--shell", args.shell,
+                 "--listen", "127.0.0.1:0", "--state-dir", str(state)],
                 capture_output=True,
                 text=True,
                 timeout=5,

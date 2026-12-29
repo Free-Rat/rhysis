@@ -251,8 +251,9 @@ nix run path:.#shell -- run --runtime local -- /absolute/program ARG...
 ```
 
 Only `local` exists so far. It replaces itself with the program and provides no
-isolation: the program has your privileges and environment. The server does not
-use it yet, and `rhysis` can still be called directly.
+isolation: the program has your privileges and environment. The server starts
+every run through it. A graph with its own `vm` asks for a VM, so its run fails
+without starting the engine. `rhysis` can still be called directly.
 
 Run the end-to-end tests and enter the Rust/Python development environment:
 
