@@ -510,6 +510,26 @@ fn two_role_policy() -> Policy {
 }
 
 #[test]
+fn trigger_must_allow_every_role_regardless_of_order() {
+    for roles in [["majtek", "deployer"], ["deployer", "majtek"]] {
+        let vm = spec_with(|s| {
+            s["roles"] = json!(roles);
+            s["network"] = json!("none");
+        });
+        let doc = document(None, &[("build", Some(vm))]);
+        assert_eq!(
+            widen(evaluate(&policy(), &ops(), &doc).unwrap_err()),
+            [json!({"field": "roles", "node": "build", "asked": "deployer", "limit": null})],
+            "roles: {roles:?}"
+        );
+        assert!(
+            evaluate(&two_role_policy(), &ops(), &doc).is_ok(),
+            "roles: {roles:?}"
+        );
+    }
+}
+
+#[test]
 fn network_must_be_in_every_role_the_spec_carries() {
     let both = |roles: [&str; 2], network: &str| {
         let network = network.to_string();
