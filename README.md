@@ -253,7 +253,7 @@ nix run path:.#shell -- run --runtime local -- /absolute/program ARG...
 Only `local` exists so far. It replaces itself with the program and provides no
 isolation: the program has your privileges and environment. The server starts
 every run through it. A graph with its own `vm` asks for a VM, so its run fails
-without starting the engine. `rhysis` can still be called directly.
+without running the graph. `rhysis` can still be called directly.
 
 Run the end-to-end tests and enter the Rust/Python development environment:
 
@@ -343,7 +343,7 @@ The server exposes:
 | `POST /runs` | Validate a graph, approved store paths and inputs, then start a run |
 | `POST /graphs` | Validate and store a graph; return `{id, link}` |
 | `GET /graphs/{id}` | Self-contained bundle |
-| `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start an engine subprocess. With an optional `id` (a UUID the caller chose) a repeated request finds its run; another graph or other inputs under that ID give 409. A 200 means that the run exists, not that it succeeded: read its status, and use a new ID for a new attempt |
+| `POST /graphs/{id}/runs` | Validate `{inputs: {"node.port": value}}`; start a run. With an optional `id` (a UUID the caller chose) a repeated request finds its run; another graph or other inputs under that ID give 409. A 200 means that the run exists, not that it succeeded: read its status, and use a new ID for a new attempt |
 | `GET /runs/{id}` | Run inputs, status, outputs and error |
 | `GET /runs/{id}/events` | Live or recorded SSE events |
 

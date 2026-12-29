@@ -960,6 +960,13 @@ for _ in range(1500):
         self.assertEqual(len(self.shell_uses()), 2)
         self.assertEqual(set(commands.read_text().split()), {'check'})
 
+    def test_a_missing_shell_is_named_in_the_failed_run(self):
+        self.shell.unlink()
+        _, reply = self.request('POST', f'/graphs/{self.push()}/runs', {'inputs': {'generator.value': 2}})
+        record = self.wait_run(reply['id'])
+        self.assertEqual(record['status'], 'failed')
+        self.assertIn(f'cannot start \\"{self.shell}\\"', record['error'])
+
     def test_direct_run_rejects_bad_pins_before_persistence(self):
         pins = self.pins()
         exe = json.loads(Path(args.catalog).read_text())['square']['executable']
