@@ -9,11 +9,11 @@ import {resolve,join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import assert from 'node:assert/strict'
 
-const [serverPath,enginePath,catalogPath,graphPath]=process.argv.slice(2).map(p=>resolve(p))
-assert(graphPath,'expected SERVER ENGINE CATALOG GRAPH')
+const [serverPath,enginePath,shellPath,catalogPath,graphPath]=process.argv.slice(2).map(p=>resolve(p))
+assert(graphPath,'expected SERVER ENGINE SHELL CATALOG GRAPH')
 const uiRoot=fileURLToPath(new URL('..',import.meta.url))
 const state=await mkdtemp(join(tmpdir(),'rhysis-browser-'))
-const server=spawn(serverPath,['--engine',enginePath,'--catalog',catalogPath,'--ui',join(uiRoot,'dist'),'--state-dir',state,'--listen','127.0.0.1:0'],{env:{...process.env,RHYSIS_ROOT:resolve(uiRoot,'..')},stdio:['ignore','ignore','pipe']})
+const server=spawn(serverPath,['--engine',enginePath,'--shell',shellPath,'--catalog',catalogPath,'--ui',join(uiRoot,'dist'),'--state-dir',state,'--listen','127.0.0.1:0'],{env:{...process.env,RHYSIS_ROOT:resolve(uiRoot,'..')},stdio:['ignore','ignore','pipe']})
 let browser
 let log=''
 try {

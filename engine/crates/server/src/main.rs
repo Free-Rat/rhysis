@@ -27,7 +27,8 @@ struct App {
     root: PathBuf,
     catalog_path: PathBuf,
     catalog: Catalog,
-    engine: String,
+    engine: PathBuf,
+    shell: String,
     graph_lock: tokio::sync::Mutex<()>,
     inspector: inspection::Inspector,
 }
@@ -468,6 +469,11 @@ async fn launch_run(
     graph_path: PathBuf,
     inputs: BTreeMap<String, Value>,
 ) -> ApiResult<Json<Value>> {
+    let document: Document =
+        serde_json::from_value(read_value(graph_path.clone()).await?).map_err(internal)?;
+    // The shell refuses a runtime it does not support, so a graph that asks for
+    // a VM fails instead of running on the host.
+    let runtime = if document.vm.is_some() { "vm" } else { "local" };
     let dir = app.root.join("runs").join(&id);
     let boot = cfg!(target_os = "linux")
         .then(BootEvidence::current)
@@ -505,8 +511,10 @@ async fn launch_run(
     // Keep engine outputs on disk; node stderr is already in its event log.
     let stdout = std::fs::File::create(staged.join("outputs.jsonl")).map_err(internal)?;
     let stderr = std::fs::File::create(staged.join("engine.log")).map_err(internal)?;
-    let mut cmd = supervision::prepare(&app.writer, &dir, &app.engine).map_err(internal)?;
-    cmd.arg("run")
+    let mut cmd = supervision::prepare(&app.writer, &dir, &app.shell).map_err(internal)?;
+    cmd.args(["run", "--runtime", runtime, "--"])
+        .arg(&app.engine)
+        .arg("run")
         .arg(graph_path)
         .arg("--catalog")
         .arg(&app.catalog_path)
@@ -564,7 +572,7 @@ async fn launch_run(
                     }
                     Ok(status) => {
                         record.error = Some(format!(
-                            "engine exited with {status}: {}",
+                            "run exited with {status}: {}",
                             tokio::fs::read_to_string(dir.join("engine.log"))
                                 .await
                                 .unwrap_or_default()
@@ -661,10 +669,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let mut root = None;
     let mut catalog_path = None;
     let mut listen = "127.0.0.1:3000".to_string();
-    let mut engine = std::env::current_exe()?
-        .with_file_name("rhysis")
-        .to_string_lossy()
-        .into_owned();
+    let mut engine = std::env::current_exe()?.with_file_name("rhysis");
+    let mut shell = None;
     let mut ui = "ui/dist".to_string();
     while let Some(arg) = args.next() {
         let value = args.next().ok_or("option requires a value")?;
@@ -672,7 +678,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             "--state-dir" => root = Some(PathBuf::from(value)),
             "--catalog" => catalog_path = Some(value),
             "--listen" => listen = value,
-            "--engine" => engine = value,
+            "--engine" => engine = value.into(),
+            "--shell" => shell = Some(value),
             "--ui" => ui = value,
             _ => return Err(format!("unknown option {arg}").into()),
         }
@@ -686,6 +693,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             .join("rhysis")
     });
     let catalog_path = catalog_path.ok_or("--catalog is required")?;
+    let shell = shell.ok_or("--shell is required")?;
+    // The shell accepts only an absolute program path.
+    let engine = std::path::absolute(engine)?;
     let catalog: Catalog =
         validation::read_json(&catalog_path).map_err(|e| e.message.into_string())?;
     create_dir_durable(&root)
@@ -757,6 +767,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         catalog_path,
         catalog,
         engine,
+        shell,
         graph_lock: tokio::sync::Mutex::new(()),
         inspector: inspection::Inspector::new(
             std::env::var_os("RHYSIS_ROOT")

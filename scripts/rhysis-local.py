@@ -2,7 +2,7 @@
 """rhysis-local: the engine or server with directory nodes merged into a private
 catalog snapshot (the flake app `local`, which supplies the store paths).
 
-usage: rhysis-local.py ENGINE_BIN BASE_CATALOG SCHEMAS UI HELPER run|check|serve [ARGS...]
+usage: rhysis-local.py ENGINE_BIN SHELL BASE_CATALOG SCHEMAS UI HELPER run|check|serve [ARGS...]
 
 Catalog:
 - No launcher options: run from the checkout; every `local-nodes/*/` joins the
@@ -160,7 +160,7 @@ def loopback(address):
 
 def main():
     supervisor = Supervisor()
-    engine_bin, base, schemas, ui, helper, *rest = sys.argv[1:]
+    engine_bin, shell, base, schemas, ui, helper, *rest = sys.argv[1:]
     if not rest or rest[0] not in ("run", "check", "serve"):
         sys.exit(USAGE)
     cmd, args = rest[0], rest[1:]
@@ -217,8 +217,8 @@ def main():
                                      schemas, *nodes], stdout=out)
         if status == 0:
             if cmd == "serve":
-                command = [f"{engine_bin}/rhysis-server", "--catalog", catalog, "--ui", ui,
-                           "--state-dir", str(state), *args]
+                command = [f"{engine_bin}/rhysis-server", "--catalog", catalog, "--shell", shell,
+                           "--ui", ui, "--state-dir", str(state), *args]
             else:
                 command = [f"{engine_bin}/rhysis", cmd, *args, "--catalog", catalog]
             status = supervisor.run(command, inherit=(lock,) if cmd == "serve" else ())

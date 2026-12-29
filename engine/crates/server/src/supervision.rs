@@ -13,12 +13,12 @@ use std::{
 const MODE: &str = "--supervise-run";
 const POLL: Duration = Duration::from_millis(10);
 
-pub fn prepare(lock: &File, dir: &Path, engine: &str) -> io::Result<tokio::process::Command> {
+pub fn prepare(lock: &File, dir: &Path, program: &str) -> io::Result<tokio::process::Command> {
     let mut cmd = tokio::process::Command::new(std::env::current_exe()?);
     cmd.arg(MODE)
         .arg(process::id().to_string())
         .arg(dir.join("stopped"))
-        .arg(engine)
+        .arg(program)
         .stdin(lock.try_clone()?);
     Ok(cmd)
 }
@@ -48,8 +48,8 @@ pub fn dispatch() -> io::Result<()> {
     else {
         return Err(io::Error::other("the run has no state folder"));
     };
-    let mut engine = Command::new(args.next().ok_or_else(missing)?);
-    engine.args(args).stdin(Stdio::null()).process_group(0);
+    let mut program = Command::new(args.next().ok_or_else(missing)?);
+    program.args(args).stdin(Stdio::null()).process_group(0);
 
     // Leave the launcher's group and keep supervising through a service-wide
     // stop. Caught dispositions reset on exec, so the engine still gets TERM.
@@ -90,7 +90,12 @@ pub fn dispatch() -> io::Result<()> {
     fs::remove_file(&stopped)?;
     // The proof must not reappear after a power loss either. If that cannot be
     // ensured no engine starts, so the proof is true again and is restored.
-    let status = match sync_dir(run).and_then(|()| engine.spawn()) {
+    let spawned = sync_dir(run).and_then(|()| {
+        program.spawn().map_err(|error| {
+            io::Error::other(format!("cannot start {:?}: {error}", program.get_program()))
+        })
+    });
+    let status = match spawned {
         Ok(mut child) => Ok(supervise(&mut child, alive)?),
         Err(error) => Err(error),
     };

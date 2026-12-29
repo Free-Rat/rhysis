@@ -16,6 +16,7 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument("--engine", required=True)
 parser.add_argument("--server", required=True)
+parser.add_argument("--shell", required=True)
 parser.add_argument("--catalog", required=True)
 parser.add_argument("--schemas", required=True)
 parser.add_argument("--script", required=True)
@@ -299,7 +300,7 @@ class Local(unittest.TestCase):
             "import os, time\n"
             f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
             "time.sleep(60)\n")
-        launcher, pid = self.start_launcher(args.supervisor, ".", args.catalog,
+        launcher, pid = self.start_launcher(args.supervisor, ".", ".", args.catalog,
                                             args.schemas, ".", str(helper),
                                             "check", args.graph, ready=pid_file,
                                             executable=sys.executable)
@@ -316,7 +317,7 @@ class Local(unittest.TestCase):
                           f"open({str(ready)!r}, 'w').write(str(os.getpid()))\n"
                           "time.sleep(30)\n")
         server.chmod(0o755)
-        launcher, pid = self.start_launcher(args.supervisor, str(self.root), args.catalog,
+        launcher, pid = self.start_launcher(args.supervisor, str(self.root), ".", args.catalog,
                                             args.schemas, ".", args.script, "serve",
                                             "--state-dir", str(state), ready=ready,
                                             executable=sys.executable)
@@ -355,8 +356,8 @@ class Local(unittest.TestCase):
 
         first = serve()
         bare = subprocess.run(
-            [args.server, "--catalog", args.catalog, "--state-dir", str(state),
-             "--listen", "127.0.0.1:0"],
+            [args.server, "--catalog", args.catalog, "--shell", args.shell,
+             "--state-dir", str(state), "--listen", "127.0.0.1:0"],
             capture_output=True, text=True, timeout=5, check=False,
         )
         self.assertIn("cannot lock", bare.stderr)
@@ -465,6 +466,7 @@ class Local(unittest.TestCase):
         self.addCleanup(log.close)
         server = subprocess.Popen(
             [args.server, "--catalog", str(path), "--engine", args.engine,
+             "--shell", args.shell,
              "--state-dir", str(self.root / "state"), "--listen", f"127.0.0.1:{port}",
              "--ui", str(ui)],
             env=env, stdout=log, stderr=log,
