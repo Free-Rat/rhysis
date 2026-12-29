@@ -55,7 +55,7 @@ The ranges are the schema's hard cap; they are looser than a sensible policy and
 
 The first factory host (4 CPU threads, 8 GiB RAM) tightens them in its policy: no trigger allows more than `vcpu` 4, `memMiB` 4096 or `maxVms` 4. That matches stocznia's own limit of 4 VMs on that host (stocznia ADR 4). A larger host raises these numbers in its own policy, not in this schema.
 
-The network profile `none` (no network) always exists and is allowed to every spec, with or without roles. Any other profile must be listed in the `networks` of each role the spec carries.
+The network profile `none` (no network) always exists and is allowed to every spec, with or without roles. Any other profile must be listed in the `networks` of each role the spec carries, and the spec must carry at least one role: a spec with no roles may use only `none`, since no role vouches for more.
 
 ## Validation of the file
 
@@ -72,7 +72,7 @@ For a run request the checks run in this order, and the first failure ends the e
 3. **Graph.** The graph's ref is in the trigger's `graphs`.
 4. **Each VM spec** in the resolved version (the graph's own `vm` and every node's `vm`):
    1. every entry of the spec's `roles` is in the trigger's `roles`;
-   2. the spec's `network` is `none`, or is in the `networks` of every role the spec carries;
+   2. the spec's `network` is `none`, or the spec carries at least one role and `network` is in the `networks` of every role it carries;
    3. `vcpu`, `memMiB`, `diskMiB` and `deadlineS` are each at most the trigger's limit.
 5. **Count.** The number of VMs the run can hold at once (the graph VM plus the version's VM nodes, a static upper bound) is at most `maxVms`.
 
