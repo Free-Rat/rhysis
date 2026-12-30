@@ -19,6 +19,7 @@ import {
   parsePayloadError,
   parsePayloadErrors,
 } from './types'
+import type { RunSummary } from './api'
 
 export type Transfer = {
   from: string
@@ -205,6 +206,20 @@ export function applyEvents(state: RunState, events: Event[], from = 0, to = eve
     next = applyEvent(next, events[i])
   }
   return next
+}
+
+/** The run ended without `run.finished`, e.g. its engine was killed. */
+export function endRun(state: RunState, record: Pick<RunSummary, 'status' | 'error'>): RunState {
+  if (isFinished(state)) return state
+  const nodes = Object.fromEntries(
+    Object.entries(state.nodes).map(([id, node]) => [
+      id,
+      node.status === 'running'
+        ? { ...node, status: 'failed' as const, error: 'The run ended before this node reported a result.' }
+        : node,
+    ]),
+  )
+  return { ...state, status: record.status, error: record.error, nodes }
 }
 
 /** Replay `events[0..cursor)` from an empty state for `graph`. */

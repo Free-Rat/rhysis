@@ -3,7 +3,7 @@
  */
 import puppeteer from 'puppeteer-core'
 import {spawn,execFileSync} from 'node:child_process'
-import {mkdtemp,readFile,rm} from 'node:fs/promises'
+import {chmod,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {resolve,join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -13,7 +13,20 @@ const [serverPath,enginePath,shellPath,catalogPath,graphPath]=process.argv.slice
 assert(graphPath,'expected SERVER ENGINE SHELL CATALOG GRAPH')
 const uiRoot=fileURLToPath(new URL('..',import.meta.url))
 const state=await mkdtemp(join(tmpdir(),'rhysis-browser-'))
-const server=spawn(serverPath,['--engine',enginePath,'--shell',shellPath,'--catalog',catalogPath,'--ui',join(uiRoot,'dist'),'--state-dir',state,'--listen','127.0.0.1:0'],{env:{...process.env,RHYSIS_ROOT:resolve(uiRoot,'..')},stdio:['ignore','ignore','pipe']})
+// While `hold` exists, double waits; when it goes, double kills its engine.
+const hold=join(state,'hold'),double=join(state,'double'),catalog=JSON.parse(await readFile(catalogPath,'utf8'))
+await writeFile(double,`#!/bin/sh
+if [ -e '${hold}' ]; then
+  while [ -e '${hold}' ]; do sleep 0.1; done
+  kill -KILL "$PPID"
+fi
+exec '${catalog.double.executable}'
+`)
+await chmod(double,0o755)
+catalog.double.executable=double
+const testCatalog=join(state,'test-catalog.json')
+await writeFile(testCatalog,JSON.stringify(catalog))
+const server=spawn(serverPath,['--engine',enginePath,'--shell',shellPath,'--catalog',testCatalog,'--ui',join(uiRoot,'dist'),'--state-dir',state,'--listen','127.0.0.1:0'],{env:{...process.env,RHYSIS_ROOT:resolve(uiRoot,'..')},stdio:['ignore','ignore','pipe']})
 let browser
 let log=''
 try {
@@ -49,7 +62,7 @@ try {
   const run=await page.evaluate(()=>location.pathname.split('/')[2])
   // run.json is finalised just after the last event; poll briefly for it.
   let summary
-  for(let i=0;i<50;i++){summary=await (await fetch(`${base}/runs/${run}`)).json();if(summary.outputs)break;await new Promise(r=>setTimeout(r,100))}
+  for(let i=0;i<50;i++){summary=await (await fetch(`${base}/runs/${run}`)).json();if(summary.status!=='running')break;await new Promise(r=>setTimeout(r,100))}
   assert.equal(summary.graph,id);assert.equal(summary.outputs[0].port,'cowsay.text')
   await page.click('.node-card[data-node-id="gather"] .ports.inputs .port-row')
   assert.match(await page.$eval('.inspector',el=>el.textContent),/received payloads/)
@@ -76,7 +89,7 @@ try {
   // File-picker uses an actual CLI-produced bundle, with store schemas inlined.
   const bundlePath=join(state,'parallel.bundle.json')
   const bundle=execFileSync(enginePath,['bundle',graphPath,'--catalog',catalogPath,'--events',join(state,'runs',run,'events.jsonl')],{encoding:'utf8'})
-  const {writeFile}=await import('node:fs/promises'); await writeFile(bundlePath,bundle)
+  await writeFile(bundlePath,bundle)
   await page.goto(base+'/')
   await page.waitForSelector('.drop-zone input[type=file]')
   await (await page.$('.drop-zone input[type=file]')).uploadFile(bundlePath)
@@ -112,8 +125,31 @@ try {
   await page.waitForSelector('.inspector .payload-error-pointer')
   assert.equal(await page.$eval('.payload-error-pointer',el=>el.textContent),'/value')
   assert.equal(await page.$('.transfer-list'),null)
+  // A killed engine logs no run.finished: the viewer must still show the end,
+  // live and when opened later, and must not ask for the events again.
+  await writeFile(hold,'')
+  const started=await fetch(`${base}/graphs/${id}/runs`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inputs:{'generator.value':2}})})
+  assert.equal(started.status,200)
+  const crashed=await started.json()
+  let streams=0
+  page.on('request',request=>{if(request.url().endsWith('/events')) streams++})
+  await page.goto(base+crashed.link)
+  await page.waitForFunction(()=>JSON.parse(document.querySelector('#rhysis-state')?.dataset.nodes??'{}').double==='running')
+  await rm(hold)
+  for(const when of ['live','late']) {
+    if(when==='late') await page.goto(base+crashed.link)
+    await page.waitForSelector('#rhysis-state[data-run-status="failed"]',{timeout:10000})
+    // Chromium reconnects after 3 s: allow a last connection, then expect none.
+    await new Promise(r=>setTimeout(r,5000))
+    const before=streams
+    await new Promise(r=>setTimeout(r,5000))
+    const shown=await page.evaluate(()=>({chip:document.querySelector('.top-title .status-chip').textContent,banner:document.querySelector('.viewer > .banner')?.textContent,double:JSON.parse(document.querySelector('#rhysis-state').dataset.nodes).double}))
+    assert.equal(shown.chip,'Failed',when);assert.equal(shown.double,'failed',when)
+    assert.match(shown.banner??'',/^run exited with/,when);assert.equal(streams,before,when)
+    await page.screenshot({path:`/tmp/rhysis-crashed-${when}.png`})
+  }
   assert.deepEqual(errors,[])
-  console.log('PASS: real-server graph form, run, SSE statuses/payloads, ELK layout, port inspector, package source and definition, CLI bundle replay; no browser errors')
+  console.log('PASS: real-server graph form, run, SSE statuses/payloads, ELK layout, port inspector, package source and definition, CLI bundle replay, killed engine; no browser errors')
 } finally {
   if(browser) await browser.close()
   server.kill('SIGTERM')

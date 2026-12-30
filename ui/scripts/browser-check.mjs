@@ -14,6 +14,7 @@ import { startMockServer } from './mock-server.mjs'
 import { checkNoVmMarks, checkVmSpecs, checkVmStress } from './browser-check-vm.mjs'
 import { checkPackageReview } from './browser-check-inspection.mjs'
 import { checkValueViews } from './browser-check-values.mjs'
+import { checkRunEnds } from './browser-check-live.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const uiRoot = resolve(here, '..')
@@ -577,6 +578,9 @@ try {
 
   // ------------------------------------------------------ payloads and schemas
   await checkValueViews(ctx)
+
+  // ------------------------------------------------- how a live run can end
+  await checkRunEnds({ browser, base, check, shot, state, example, server })
 
   // Replay pages keep their shortcuts, except while focus is in the inspector.
   await page.goto(`${base}/?bundle=examples/parallel-run.bundle.json`, { waitUntil: 'networkidle0' })

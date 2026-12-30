@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyEvent,
   applyEvents,
+  endRun,
   initialRunState,
   isFinished,
   nextStep,
@@ -52,6 +53,24 @@ describe('initialRunState', () => {
     expect(state.cursor).toBe(0)
     expect(state.wave).toEqual([])
     expect(state.waveIndex).toBe(0)
+  })
+})
+
+describe('endRun', () => {
+  const record = { status: 'failed' as const, error: 'engine killed' }
+
+  it('fails the run and the nodes that never finished', () => {
+    const cut = events.findIndex((event) => event.type === 'node.started' && event.node === 'gather')
+    const state = endRun(replay(bundle.graph, events, cut + 1), record)
+    expect(state).toMatchObject({ status: 'failed', error: 'engine killed' })
+    expect(state.nodes.gather).toMatchObject({ status: 'failed', error: expect.any(String) })
+    expect(state.nodes.generator.status).toBe('ok')
+    expect(state.nodes.figlet.status).toBe('pending')
+  })
+
+  it('leaves a run that logged its own end alone', () => {
+    const state = replay(bundle.graph, events)
+    expect(endRun(state, record)).toBe(state)
   })
 })
 
