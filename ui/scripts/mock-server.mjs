@@ -213,20 +213,34 @@ export async function startMockServer({ root, port = 0, eventDelayMs = 40 } = {}
     if (eventsMatch && req.method === 'GET') {
       const run = runs.get(eventsMatch[1])
       if (!run) return json(res, 404, { error: 'unknown run' })
+      // Browser checks script a run's connections: `{ status }` refuses one,
+      // `{ dropAt }` cuts it before that event, `{ awayMs }` answers none for
+      // that long, as Chromium repeats a failed request at once. Later ones run
+      // to the end.
+      if (Date.now() < run.awayUntil) return req.socket.destroy()
+      const { status, dropAt, awayMs } = run.connections?.shift() ?? {}
+      if (awayMs) {
+        run.awayUntil = Date.now() + awayMs
+        return req.socket.destroy()
+      }
+      if (status) return json(res, status, { error: `mock status ${status}` })
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
       })
-      const events = withRun.events
+      if (run.retryMs) res.write(`retry: ${run.retryMs}\n\n`)
+      const events = run.events ?? withRun.events
       let stopped = false
       req.on('close', () => {
         stopped = true
       })
       // Replay the recorded log with its line offset as SSE id, like the real
       // server does for both live and finished runs.
-      for (let index = 0; index < events.length; index++) {
+      const first = Number(req.headers['last-event-id'] ?? -1) + 1
+      for (let index = first; index < events.length; index++) {
         if (stopped) return
+        if (index === dropAt) return res.end()
         res.write(`id: ${index}\ndata: ${JSON.stringify(events[index])}\n\n`)
         await new Promise((resolve) => setTimeout(resolve, eventDelayMs))
       }
@@ -266,6 +280,9 @@ export async function startMockServer({ root, port = 0, eventDelayMs = 40 } = {}
   return {
     port: address.port,
     calls,
+    /** Adds a run of the parallel demo; `run` overrides its record, `events` and `connections`. */
+    addRun: (id, run) =>
+      runs.set(id, { id, graph: graphOnly.hash, inputs: {}, status: 'ok', link: `/runs/${id}/view`, ...run }),
     /** Changes what /catalog/{name} answers; `null` restores the default. */
     setPackage: (name, override) => {
       if (override) packageOverrides.set(name, override)
