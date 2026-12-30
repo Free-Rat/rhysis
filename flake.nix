@@ -380,8 +380,31 @@
             touch "$out"
           '';
           server = let
+            anySchema = pkgs.writeText "any.schema.json" (builtins.toJSON {
+              "$schema" = "https://json-schema.org/draft/2020-12/schema";
+            });
+            # Trusted nodes for server-managed children, only in this check's catalog.
+            managedNode = name: directory: import ./nodes/package.nix { inherit pkgs; } {
+              inherit name directory;
+              inputs.value.schema = "${anySchema}";
+              outputs.value.schema = "${anySchema}";
+            };
+            managedNodes = import ./nodes/catalog.nix { inherit pkgs; } {
+              managed-parent = managedNode "managed-parent" ./tests/managed/parent;
+              managed-child = managedNode "managed-child" ./tests/managed/child;
+            };
             fixtures = pkgs.runCommand "restricted-graphs" { nativeBuildInputs = [ pkgs.jq ]; } ''
               mkdir "$out"
+              jq --slurpfile managed ${managedNodes} \
+                '. + $managed[0]' \
+                ${packages.catalog} > "$out/catalog.json"
+              # The parent may start "child" but not "other".
+              for graph in parent:managed-parent child:managed-child other:managed-child; do
+                jq --arg name "''${graph%%:*}" --arg package "''${graph#*:}" \
+                  '{version:1, edges:[], nodes:{($name):{
+                    package:{name:$package, hash:.[$package].hash}
+                  }}}' "$out/catalog.json" > "$out/''${graph%%:*}"
+              done
               for name in a b; do
                 jq --arg name "$name" '{version:1, edges:[], nodes:{($name):{
                   package:{name:"generator", hash:.generator.hash}

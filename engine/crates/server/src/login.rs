@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::{jobs::Caller, App};
 use axum::{
     extract::{Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
@@ -15,7 +16,7 @@ use subtle::ConstantTimeEq;
 const CLIENT_HEADER: &str = "x-rhysis-client";
 
 pub struct Login {
-    host: String,
+    pub host: String,
     pub operator: String,
     /// SHA-256 of "user:password". A fast hash is OK only because the password
     /// is random and high entropy; use Argon2 for human-chosen passwords.
@@ -58,7 +59,15 @@ fn credentials_ok(login: &Login, value: &[u8]) -> bool {
     (user_ok & digest_ok).into()
 }
 
-fn check(login: &Login, req: &Request) -> Result<(), StatusCode> {
+fn bearer(value: &[u8]) -> Option<Vec<u8>> {
+    let space = value.iter().position(|&b| b == b' ')?;
+    value[..space]
+        .eq_ignore_ascii_case(b"bearer")
+        .then(|| value[space + 1..].to_vec())
+}
+
+/// Returns the bearer token, still to be verified, or `None` for the operator.
+fn check(login: &Login, req: &Request) -> Result<Option<Vec<u8>>, StatusCode> {
     let h = req.headers();
 
     // Exact Host match blocks DNS rebinding; absolute-form URIs must agree.
@@ -72,7 +81,8 @@ fn check(login: &Login, req: &Request) -> Result<(), StatusCode> {
     }
 
     let auth = single(h, "authorization")?.ok_or(StatusCode::UNAUTHORIZED)?;
-    if !credentials_ok(login, auth) {
+    let token = bearer(auth);
+    if token.is_none() && !credentials_ok(login, auth) {
         return Err(StatusCode::UNAUTHORIZED);
     }
 
@@ -86,17 +96,27 @@ fn check(login: &Login, req: &Request) -> Result<(), StatusCode> {
             return Err(StatusCode::FORBIDDEN);
         }
     }
-    Ok(())
+    Ok(token)
 }
 
-pub async fn require_login(
-    State(login): State<Arc<Login>>,
-    mut req: Request,
-    next: Next,
-) -> Response {
-    let verdict = check(&login, &req);
+pub async fn require_login(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Response {
+    let checked = match &app.restricted {
+        Some(profile) => check(&profile.login, &req),
+        None => Err(StatusCode::FORBIDDEN),
+    };
+    let verdict = match (checked, &app.managed) {
+        (Ok(None), _) => Ok(Caller::Operator),
+        (Ok(Some(token)), Some(managed)) => {
+            let method = req.method().clone();
+            let path = req.uri().path().to_owned();
+            managed.authorize(&token, &method, &path).await
+        }
+        (Ok(Some(_)), None) => Err(StatusCode::UNAUTHORIZED),
+        (Err(status), _) => Err(status),
+    };
     let mut res = match verdict {
-        Ok(()) => {
+        Ok(caller) => {
+            req.extensions_mut().insert(caller);
             let h = req.headers_mut();
             h.remove(header::AUTHORIZATION);
             h.remove(header::PROXY_AUTHORIZATION);

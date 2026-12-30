@@ -6,7 +6,7 @@ use axum::{
         IntoResponse, Response,
     },
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use rhysis::validation;
 use rhysis_core::{Catalog, Document, ValidationError};
@@ -19,13 +19,17 @@ use tokio::{
 };
 use tower_http::services::{ServeDir, ServeFile};
 
+mod grant;
 mod inspection;
+mod jobs;
 mod login;
 mod restricted;
 mod supervision;
 
 struct App {
     restricted: Option<restricted::Restricted>,
+    /// Present when the restricted deployment approves children.
+    managed: Option<jobs::Managed>,
     writer: std::fs::File,
     root: PathBuf,
     catalog_path: PathBuf,
@@ -353,6 +357,11 @@ struct RunRequest {
     id: Option<uuid::Uuid>,
     #[serde(default)]
     inputs: BTreeMap<String, Value>,
+    /// The job whose ended parent this run replaces.
+    resume: Option<uuid::Uuid>,
+    /// Where the caller says the request came from. Logged, never trusted.
+    parent: Option<String>,
+    node: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 struct RunRecord {
@@ -367,10 +376,21 @@ struct RunRecord {
 }
 async fn start_run(
     State(app): State<Arc<App>>,
+    Extension(caller): Extension<jobs::Caller>,
     Path(graph): Path<String>,
     UniqueJson(request): UniqueJson<RunRequest>,
 ) -> ApiResult<Json<Value>> {
     let graph_path = resource(&app, "graphs", &graph)?.with_extension("json");
+    if app.managed.is_some() {
+        return jobs::start(app, caller, graph, request).await;
+    }
+    if request.resume.is_some() || request.parent.is_some() || request.node.is_some() {
+        return Err(failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported",
+            "this server does not manage children",
+        ));
+    }
     if app.restricted.is_none() {
         read_value(graph_path.clone()).await?;
     }
@@ -385,7 +405,7 @@ async fn start_run(
         None => graph_path,
     };
     check_process(&app, &graph_path, Some(&request.inputs)).await?;
-    launch_run(&app, id, graph, graph_path, request.inputs).await
+    launch_run(&app, id, graph, graph_path, request.inputs, None).await
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -468,7 +488,7 @@ async fn run_graph(
     let id = store_graph(&app, &document, None).await?;
     let graph_path = app.root.join("graphs").join(format!("{id}.json"));
     let run = uuid::Uuid::new_v4().to_string();
-    launch_run(&app, run, id, graph_path, request.inputs).await
+    launch_run(&app, run, id, graph_path, request.inputs, None).await
 }
 /// The reply for a run that already has this ID. The ID names one graph and
 /// one set of inputs; anything else under it is a conflict.
@@ -494,11 +514,12 @@ async fn existing_run(
     Ok(Some(Json(json!({"id":record.id,"link":record.link}))))
 }
 async fn launch_run(
-    app: &App,
+    app: &Arc<App>,
     id: String,
     graph: String,
     graph_path: PathBuf,
     inputs: BTreeMap<String, Value>,
+    scope: Option<&jobs::Scope>,
 ) -> ApiResult<Json<Value>> {
     let document: Document =
         serde_json::from_value(read_value(graph_path.clone()).await?).map_err(internal)?;
@@ -537,6 +558,10 @@ async fn launch_run(
         write_value(&staged.join(BOOT_FILE), &json!(boot)).await?;
         sync(&staged.join(BOOT_FILE)).await?;
     }
+    if let Some(scope) = scope {
+        write_value(&staged.join(jobs::JOB_FILE), &json!(scope.owner)).await?;
+        sync(&staged.join(jobs::JOB_FILE)).await?;
+    }
     sync(&staged.join("run.json")).await?;
     sync(&staged).await?;
     // Keep engine outputs on disk; node stderr is already in its event log.
@@ -545,6 +570,9 @@ async fn launch_run(
     let mut cmd = supervision::prepare(&app.writer, &dir, &app.shell).map_err(internal)?;
     if app.restricted.is_some() {
         cmd.env_clear();
+    }
+    if let Some(scope) = scope {
+        cmd.envs(scope.env.iter().map(|(name, value)| (name, value)));
     }
     cmd.args(["run", "--runtime", runtime, "--"])
         .arg(&app.engine)
@@ -576,9 +604,16 @@ async fn launch_run(
     }
     match cmd.spawn() {
         Ok(mut child) => {
+            let app = app.clone();
             tokio::spawn(async move {
                 let status = child.wait().await;
+                if let Some(managed) = &app.managed {
+                    managed.revoke(&record.id).await;
+                }
                 if status.is_err() || !dir.join("stopped").is_file() {
+                    if let Some(managed) = &app.managed {
+                        managed.lose(&record.id).await;
+                    }
                     eprintln!(
                         "{}: cannot confirm termination, leaving run unresolved",
                         record.id
@@ -614,7 +649,12 @@ async fn launch_run(
                     }
                     Err(e) => record.error = Some(e.to_string()),
                 }
-                if let Err(e) = finish_run(&dir, &serde_json::to_value(record).unwrap()).await {
+                let value = serde_json::to_value(&record).unwrap();
+                let result = match &app.managed {
+                    Some(managed) => managed.finish(&record.id, &dir, &value).await,
+                    None => finish_run(&dir, &value).await,
+                };
+                if let Err(e) = result {
                     eprintln!("could not finish run metadata: {}", e.1);
                 }
             });
@@ -639,6 +679,7 @@ async fn run_record(State(app): State<Arc<App>>, Path(id): Path<String>) -> ApiR
     ))
 }
 async fn run_events(
+    Extension(caller): Extension<jobs::Caller>,
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -669,12 +710,19 @@ async fn run_events(
         let mut pending = String::new();
         let mut completed = false;
         loop {
+            if let (Some(managed), jobs::Caller::Attempt(attempt)) = (&app.managed, &caller) {
+                if managed.revoked(attempt).await { break; }
+            }
             let mut line = String::new();
             match reader.read_line(&mut line).await {
                 Ok(0) => {
                     let finished = read_value(dir.join("run.json")).await.ok().is_some_and(|r| r["status"] != "running");
                     if completed { break; }
                     if finished { completed = true; continue; }
+                    // Drain recorded evidence before ending an uncertain stream.
+                    if let (Some(managed), Some(run)) = (&app.managed, dir.file_name().and_then(|n| n.to_str())) {
+                        if managed.uncertain(run).await { break; }
+                    }
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
                 Ok(_) => {
@@ -781,7 +829,18 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     }
     // No scheduler survives a server restart; interrupted records must terminate SSE replay.
     let mut runs = tokio::fs::read_dir(root.join("runs")).await?;
+    let mut owners = std::collections::HashMap::new();
     while let Some(entry) = runs.next_entry().await? {
+        let path = entry.path().join(jobs::JOB_FILE);
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let owner: jobs::Owner = serde_json::from_slice(&bytes)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                owners.insert(entry.file_name().to_string_lossy().into_owned(), owner);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", path.display()).into()),
+        }
         let path = entry.path().join("run.json");
         let mut record = read_value(path.clone()).await.map_err(|error| {
             format!(
@@ -817,9 +876,16 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|error| error.1.to_string())?;
         }
     }
-    let login = restricted.as_ref().map(|profile| profile.login.clone());
+    let managed = match &restricted {
+        Some(profile) if profile.manages_children() => Some(
+            jobs::Managed::open(&root, owners)
+                .map_err(|error| format!("cannot prepare the runtime folder: {error}"))?,
+        ),
+        _ => None,
+    };
     let app = Arc::new(App {
         restricted,
+        managed,
         writer,
         root,
         catalog_path,
@@ -834,7 +900,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         ),
     });
     let index = PathBuf::from(&ui).join("index.html");
-    let router = if login.is_some() {
+    let router = if app.restricted.is_some() {
         let deny = || async { StatusCode::FORBIDDEN };
         Router::new()
             .route("/graphs", post(deny))
@@ -856,13 +922,15 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .route_service("/runs/{id}/view", ServeFile::new(index.clone()))
         .fallback_service(ServeDir::new(ui).not_found_service(ServeFile::new(index)))
         .layer(DefaultBodyLimit::max(validation::MAX_BYTES))
-        .with_state(app);
-    let router = match login {
-        Some(login) => router.layer(axum::middleware::from_fn_with_state(
-            login,
+        .with_state(app.clone());
+    let router = if app.restricted.is_some() {
+        router.layer(axum::middleware::from_fn_with_state(
+            app,
             login::require_login,
-        )),
-        None => router,
+        ))
+    } else {
+        // Without login every caller is the local operator.
+        router.layer(Extension(jobs::Caller::Operator))
     };
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     eprintln!(
