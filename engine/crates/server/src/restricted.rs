@@ -8,7 +8,7 @@ use rhysis_core::{
 };
 use serde::Deserialize;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -24,6 +24,9 @@ struct Deployment {
     trigger: String,
     policy: PathBuf,
     graphs: Vec<Approval>,
+    /// Parent graph ID to the graph IDs it may start through this server.
+    #[serde(default)]
+    children: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +43,7 @@ pub struct Restricted {
     trigger: String,
     policy: Policy,
     graphs: Vec<Approval>,
+    children: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn immutable(path: &str) -> bool {
@@ -97,12 +101,33 @@ impl Restricted {
                 }
             }
         }
+        for (parent, children) in &deployment.children {
+            if !ids.contains(parent) || !children.iter().all(|child| ids.contains(child)) {
+                return Err("children must map approved graph IDs".into());
+            }
+            if children.iter().any(|c| deployment.children.contains_key(c)) {
+                return Err("a child graph cannot have children".into());
+            }
+        }
         Ok(Self {
             login,
             trigger: deployment.trigger,
             policy,
             graphs: deployment.graphs,
+            children: deployment.children,
         })
+    }
+
+    pub fn manages_children(&self) -> bool {
+        !self.children.is_empty()
+    }
+
+    pub fn is_parent(&self, graph: &str) -> bool {
+        self.children.contains_key(graph)
+    }
+
+    pub fn allows_child(&self, parent: &str, child: &str) -> bool {
+        self.children.get(parent).is_some_and(|c| c.contains(child))
     }
 
     pub fn artifacts(&self) -> impl Iterator<Item = (&str, &str)> {
