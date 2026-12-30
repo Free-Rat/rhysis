@@ -19,6 +19,8 @@ use tokio::{
 };
 use tower_http::services::{ServeDir, ServeFile};
 
+#[cfg(test)]
+mod grant;
 mod inspection;
 mod login;
 mod restricted;
