@@ -763,12 +763,23 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         tokio::fs::rename(temp, &catalog_path).await?;
         catalog_path
     };
-    // A request that was cut off before its run existed leaves its staging folder.
+    // A request that was cut off leaves its staging folder or the files of its check.
+    let is_check_file = |name: &str| {
+        name.strip_prefix("inputs-")
+            .or(name.strip_prefix("check-"))
+            .and_then(|rest| rest.get(..36))
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    };
     let mut entries = tokio::fs::read_dir(&root).await?;
     while let Some(entry) = entries.next_entry().await? {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("run-") && name.ends_with(".tmp") {
             tokio::fs::remove_dir_all(entry.path()).await?;
+        } else if is_check_file(&name) {
+            let path = entry.path();
+            tokio::fs::remove_file(&path)
+                .await
+                .map_err(|error| format!("cannot remove {}: {error}", path.display()))?;
         }
     }
     // No scheduler survives a server restart; interrupted records must terminate SSE replay.

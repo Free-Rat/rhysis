@@ -842,6 +842,21 @@ for _ in range(1500):
                 self.assert_refused(f"{record}: cannot confirm termination")
                 self.assertEqual(record.read_text(), '{"status":"running"}')
 
+    def test_restart_removes_only_the_files_of_a_cut_off_check(self):
+        self.stop()
+        state, cut_off = self.root / "state", uuid.uuid4()
+        for name in (f"inputs-{cut_off}.json", f"inputs-{cut_off}.{uuid.uuid4()}.tmp", f"check-{cut_off}.json"):
+            (state / name).touch()
+        kept = {state / "inputs-for-demo.json", state / "check-list.txt"}
+        for path in kept:
+            path.touch()
+        self.start()
+        self.assertEqual({*state.glob("inputs-*"), *state.glob("check-*")}, kept)
+        self.stop()
+        folder = state / f"inputs-{cut_off}.json"
+        folder.mkdir()
+        self.assert_refused(f"cannot remove {folder}")
+
     def test_restart_requires_termination_evidence(self):
         self.stop()
         directory = self.root / "state" / "runs" / "interrupted"
