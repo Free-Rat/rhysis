@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File},
     io,
-    os::unix::process::CommandExt,
+    os::unix::process::{CommandExt, ExitStatusExt},
     path::{Path, PathBuf},
     process::{self, Command, ExitStatus, Stdio},
     thread,
@@ -100,7 +100,10 @@ pub fn dispatch() -> io::Result<()> {
         Err(error) => Err(error),
     };
     File::create_new(stopped)?;
-    process::exit(status?.code().unwrap_or(1))
+    let status = status?;
+    // Like a shell, report death by signal n as 128 + n.
+    let code = status.code().or(status.signal().map(|n| 128 + n));
+    process::exit(code.unwrap())
 }
 
 fn supervise(child: &mut process::Child, alive: impl Fn() -> bool) -> io::Result<ExitStatus> {

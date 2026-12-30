@@ -732,7 +732,9 @@ for _ in range(1500):
     def test_engine_death_stops_node_and_detached_child_before_failure(self):
         run, pids = self.long_run()
         os.kill(pids[0], signal.SIGKILL)
-        self.assertEqual(self.wait_run(run)["status"], "failed")
+        record = self.wait_run(run)
+        self.assertEqual(record["status"], "failed")
+        self.assertIn(f"exit status: {128 + signal.SIGKILL}", record["error"])
         self.assert_stopped(pids)
         self.assert_next_run_is_clean(run)
 
