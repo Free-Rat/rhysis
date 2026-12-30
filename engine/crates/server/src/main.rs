@@ -1,5 +1,5 @@
 use axum::{
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, FromRequest, Path, Request, State},
     http::{HeaderMap, StatusCode},
     response::{
         sse::{Event as SseEvent, KeepAlive, Sse},
@@ -10,8 +10,8 @@ use axum::{
 };
 use rhysis::validation;
 use rhysis_core::{Catalog, Document, ValidationError};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, value::RawValue, Value};
 use std::{collections::BTreeMap, convert::Infallible, path::PathBuf, sync::Arc};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -54,6 +54,21 @@ fn failure(status: StatusCode, kind: &str, message: impl Into<String>) -> ApiErr
 }
 fn internal(e: impl std::fmt::Display) -> ApiError {
     failure(StatusCode::INTERNAL_SERVER_ERROR, "io", e.to_string())
+}
+/// `Json` for a request body, except that a repeated key is refused.
+struct UniqueJson<T>(T);
+impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for UniqueJson<T> {
+    type Rejection = Response;
+    async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
+        let Json(body) = Json::<Box<RawValue>>::from_request(request, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        rhysis_core::parse_json(body.get().as_bytes())
+            .map(Self)
+            .map_err(|e| {
+                failure(StatusCode::UNPROCESSABLE_ENTITY, "invalid-document", e).into_response()
+            })
+    }
 }
 fn valid_id(id: &str) -> bool {
     (id.len() == 64
@@ -256,7 +271,7 @@ async fn get_package(
 }
 async fn push_graph(
     State(app): State<Arc<App>>,
-    Json(body): Json<Value>,
+    UniqueJson(body): UniqueJson<Value>,
 ) -> ApiResult<Json<Value>> {
     let (graph, parent) = if let Some(graph) = body.get("graph") {
         (graph.clone(), body.get("parent").cloned())
@@ -363,7 +378,7 @@ async fn start_run(
     State(app): State<Arc<App>>,
     Extension(caller): Extension<jobs::Caller>,
     Path(graph): Path<String>,
-    Json(request): Json<RunRequest>,
+    UniqueJson(request): UniqueJson<RunRequest>,
 ) -> ApiResult<Json<Value>> {
     let graph_path = resource(&app, "graphs", &graph)?.with_extension("json");
     if app.managed.is_some() {
@@ -408,7 +423,10 @@ struct GraphRunRequest {
 }
 /// Run an unregistered graph whose named packages are pinned to the store
 /// roots of the server catalog. Nothing from the request is executed or built.
-async fn run_graph(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+async fn run_graph(
+    State(app): State<Arc<App>>,
+    UniqueJson(body): UniqueJson<Value>,
+) -> ApiResult<Json<Value>> {
     let reject = |message: String| {
         failure(
             StatusCode::UNPROCESSABLE_ENTITY,

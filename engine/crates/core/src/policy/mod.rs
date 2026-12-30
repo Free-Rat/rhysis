@@ -4,7 +4,7 @@
 //! [`Policy::from_json`] loads and validates the file, naming the JSON path of
 //! every bad field. With no file configured the policy is [`Policy::default`].
 
-mod json;
+pub(crate) mod json;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

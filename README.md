@@ -347,7 +347,8 @@ The development server exposes:
 | `GET /runs/{id}` | Run inputs, status, outputs and error |
 | `GET /runs/{id}/events` | Live or recorded SSE events |
 
-Invalid graphs return 422 with structured errors and are not stored. Graph IDs
+Invalid graphs return 422 with structured errors and are not stored. Graphs
+and inputs that repeat a key are refused here and by the engine. Graph IDs
 are SHA-256 hashes of normalized documents (sorted object keys and edges).
 Identical pushes collapse. Send `{graph: DOCUMENT, parent: HASH}` to record
 ancestry; the first stored parent is retained. Layout and ancestry do not change

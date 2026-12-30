@@ -94,7 +94,7 @@ os.execv({args.shell!r}, [{args.shell!r}, *sys.argv[1:]])
     def request(self, method, path, body=None, headers=None):
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
         try:
-            connection.request(method, path, None if body is None else json.dumps(body),
+            connection.request(method, path, body if body is None or isinstance(body, str) else json.dumps(body),
                                headers or {'Content-Type': 'application/json'})
             response = connection.getresponse()
             content = response.read().decode()
@@ -1060,6 +1060,43 @@ for _ in range(1500):
         self.assertTrue(node['error'])
 
 
+    def test_repeated_keys_are_refused_before_anything_is_stored(self):
+        # Written as text, because a dict cannot hold the repeats.
+        stored = self.push()
+        catalog = json.loads(Path(args.catalog).read_text())
+        packages = json.dumps({node['package']: {'storePath': '/'.join(
+            catalog[node['package']]['executable'].split('/')[:4])} for node in self.graph['nodes'].values()})
+        files = lambda: sorted(p for p in (self.root / 'state').rglob('*'))
+        before = files()
+        graph, square = json.dumps(self.graph), '"square": {"package": "square"}'
+        self.assertIn(square, graph)
+        node = graph.replace(square, f'{square}, {square}')
+        # serde_json would parse this string as the document.
+        raw = '$serde_json::private::RawValue'
+        hidden = json.dumps({raw: node})
+        good, twice = '{"generator.value": 2}', '{"generator.value": 1, "generator.value": 2}'
+        run = '/graphs/' + stored + '/runs'
+        name = str(uuid.uuid4())
+        for route, body, message in (
+            ('/graphs', node, '$.nodes.square: duplicate key'),
+            ('/graphs', f'{{"graph": {node}}}', '$.graph.nodes.square: duplicate key'),
+            ('/graphs', f'{{"graph": {graph}, "graph": {graph}}}', '$.graph: duplicate key'),
+            ('/graphs', hidden, f'$["{raw}"]: reserved key'),
+            ('/runs', f'{{"graph": {node}, "inputs": {good}, "packages": {packages}}}',
+             '$.graph.nodes.square: duplicate key'),
+            ('/runs', f'{{"graph": {graph}, "inputs": {twice}, "packages": {packages}}}',
+             '$.inputs["generator.value"]: duplicate key'),
+            (run, f'{{"id": "{name}", "inputs": {twice}}}', '$.inputs["generator.value"]: duplicate key'),
+            (run, f'{{"inputs": {{"generator.record": {{"a": [{{"b": 1, "b": 2}}]}}}}}}',
+             '$.inputs["generator.record"].a[0].b: duplicate key'),
+        ):
+            with self.subTest(route=route, message=message):
+                self.assertEqual(self.request('POST', route, body),
+                                 (422, {'errors': [{'error': 'invalid-document', 'message': message}]}))
+        self.assertEqual(files(), before)
+        self.assertFalse(self.shell_uses())
+
+
 @unittest.skipUnless(args.fixtures, 'requires Nix fixture graphs')
 class RestrictedClient(ServerClient):
     def rotate(self):
@@ -1242,7 +1279,7 @@ os.execv(""")
         overlay = self.root / 'catalog.json'
         overlay.write_bytes(Path(args.catalog).read_bytes())
         refused(self.command + ['--catalog', str(overlay)])
-        for fixture in ['vm', 'node-vm', 'unpinned']:
+        for fixture in ['vm', 'node-vm', 'unpinned', 'repeated-node']:
             self.approve(fixture)
             refused(self.command)
         self.approve('a')
@@ -1617,6 +1654,16 @@ os.execv({args.engine!r}, [{args.engine!r}, *sys.argv[1:]])
         (folder / 'release').touch()
         self.assert_returned(again, child)
         self.evidence(folder / 'child.jsonl')
+
+    def test_duplicate_parent_is_refused_at_startup(self):
+        self.stop()
+        # Both entries are valid alone. Keeping the last would silently grant access.
+        children = f'{{"{self.parent}": [], "{self.parent}": ["{self.child}"]}}'
+        config = json.dumps(self.deployment)
+        self.config.write_text(config.replace(json.dumps(self.deployment["children"]), children))
+        result = subprocess.run(self.command, env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"$.children.{self.parent}: duplicate key", result.stderr)
 
     def test_invalid_children_are_refused_at_startup(self):
         self.stop()

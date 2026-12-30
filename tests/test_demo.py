@@ -345,6 +345,53 @@ print(json.dumps({{"port": "value", "data": record}}))
         result = subprocess.run([args.engine, "check", self.write_graph(graph), "--catalog", str(path), *extra], capture_output=True, text=True, timeout=15)
         return result, json.loads(result.stdout)["errors"]
 
+    def test_repeated_keys_are_refused_before_execution(self):
+        # Written as text, because a dict cannot hold the repeats.
+        def file(name, text):
+            path = self.root / name
+            path.write_text(text)
+            return str(path)
+        catalog = copy.deepcopy(self.catalog)
+        generator = self.package(catalog, self.parallel, "generator")
+        interface = Path(generator["interface"]).read_text()
+        port = json.loads(interface)["inputs"]["value"]
+        generator["interface"] = file("interface.json", json.dumps(json.loads(interface)).replace(
+            '"inputs": {', f'"inputs": {{"value": {json.dumps(port)}, ', 1))
+        schemas = copy.deepcopy(self.catalog)
+        other = json.loads(interface)
+        schema = Path(port["schema"]).read_text()
+        other["inputs"]["value"]["schema"] = file("schema.json", '{"title": "x", "title": "y", ' + schema.lstrip()[1:])
+        self.package(schemas, self.parallel, "generator")["interface"] = file("other.json", json.dumps(other))
+        good = args.parallel, args.catalog
+        node = file("node.json", json.dumps(self.parallel).replace(
+            '"nodes": {', '"nodes": {"square": {"package": "double"}, '))
+        value = ("--input", "generator.value", "2")
+        cases = [
+            ("node", (node, args.catalog), value, "node.json: $.nodes.square: duplicate key"),
+            ("catalog", (args.parallel, file("catalog.json", f'{{"square": {json.dumps(self.catalog["double"])}, ' + json.dumps(self.catalog)[1:])), value,
+             "catalog.json: $.square: duplicate key"),
+            ("interface", (args.parallel, file("interfaces.json", json.dumps(catalog))), value,
+             "interface.json: $.inputs.value: duplicate key"),
+            ("schema", (args.parallel, file("schemas.json", json.dumps(schemas))), value,
+             "schema.json: $.title: duplicate key"),
+            ("--inputs", good, ("--inputs", file("inputs.json", '{"generator.value": 1, "generator.value": 2}')),
+             'inputs.json: $["generator.value"]: duplicate key'),
+            ("--input", good, ("--input", "generator.record", '{"value": 1, "value": 2}'),
+             "generator.record: $.value: duplicate key"),
+        ]
+        for name, (document, mapping), inputs, message in cases:
+            for command in ("check", "run"):
+                with self.subTest(name, command=command):
+                    result = subprocess.run([args.engine, command, document, "--catalog", mapping, *inputs],
+                                            capture_output=True, text=True, timeout=15)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn("[rhysis] start", result.stderr)
+        for command in ("pin", "bundle"):
+            result = subprocess.run([args.engine, command, node, "--catalog", args.catalog],
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+
     def test_check_error_kinds_and_context(self):
         cases = []
         for kind in ("versions", "unknown-package", "unknown-node", "unknown-port", "cycles", "multiple-writers", "limits", "invalid-name"):
