@@ -4,12 +4,16 @@
 //! which dies with it. Children are supervised on their own and outlive it.
 //! One lock orders admission, resume and revocation. A waiting parent does not
 //! hold it, and slow checks run before it is taken.
-use super::{grant::Grant, StatusCode};
-use axum::http::Method;
+use super::{
+    check_process, existing_run, failure, grant::Grant, internal, launch_run,
+    restricted::Restricted, ApiError, ApiResult, App, RunRequest, StatusCode,
+};
+use axum::{http::Method, Json};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
     fs, io,
     os::unix::{
@@ -17,6 +21,7 @@ use std::{
         fs::{DirBuilderExt, MetadataExt},
     },
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -56,6 +61,7 @@ pub struct Scope {
 
 struct Live {
     job: String,
+    graph: String,
     grant: Grant,
 }
 
@@ -194,6 +200,261 @@ impl Managed {
     pub async fn uncertain(&self, run: &str) -> bool {
         self.jobs.lock().await.uncertain.contains(run)
     }
+
+    /// Publish the terminal record and release the slot together. On I/O
+    /// failure stop waiters but leave the slot reserved until reconciliation.
+    pub async fn finish(&self, run: &str, dir: &Path, value: &Value) -> ApiResult<()> {
+        let mut jobs = self.jobs.lock().await;
+        let result = super::finish_run(dir, value).await;
+        if result.is_ok() {
+            jobs.unresolved.remove(run);
+        } else {
+            jobs.uncertain.insert(run.into());
+        }
+        result
+    }
+}
+
+fn conflict(kind: &str, message: &str) -> ApiError {
+    failure(StatusCode::CONFLICT, kind, message)
+}
+fn denied(message: &str) -> ApiError {
+    failure(StatusCode::FORBIDDEN, "denied", message)
+}
+
+struct Launch {
+    caller: Caller,
+    id: String,
+    graph: String,
+    inputs: BTreeMap<String, Value>,
+    resume: Option<String>,
+}
+
+impl Launch {
+    /// The reply for a run that exists, or `None` if a fresh one may start.
+    async fn decide(
+        &self,
+        app: &App,
+        profile: &Restricted,
+        jobs: &Jobs,
+    ) -> ApiResult<Option<Json<Value>>> {
+        let owner = jobs.owners.get(&self.id);
+        let foreign = || conflict("run-id-conflict", "this ID belongs to another request");
+        // Never compare another job's graph or inputs, even on a retry.
+        let live = if let Caller::Attempt(attempt) = &self.caller {
+            let live = jobs.live.get(attempt).ok_or_else(|| {
+                failure(
+                    StatusCode::UNAUTHORIZED,
+                    "attempt-ended",
+                    "the parent attempt has ended",
+                )
+            })?;
+            if !jobs.owns(&live.job, Role::Child, &self.id)
+                && (owner.is_some()
+                    || app
+                        .root
+                        .join("runs")
+                        .join(&self.id)
+                        .try_exists()
+                        .map_err(internal)?)
+            {
+                return Err(foreign());
+            }
+            Some(live)
+        } else {
+            None
+        };
+        if live.is_some() && jobs.uncertain.contains(&self.id) {
+            return Err(failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "run-uncertain",
+                "child termination is unconfirmed",
+            ));
+        }
+        let found = existing_run(app, &self.id, &self.graph, &self.inputs).await?;
+        if found.is_none() && owner.is_some() {
+            return Err(failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "run-unavailable",
+                "the record of this run is unavailable",
+            ));
+        }
+        match live {
+            Some(live) => {
+                if found.is_some() {
+                    return Ok(found);
+                }
+                if !profile.allows_child(&live.graph, &self.graph) {
+                    return Err(denied("graph is not an approved child"));
+                }
+                if jobs.busy(&live.job, Role::Child) {
+                    return Err(conflict(
+                        "child-active",
+                        "another child of this job has not ended or cannot be confirmed to have",
+                    ));
+                }
+            }
+            None => {
+                if found.is_some() {
+                    let resumed = owner
+                        .filter(|owner| owner.role == Role::Attempt && owner.job != self.id)
+                        .map(|owner| &owner.job);
+                    return if resumed == self.resume.as_ref() {
+                        Ok(found)
+                    } else {
+                        Err(foreign())
+                    };
+                }
+                if let Some(job) = &self.resume {
+                    if !profile.is_parent(&self.graph) {
+                        return Err(denied("graph is not an approved parent"));
+                    }
+                    let unknown =
+                        || failure(StatusCode::NOT_FOUND, "not-found", "unknown job to resume");
+                    if !jobs.owns(job, Role::Attempt, job) {
+                        return Err(unknown());
+                    }
+                    // Another graph or other inputs are a conflict.
+                    let _ = existing_run(app, job, &self.graph, &self.inputs)
+                        .await?
+                        .ok_or_else(unknown)?;
+                    if jobs.busy(job, Role::Attempt) {
+                        return Err(conflict(
+                            "attempt-active",
+                            "the previous parent has not ended or cannot be confirmed to have",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Start or find a run on a server that manages children.
+pub async fn start(
+    app: Arc<App>,
+    caller: Caller,
+    graph: String,
+    request: RunRequest,
+) -> ApiResult<Json<Value>> {
+    let (profile, managed) = parts(&app)?;
+    let child = matches!(caller, Caller::Attempt(_));
+    if child && request.resume.is_some() {
+        return Err(denied("only the operator can resume a job"));
+    }
+    if request.id.is_none() && (child || request.resume.is_some()) {
+        return Err(failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "missing-id",
+            "this request needs an explicit run ID",
+        ));
+    }
+    let launch = Launch {
+        caller,
+        id: request.id.unwrap_or_else(Uuid::new_v4).to_string(),
+        graph,
+        inputs: request.inputs,
+        resume: request.resume.map(|job| job.to_string()),
+    };
+    // A replay is a history read. Only a fresh launch needs current approval.
+    let jobs = managed.jobs.lock().await;
+    let found = launch.decide(&app, profile, &jobs).await?;
+    drop(jobs);
+    if let Some(found) = found {
+        return Ok(found);
+    }
+    let graph_path = profile.admit(&launch.graph).await?;
+    check_process(&app, &graph_path, Some(&launch.inputs)).await?;
+    if request.parent.is_some() || request.node.is_some() {
+        eprintln!(
+            "{}: caller reports parent {:?}, node {:?} (not verified)",
+            launch.id, request.parent, request.node
+        );
+    }
+    // In its own task, so that a lost client cannot interrupt the commit.
+    tokio::spawn(commit(app.clone(), launch, graph_path))
+        .await
+        .map_err(internal)?
+}
+
+fn parts(app: &App) -> ApiResult<(&Restricted, &Managed)> {
+    app.restricted
+        .as_ref()
+        .zip(app.managed.as_ref())
+        .ok_or_else(|| internal("this server does not manage children"))
+}
+
+/// Decide again and launch under one lock. The caller's attempt may have ended,
+/// or been replaced, while the request was being checked.
+async fn commit(app: Arc<App>, launch: Launch, graph_path: PathBuf) -> ApiResult<Json<Value>> {
+    let (profile, managed) = parts(&app)?;
+    let mut jobs = managed.jobs.lock().await;
+    if let Some(found) = launch.decide(&app, profile, &jobs).await? {
+        return Ok(found);
+    }
+    let Launch {
+        caller,
+        id,
+        graph,
+        inputs,
+        resume,
+    } = launch;
+    let mut grant = None;
+    let scope = match &caller {
+        Caller::Attempt(attempt) => jobs.live.get(attempt).map(|live| Scope {
+            owner: Owner {
+                job: live.job.clone(),
+                role: Role::Child,
+            },
+            env: vec![],
+        }),
+        Caller::Operator if profile.is_parent(&graph) => {
+            let job = resume.unwrap_or_else(|| id.clone());
+            let issued = Grant::issue(&managed.runtime).map_err(internal)?;
+            let env = vec![
+                ("RHYSIS_TOKEN_FILE", issued.path().into()),
+                ("RHYSIS_JOB_ID", job.clone().into()),
+                (
+                    "RHYSIS_SERVER",
+                    format!("http://{}", profile.login.host).into(),
+                ),
+            ];
+            grant = Some(issued);
+            Some(Scope {
+                owner: Owner {
+                    job,
+                    role: Role::Attempt,
+                },
+                env,
+            })
+        }
+        Caller::Operator => None,
+    };
+    let started = launch_run(
+        &app,
+        id.clone(),
+        graph.clone(),
+        graph_path,
+        inputs,
+        scope.as_ref(),
+    )
+    .await;
+    // The run cannot be seen as ended before this: that needs the lock.
+    if let Some(Scope { owner, .. }) = scope {
+        if started.is_ok() {
+            jobs.unresolved.insert(id.clone());
+            if let Some(grant) = grant {
+                let job = owner.job.clone();
+                jobs.live.insert(id.clone(), Live { job, graph, grant });
+            }
+            jobs.owners.insert(id, owner);
+        } else {
+            jobs.failed_spawn(&app.root.join("runs").join(&id), &id, owner)
+                .await;
+        }
+    }
+    started
 }
 
 #[cfg(test)]
@@ -244,6 +505,7 @@ mod tests {
             parent.clone(),
             Live {
                 job: parent.clone(),
+                graph: "graph".into(),
                 grant,
             },
         );
@@ -286,6 +548,6 @@ mod tests {
             Some(StatusCode::UNAUTHORIZED)
         );
         // The token file went with the grant.
-        fs::remove_dir(&managed.runtime).unwrap();
+        fs::remove_dir(&runtime).unwrap();
     }
 }
