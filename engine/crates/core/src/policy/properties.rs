@@ -67,6 +67,7 @@ impl Vm {
 enum Near {
     Case,
     Shorter,
+    Prefixed,
     Longer,
 }
 
@@ -76,6 +77,7 @@ impl Near {
             Near::Case if name.to_lowercase() != name => name.to_lowercase(),
             Near::Case => name.to_uppercase(),
             Near::Shorter => name[..name.len() - 1].into(),
+            Near::Prefixed => format!("x{name}"),
             Near::Longer => format!("{name}x"),
         }
     }
@@ -115,7 +117,14 @@ enum Break {
 }
 
 fn breaks() -> impl Strategy<Value = Vec<Break>> {
-    let near = || prop_oneof![Just(Near::Case), Just(Near::Shorter), Just(Near::Longer)];
+    let near = || {
+        prop_oneof![
+            Just(Near::Case),
+            Just(Near::Shorter),
+            Just(Near::Longer),
+            Just(Near::Prefixed)
+        ]
+    };
     let index = any::<Index>;
     let by = || prop_oneof![3 => Just(1), 1 => 1..5000u32];
     let one = prop_oneof![
