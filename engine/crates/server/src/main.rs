@@ -22,6 +22,8 @@ use tower_http::services::{ServeDir, ServeFile};
 #[cfg(test)]
 mod grant;
 mod inspection;
+#[cfg(test)]
+pub mod jobs;
 mod login;
 mod restricted;
 mod supervision;
