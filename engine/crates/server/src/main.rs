@@ -578,7 +578,17 @@ async fn launch_run(
                                 match messages {
                                     Ok(messages) => {
                                         record.outputs = messages;
-                                        record.status = "ok".into();
+                                        // run.json nests outputs deeper than outputs.jsonl,
+                                        // which can exceed the parser's depth limit.
+                                        let bytes = serde_json::to_vec(&record).unwrap();
+                                        match serde_json::from_slice::<Value>(&bytes) {
+                                            Ok(_) => record.status = "ok".into(),
+                                            Err(e) => {
+                                                record.outputs.clear();
+                                                record.error =
+                                                    Some(format!("cannot record outputs: {e}"));
+                                            }
+                                        }
                                     }
                                     Err(e) => record.error = Some(e.to_string()),
                                 }

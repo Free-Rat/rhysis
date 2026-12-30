@@ -883,6 +883,29 @@ for _ in range(1500):
         child = json.loads(log.read_text().splitlines()[0])
         self.assertEqual((child.get('parent_run'), child.get('parent_node')), (run['id'], 'generator'))
 
+    def test_outputs_too_deep_for_the_record_fail_the_run(self):
+        schema = self.root / 'any.json'
+        schema.write_text('{"$schema":"https://json-schema.org/draft/2020-12/schema"}')
+        interface = self.root / 'interface.json'
+        ports = {'value': {'schema': str(schema)}}
+        interface.write_text(json.dumps(
+            {'protocol': 1, 'execution': 'one-shot', 'inputs': ports, 'outputs': ports}))
+        source = self.root / 'deep-source'
+        source.write_text(f"#!{sys.executable}\nimport sys\nsys.stdin.readline()\n"
+                          """print('{"port":"value","data":' + '[' * 125 + ']' * 125 + '}')\n""")
+        source.chmod(0o755)
+        catalog = json.loads(Path(args.catalog).read_text())
+        catalog['generator'].update(executable=str(source), interface=str(interface), schemas=[str(schema)])
+        self.restart_with_catalog(catalog)
+        self.graph = {'version': 1, 'nodes': {'generator': {'package': 'generator'}}, 'edges': []}
+        graph = self.push()
+        _, reply = self.request('POST', f'/graphs/{graph}/runs', {'inputs': {'generator.value': 1}})
+        record = self.wait_run(reply['id'])
+        self.assertEqual((record['status'], record['outputs']), ('failed', []))
+        self.assertIn('cannot record outputs: recursion limit exceeded', record['error'])
+        self.restart_with_catalog(catalog)
+        self.assertEqual(self.request('GET', '/runs/' + reply['id']), (200, record))
+
     def test_large_inputs_use_files_and_required_inputs_rejected(self):
         schema=self.root/'schema.json'
         schema.write_text('{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"string"}')
