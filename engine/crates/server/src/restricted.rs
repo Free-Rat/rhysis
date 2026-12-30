@@ -73,7 +73,7 @@ impl Restricted {
             if !immutable(&entry.path) {
                 return Err("expected a Nix store graph".into());
             }
-            let doc: Document = serde_json::from_slice(&fs::read(&entry.path)?)?;
+            let doc: Document = rhysis_core::parse_json(&fs::read(&entry.path)?)?;
             if rhysis_core::graph_hash(&doc) != entry.id || doc.vm_specs().next().is_some() {
                 return Err(format!("{}: graph drift or unsupported VM", entry.name).into());
             }

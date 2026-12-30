@@ -393,6 +393,7 @@
                 packages:[],vcpu:1,memMiB:512,diskMiB:0,deadlineS:600,
                 network:"none",roles:[],workspace:false}' "$out/a" > "$out/vm"
               jq '.nodes.a.vm = .vm | del(.vm)' "$out/vm" > "$out/node-vm"
+              sed 's/"nodes": {/&"a": {"package": "generator"}, /' "$out/a" > "$out/repeated-node"
             '';
           in pkgs.runCommand "rhysis-server-check" {} ''
             ${pkgs.python3}/bin/python3 ${./tests/test_server.py} \
