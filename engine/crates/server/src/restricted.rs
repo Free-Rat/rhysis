@@ -58,7 +58,7 @@ impl Restricted {
                 "restricted mode requires a numeric loopback address and fixed port".into(),
             );
         }
-        let deployment: Deployment = serde_json::from_slice(&fs::read(path)?)?;
+        let deployment: Deployment = rhysis_core::parse_json(&fs::read(path)?)?;
         if !is_name(&deployment.operator) || !is_name(&deployment.trigger) {
             return Err("invalid operator or API trigger".into());
         }

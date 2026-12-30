@@ -1655,6 +1655,16 @@ os.execv({args.engine!r}, [{args.engine!r}, *sys.argv[1:]])
         self.assert_returned(again, child)
         self.evidence(folder / 'child.jsonl')
 
+    def test_duplicate_parent_is_refused_at_startup(self):
+        self.stop()
+        # Both entries are valid alone. Keeping the last would silently grant access.
+        children = f'{{"{self.parent}": [], "{self.parent}": ["{self.child}"]}}'
+        config = json.dumps(self.deployment)
+        self.config.write_text(config.replace(json.dumps(self.deployment["children"]), children))
+        result = subprocess.run(self.command, env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"$.children.{self.parent}: duplicate key", result.stderr)
+
     def test_invalid_children_are_refused_at_startup(self):
         self.stop()
         for children in ({'0' * 64: [self.child]}, {self.parent: ['0' * 64]},
