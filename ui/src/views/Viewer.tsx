@@ -25,6 +25,9 @@ export type ViewerProps = {
   onOpenOther?: () => void
 }
 
+const HISTORY_NOTICE =
+  'Event history may be incomplete. Nodes without a result are marked unknown.'
+
 function verdict(status: string): string {
   const words: Record<string, string> = { ok: "Succeeded", failed: "Failed", running: "Running", idle: "Not run" }
   return words[status] ?? status
@@ -122,18 +125,22 @@ export function Viewer({
   useEffect(() => {
     if (!liveRunId) return
     let record: RunRecord | null = null
-    let last = false
+    let openedAfterEnd = false
+    let empty = 0
     const source = openRunEvents(
       liveRunId,
       (event, offset) => {
-        last = false
+        openedAfterEnd = false
+        empty = 0
         if (event.type === 'run.finished') source.close()
         setEvents((previous) => upsertEvent(previous, event, offset))
       },
       (reconnecting) => {
-        // A killed run logs no `run.finished`; its record tells that it is over.
-        // The log is complete once a connection opened after that brings nothing new.
-        if (last) {
+        // A killed engine logs no `run.finished`. Allow one empty reconnect
+        // after the run ends, since the connection itself may have dropped.
+        if (openedAfterEnd && reconnecting) empty++
+        openedAfterEnd = false
+        if (reconnecting && empty >= 2) {
           source.close()
           setEnded(record)
           return
@@ -143,6 +150,7 @@ export function Viewer({
             ? 'Live connection lost; reconnecting from the last event…'
             : 'The server refused the live connection. Reload the page to try again.',
         )
+        if (record) return
         fetchRun(liveRunId).then(
           (next) => {
             if (next.status !== 'running') record = next
@@ -153,7 +161,7 @@ export function Viewer({
     )
     source.onopen = () => {
       setLiveError(null)
-      last = record !== null
+      openedAfterEnd = record !== null
     }
     return () => source.close()
   }, [liveRunId])
@@ -286,7 +294,7 @@ export function Viewer({
     }
   }
 
-  const errorText = liveError ?? (banner?.kind === 'error' ? banner.text : ended?.error)
+  const errorText = liveError ?? ended?.error ?? (banner?.kind === 'error' ? banner.text : null)
   const lastEvent = cursor > 0 ? events[cursor - 1] : undefined
   const nodeStatusMap = Object.fromEntries(
     Object.entries(run.nodes).map(([id, state]) => [id, state.status]),
@@ -379,7 +387,16 @@ export function Viewer({
         </div>
       </header>
 
-      {errorText ? <div className="banner error">{errorText}</div> : null}
+      {ended ? (
+        <div className={`banner ${errorText || ended.status === 'failed' ? 'error' : 'info'}`}>
+          {errorText && `${errorText} · `}{HISTORY_NOTICE}{' '}
+          <button type="button" className="link-button" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+        </div>
+      ) : errorText ? (
+        <div className="banner error">{errorText}</div>
+      ) : null}
 
       <div className={`viewer-body ${panelOpen ? "panel-open" : ""}`}>
         <main className="canvas-wrap">

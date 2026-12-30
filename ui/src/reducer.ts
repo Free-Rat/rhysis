@@ -208,18 +208,31 @@ export function applyEvents(state: RunState, events: Event[], from = 0, to = eve
   return next
 }
 
-/** The run ended without `run.finished`, e.g. its engine was killed. */
-export function endRun(state: RunState, record: Pick<RunSummary, 'status' | 'error'>): RunState {
+/**
+ * Settle a run whose log has no `run.finished`: its engine was killed, or the
+ * rest of the log never arrived. The record proves only the run's own status,
+ * error and outputs, so nodes without a result become `unknown`.
+ */
+export function endRun(
+  state: RunState,
+  record: Pick<RunSummary, 'status' | 'error' | 'outputs'>,
+): RunState {
   if (isFinished(state)) return state
   const nodes = Object.fromEntries(
     Object.entries(state.nodes).map(([id, node]) => [
       id,
-      node.status === 'running'
-        ? { ...node, status: 'failed' as const, error: 'The run ended before this node reported a result.' }
+      node.status === 'running' || node.status === 'pending'
+        ? { ...node, status: 'unknown' as const }
         : node,
     ]),
   )
-  return { ...state, status: record.status, error: record.error, nodes }
+  return {
+    ...state,
+    status: record.status,
+    error: record.error,
+    outputs: record.outputs ?? state.outputs,
+    nodes,
+  }
 }
 
 /** Replay `events[0..cursor)` from an empty state for `graph`. */
@@ -298,6 +311,7 @@ export function nodeStatusCounts(state: RunState): Record<NodeStatus | 'total', 
     ok: 0,
     failed: 0,
     skipped: 0,
+    unknown: 0,
   }
   for (const node of Object.values(state.nodes)) {
     counts[node.status]++

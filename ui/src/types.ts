@@ -140,7 +140,8 @@ export type Bundle = {
 }
 
 export type RunStatus = 'ok' | 'failed'
-export type NodeStatus = 'pending' | 'running' | 'ok' | 'failed' | 'skipped'
+/** `unknown`: the run is over, but the log has no result for the node. */
+export type NodeStatus = 'pending' | 'running' | 'ok' | 'failed' | 'skipped' | 'unknown'
 
 export type EventBase = {
   run: string

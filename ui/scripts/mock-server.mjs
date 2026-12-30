@@ -229,6 +229,7 @@ export async function startMockServer({ root, port = 0, eventDelayMs = 40 } = {}
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
       })
+      if (run.retryMs) res.write(`retry: ${run.retryMs}\n\n`)
       const events = run.events ?? withRun.events
       let stopped = false
       req.on('close', () => {

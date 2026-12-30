@@ -138,14 +138,14 @@ try {
   await rm(hold)
   for(const when of ['live','late']) {
     if(when==='late') await page.goto(base+crashed.link)
-    await page.waitForSelector('#rhysis-state[data-run-status="failed"]',{timeout:10000})
-    // Chromium reconnects after 3 s: allow a last connection, then expect none.
+    await page.waitForSelector('#rhysis-state[data-run-status="failed"]',{timeout:20000})
+    // Settling takes up to three reconnects of 3 s; after it, expect none.
     await new Promise(r=>setTimeout(r,5000))
     const before=streams
     await new Promise(r=>setTimeout(r,5000))
     const shown=await page.evaluate(()=>({chip:document.querySelector('.top-title .status-chip').textContent,banner:document.querySelector('.viewer > .banner')?.textContent,double:JSON.parse(document.querySelector('#rhysis-state').dataset.nodes).double}))
-    assert.equal(shown.chip,'Failed',when);assert.equal(shown.double,'failed',when)
-    assert.match(shown.banner??'',/^run exited with/,when);assert.equal(streams,before,when)
+    assert.equal(shown.chip,'Failed',when);assert.equal(shown.double,'unknown',when)
+    assert.match(shown.banner??'',/^run exited with/,when);assert.match(shown.banner??'',/Event history may be incomplete/,when);assert.equal(streams,before,when)
     await page.screenshot({path:`/tmp/rhysis-crashed-${when}.png`})
   }
   assert.deepEqual(errors,[])

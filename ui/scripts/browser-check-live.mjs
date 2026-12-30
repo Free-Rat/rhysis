@@ -5,34 +5,36 @@
 export async function checkRunEnds({ browser, base, check, shot, state, example, server }) {
   const recorded = example('parallel-run.bundle.json').events
   const cut = recorded.findIndex((event) => event.type === 'node.started' && event.node === 'gather') + 1
-  const crashed = { status: 'failed', error: 'engine killed', events: recorded.slice(0, cut) }
+  const retryMs = 350
+  const crashed = { status: 'failed', error: 'engine killed', events: recorded.slice(0, cut), retryMs }
   const page = await browser.newPage()
   await page.setViewport({ width: 1680, height: 1000 })
 
   const open = async (id, run) => {
-    server.addRun(id, run)
+    server.addRun(id, { retryMs, ...run })
     await page.goto(`${base}/runs/${id}/view`)
     await page.waitForSelector('#rhysis-state')
   }
   const banner = () => page.$eval('.viewer > .banner', (el) => el.textContent).catch(() => null)
-  // Chromium reconnects after 3 s: allow a last connection, then expect none.
+  // Watch for several retry periods after the viewer settles.
   const settled = async (id, condition) => {
     await page.waitForFunction(condition, { timeout: 20000 }).catch(() => {})
     const streams = () => server.calls.filter((call) => call === `GET /runs/${id}/events`).length
-    await new Promise((resolve) => setTimeout(resolve, 5000))
     const before = streams()
-    await new Promise((resolve) => setTimeout(resolve, 5000))
+    await new Promise((resolve) => setTimeout(resolve, 4 * retryMs))
     const { status, total, nodes } = await state(page)
     return { status, total, nodes, looping: streams() !== before, banner: await banner() }
   }
   const failed = () => document.querySelector('#rhysis-state[data-run-status="failed"]') !== null
+  const ok = () => document.querySelector('#rhysis-state[data-run-status="ok"]') !== null
+  const crashShown = (text) => text?.startsWith('engine killed · Event history may be incomplete')
 
   await open('crashed', crashed)
   const late = await settled('crashed', failed)
   check(
     'a crashed run opened later shows its error and stops asking for events',
-    late.status === 'failed' && !late.looping && late.banner === 'engine killed' &&
-      late.nodes.gather === 'failed' && late.nodes.generator === 'ok' && late.nodes.figlet === 'pending',
+    late.status === 'failed' && !late.looping && crashShown(late.banner) &&
+      late.nodes.gather === 'unknown' && late.nodes.generator === 'ok' && late.nodes.figlet === 'unknown',
     JSON.stringify(late),
   )
   await shot(page, '40-crashed-run.png')
@@ -45,20 +47,43 @@ export async function checkRunEnds({ browser, base, check, shot, state, example,
   check(
     'a stream that stops before the run has ended reconnects, then shows the crash',
     during.status === 'running' && /reconnecting/.test(during.banner ?? '') && cutRun.status === 'failed' &&
-      !cutRun.looping && cutRun.total === cut && cutRun.banner === 'engine killed',
+      !cutRun.looping && cutRun.total === cut && crashShown(cutRun.banner),
     JSON.stringify({ during, cutRun }),
   )
 
-  await open('dropped', { connections: [{ dropAt: 5 }, { dropAt: 12 }] })
-  const dropped = await settled('dropped', () => document.querySelector('#rhysis-state[data-run-status="ok"]') !== null)
+  // The repeated offset drops the connection before its first new event.
+  const drops = (...offsets) => offsets.map((dropAt) => ({ dropAt }))
+  await open('dropped', { connections: drops(cut, cut, cut + 2, cut + 2) })
+  const dropped = await settled('dropped', ok)
   check(
     'a run that finishes while the connection keeps dropping loses no events',
     dropped.status === 'ok' && dropped.total === recorded.length && !dropped.looping && dropped.banner === null,
     JSON.stringify(dropped),
   )
 
-  await open('away', { connections: [{ dropAt: 5 }, { awayMs: 1000 }] })
-  const back = await settled('away', () => document.querySelector('#rhysis-state[data-run-status="ok"]') !== null)
+  await open('partial', {
+    outputs: [{ port: 'result', data: 'confirmed-output' }],
+    connections: drops(cut, cut, cut, cut),
+  })
+  const partial = await settled('partial', ok)
+  check(
+    'repeated empty reconnects show the confirmed outcome and flag missing results',
+    partial.status === 'ok' && partial.total === cut && !partial.looping &&
+      partial.nodes.gather === 'unknown' && partial.nodes.generator === 'ok' &&
+      partial.banner?.includes('incomplete'),
+    JSON.stringify(partial),
+  )
+  await page.click('.top-actions .tool-button')
+  await page.waitForSelector('.inspector')
+  check('partial history keeps the recorded output', await page.$eval('.inspector', (el) =>
+    el.textContent.includes('confirmed-output')))
+  server.addRun('partial', { status: 'ok' })
+  await Promise.all([page.waitForNavigation(), page.click('.viewer > .banner .link-button')])
+  await page.waitForFunction(ok)
+  check('reload recovers the missing events', (await state(page)).total === recorded.length && !(await banner()))
+
+  await open('away', { connections: [...drops(cut, cut), { awayMs: 1000 }] })
+  const back = await settled('away', ok)
   check(
     'a run that finishes while the server is unreachable loses no events',
     back.status === 'ok' && back.total === recorded.length && !back.looping && back.banner === null,
