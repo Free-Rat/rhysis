@@ -856,6 +856,7 @@ for _ in range(1500):
         record = directory / "run.json"
         record.touch()
         self.assert_refused(f"{record}: cannot read run record")
+        self.assert_refused("Keep its folder, or a retry starts the run again")
         self.assertEqual(record.read_bytes(), b"")
 
     def test_server_runs_are_top_level_and_parent_their_nested_runs(self):

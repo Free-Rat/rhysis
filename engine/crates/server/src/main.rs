@@ -777,7 +777,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         let path = entry.path().join("run.json");
         let mut record = read_value(path.clone()).await.map_err(|error| {
             format!(
-                "{}: cannot read run record; confirm its processes ended, then restore it or move its folder away: {}",
+                "{}: cannot read run record; confirm its processes ended, then restore it or replace it with a JSON object whose status is failed. Keep its folder, or a retry starts the run again: {}",
                 path.display(),
                 error.1
             )
