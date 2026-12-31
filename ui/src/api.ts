@@ -84,8 +84,8 @@ export async function fetchGraphBundle(graphId: string): Promise<Bundle> {
   return parseBundle(body)
 }
 
-export async function fetchRun(runId: string): Promise<RunSummary> {
-  const body = (await request(`/runs/${encodeURIComponent(runId)}`)) as Record<string, unknown>
+export async function fetchRun(runId: string, signal?: AbortSignal): Promise<RunSummary> {
+  const body = (await request(`/runs/${encodeURIComponent(runId)}`, { signal })) as Record<string, unknown>
   return {
     id: String(body.id ?? runId),
     graph: graphHashOf(body.graph),

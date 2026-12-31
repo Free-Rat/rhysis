@@ -29,6 +29,22 @@ export async function checkRunEnds({ browser, base, check, shot, state, example,
   const ok = () => document.querySelector('#rhysis-state[data-run-status="ok"]') !== null
   const crashShown = (text) => text?.startsWith('engine killed · Event history may be incomplete')
 
+  // The engine has finished, but the server has yet to commit the outputs.
+  await open('deep', { status: 'running' })
+  const reads = () => server.calls.filter((call) => call === 'GET /runs/deep').length
+  await page.waitForFunction(() => document.querySelector('#rhysis-state')?.dataset.runStatus === 'running')
+  for (let i = 0; i < 100 && reads() < 3; i++) await new Promise(resolve => setTimeout(resolve, 25))
+  const pending = await state(page)
+  check('engine success waits for the server record', reads() >= 3 && pending.status === 'running')
+  server.addRun('deep', { status: 'failed', outputs: [], error: 'cannot record outputs' })
+  const deep = await settled('deep', failed)
+  check(
+    'a recording failure preserves successful nodes and reports the server error',
+    deep.status === 'failed' && deep.nodes.gather === 'ok' && deep.total === recorded.length &&
+      deep.banner === 'cannot record outputs' && !deep.looping,
+    JSON.stringify(deep),
+  )
+
   await open('crashed', crashed)
   const late = await settled('crashed', failed)
   check(

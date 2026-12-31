@@ -631,7 +631,17 @@ async fn launch_run(
                                 match messages {
                                     Ok(messages) => {
                                         record.outputs = messages;
-                                        record.status = "ok".into();
+                                        // run.json nests outputs deeper than outputs.jsonl,
+                                        // which can exceed the parser's depth limit.
+                                        let bytes = serde_json::to_vec(&record).unwrap();
+                                        match serde_json::from_slice::<Value>(&bytes) {
+                                            Ok(_) => record.status = "ok".into(),
+                                            Err(e) => {
+                                                record.outputs.clear();
+                                                record.error =
+                                                    Some(format!("cannot record outputs: {e}"));
+                                            }
+                                        }
                                     }
                                     Err(e) => record.error = Some(e.to_string()),
                                 }
@@ -819,12 +829,35 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         tokio::fs::rename(temp, &catalog_path).await?;
         catalog_path
     };
-    // A request that was cut off before its run existed leaves its staging folder.
+    // A request that was cut off leaves its staging folder or the files of its check.
+    let is_check_file = |name: &str| {
+        let Some(rest) = name.strip_prefix("inputs-").or(name.strip_prefix("check-")) else {
+            return false;
+        };
+        let generated = |s: &str| {
+            uuid::Uuid::parse_str(s).is_ok_and(|id| {
+                id.get_version_num() == 4
+                    && id.get_variant() == uuid::Variant::RFC4122
+                    && id.to_string() == s
+            })
+        };
+        if let Some(id) = rest.strip_suffix(".json") {
+            return generated(id);
+        }
+        rest.strip_suffix(".tmp")
+            .and_then(|ids| ids.split_once('.'))
+            .is_some_and(|(id, temp)| generated(id) && generated(temp))
+    };
     let mut entries = tokio::fs::read_dir(&root).await?;
     while let Some(entry) = entries.next_entry().await? {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("run-") && name.ends_with(".tmp") {
             tokio::fs::remove_dir_all(entry.path()).await?;
+        } else if is_check_file(&name) {
+            let path = entry.path();
+            tokio::fs::remove_file(&path)
+                .await
+                .map_err(|error| format!("cannot remove {}: {error}", path.display()))?;
         }
     }
     // No scheduler survives a server restart; interrupted records must terminate SSE replay.
@@ -844,7 +877,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         let path = entry.path().join("run.json");
         let mut record = read_value(path.clone()).await.map_err(|error| {
             format!(
-                "{}: cannot read run record; confirm its processes ended, then restore it or move its folder away: {}",
+                "{}: cannot read run record; confirm its processes ended, then restore it or replace it with a JSON object whose status is failed. Keep its folder, or a retry starts the run again: {}",
                 path.display(),
                 error.1
             )

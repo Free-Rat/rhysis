@@ -732,7 +732,9 @@ for _ in range(1500):
     def test_engine_death_stops_node_and_detached_child_before_failure(self):
         run, pids = self.long_run()
         os.kill(pids[0], signal.SIGKILL)
-        self.assertEqual(self.wait_run(run)["status"], "failed")
+        record = self.wait_run(run)
+        self.assertEqual(record["status"], "failed")
+        self.assertIn(f"exit status: {128 + signal.SIGKILL}", record["error"])
         self.assert_stopped(pids)
         self.assert_next_run_is_clean(run)
 
@@ -840,6 +842,27 @@ for _ in range(1500):
                 self.assert_refused(f"{record}: cannot confirm termination")
                 self.assertEqual(record.read_text(), '{"status":"running"}')
 
+    def test_restart_removes_only_the_files_of_a_cut_off_check(self):
+        self.stop()
+        state, cut_off = self.root / "state", uuid.uuid4()
+        kept = {state / "inputs-for-demo.json", state / "check-list.txt"}
+        for prefix in ("inputs", "check"):
+            stem = f"{prefix}-{cut_off}"
+            (state / f"{stem}.json").touch()
+            (state / f"{stem}.{uuid.uuid4()}.tmp").touch()
+            kept.update(state / name for name in (
+                stem, f"{stem}.json.bak", f"{stem}.notes.tmp", f"{stem}.{uuid.uuid4()}.tmp.old",
+                f"{prefix}-{cut_off.hex}.json", f"{prefix}-{uuid.UUID(int=0)}.json",
+            ))
+        for path in kept:
+            path.touch()
+        self.start()
+        self.assertEqual({*state.glob("inputs-*"), *state.glob("check-*")}, kept)
+        self.stop()
+        folder = state / f"inputs-{cut_off}.json"
+        folder.mkdir()
+        self.assert_refused(f"cannot remove {folder}")
+
     def test_restart_requires_termination_evidence(self):
         self.stop()
         directory = self.root / "state" / "runs" / "interrupted"
@@ -856,6 +879,7 @@ for _ in range(1500):
         record = directory / "run.json"
         record.touch()
         self.assert_refused(f"{record}: cannot read run record")
+        self.assert_refused("Keep its folder, or a retry starts the run again")
         self.assertEqual(record.read_bytes(), b"")
 
     def test_server_runs_are_top_level_and_parent_their_nested_runs(self):
@@ -882,6 +906,29 @@ for _ in range(1500):
         self.assertFalse({'parent_run', 'parent_node'} & started.keys(), started)
         child = json.loads(log.read_text().splitlines()[0])
         self.assertEqual((child.get('parent_run'), child.get('parent_node')), (run['id'], 'generator'))
+
+    def test_outputs_too_deep_for_the_record_fail_the_run(self):
+        schema = self.root / 'any.json'
+        schema.write_text('{"$schema":"https://json-schema.org/draft/2020-12/schema"}')
+        interface = self.root / 'interface.json'
+        ports = {'value': {'schema': str(schema)}}
+        interface.write_text(json.dumps(
+            {'protocol': 1, 'execution': 'one-shot', 'inputs': ports, 'outputs': ports}))
+        source = self.root / 'deep-source'
+        source.write_text(f"#!{sys.executable}\nimport sys\nsys.stdin.readline()\n"
+                          """print('{"port":"value","data":' + '[' * 125 + ']' * 125 + '}')\n""")
+        source.chmod(0o755)
+        catalog = json.loads(Path(args.catalog).read_text())
+        catalog['generator'].update(executable=str(source), interface=str(interface), schemas=[str(schema)])
+        self.restart_with_catalog(catalog)
+        self.graph = {'version': 1, 'nodes': {'generator': {'package': 'generator'}}, 'edges': []}
+        graph = self.push()
+        _, reply = self.request('POST', f'/graphs/{graph}/runs', {'inputs': {'generator.value': 1}})
+        record = self.wait_run(reply['id'])
+        self.assertEqual((record['status'], record['outputs']), ('failed', []))
+        self.assertIn('cannot record outputs: recursion limit exceeded', record['error'])
+        self.restart_with_catalog(catalog)
+        self.assertEqual(self.request('GET', '/runs/' + reply['id']), (200, record))
 
     def test_large_inputs_use_files_and_required_inputs_rejected(self):
         schema=self.root/'schema.json'
