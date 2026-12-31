@@ -1,6 +1,6 @@
 //! Graph, catalog, interface and message types shared by the rhysis engine and tools.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -9,6 +9,16 @@ pub mod vm;
 pub use policy::Policy;
 use vm::object;
 pub use vm::VmSpec;
+
+/// Parses JSON in which no object repeats a key. Maps and `Value` would keep
+/// the last value and silently drop the first. The error names the path.
+pub fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    let tree: policy::json::Json = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if let Some(refused) = tree.refused_key() {
+        return Err(format!("${refused}"));
+    }
+    serde_json::from_slice(bytes).map_err(|e| e.to_string())
+}
 
 /// A node's package reference: a catalog name, or `{"name": ..., "hash": ...}`
 /// pinning that name to one catalog build. A bare name serializes as before,

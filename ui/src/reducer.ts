@@ -19,6 +19,7 @@ import {
   parsePayloadError,
   parsePayloadErrors,
 } from './types'
+import type { RunSummary } from './api'
 
 export type Transfer = {
   from: string
@@ -207,6 +208,33 @@ export function applyEvents(state: RunState, events: Event[], from = 0, to = eve
   return next
 }
 
+/**
+ * Settle a run whose log has no `run.finished`: its engine was killed, or the
+ * rest of the log never arrived. The record proves only the run's own status,
+ * error and outputs, so nodes without a result become `unknown`.
+ */
+export function endRun(
+  state: RunState,
+  record: Pick<RunSummary, 'status' | 'error' | 'outputs'>,
+): RunState {
+  if (isFinished(state)) return state
+  const nodes = Object.fromEntries(
+    Object.entries(state.nodes).map(([id, node]) => [
+      id,
+      node.status === 'running' || node.status === 'pending'
+        ? { ...node, status: 'unknown' as const }
+        : node,
+    ]),
+  )
+  return {
+    ...state,
+    status: record.status,
+    error: record.error,
+    outputs: record.outputs ?? state.outputs,
+    nodes,
+  }
+}
+
 /** Replay `events[0..cursor)` from an empty state for `graph`. */
 export function replay(graph: Document, events: Event[], cursor = events.length): RunState {
   return applyEvents(initialRunState(graph), events, 0, Math.max(0, Math.min(cursor, events.length)))
@@ -283,6 +311,7 @@ export function nodeStatusCounts(state: RunState): Record<NodeStatus | 'total', 
     ok: 0,
     failed: 0,
     skipped: 0,
+    unknown: 0,
   }
   for (const node of Object.values(state.nodes)) {
     counts[node.status]++

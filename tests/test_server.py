@@ -94,7 +94,7 @@ os.execv({args.shell!r}, [{args.shell!r}, *sys.argv[1:]])
     def request(self, method, path, body=None, headers=None):
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
         try:
-            connection.request(method, path, None if body is None else json.dumps(body),
+            connection.request(method, path, body if body is None or isinstance(body, str) else json.dumps(body),
                                headers or {'Content-Type': 'application/json'})
             response = connection.getresponse()
             content = response.read().decode()
@@ -126,6 +126,16 @@ os.execv({args.shell!r}, [{args.shell!r}, *sys.argv[1:]])
             self.assertTrue(os.path.isabs(engine), engine)
             uses.append((pid, runtime, command))
         return uses
+
+    def supervisor(self, pids):
+        status = Path(f"/proc/{pids[0]}/status").read_text()
+        return int(status.split("PPid:")[1].split()[0])
+
+    def kill_if_alive(self, pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 class Server(ServerClient):
@@ -555,16 +565,6 @@ for _ in range(1500):
         )
         self.assertNotEqual(second.returncode, 0)
         self.assertIn(reason, second.stderr)
-
-    def supervisor(self, pids):
-        status = Path(f"/proc/{pids[0]}/status").read_text()
-        return int(status.split("PPid:")[1].split()[0])
-
-    def kill_if_alive(self, pid):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
 
     def assert_stopped(self, pids):
         (self.root / "release").touch()
@@ -1101,8 +1101,45 @@ for _ in range(1500):
         self.assertTrue(node['error'])
 
 
+    def test_repeated_keys_are_refused_before_anything_is_stored(self):
+        # Written as text, because a dict cannot hold the repeats.
+        stored = self.push()
+        catalog = json.loads(Path(args.catalog).read_text())
+        packages = json.dumps({node['package']: {'storePath': '/'.join(
+            catalog[node['package']]['executable'].split('/')[:4])} for node in self.graph['nodes'].values()})
+        files = lambda: sorted(p for p in (self.root / 'state').rglob('*'))
+        before = files()
+        graph, square = json.dumps(self.graph), '"square": {"package": "square"}'
+        self.assertIn(square, graph)
+        node = graph.replace(square, f'{square}, {square}')
+        # serde_json would parse this string as the document.
+        raw = '$serde_json::private::RawValue'
+        hidden = json.dumps({raw: node})
+        good, twice = '{"generator.value": 2}', '{"generator.value": 1, "generator.value": 2}'
+        run = '/graphs/' + stored + '/runs'
+        name = str(uuid.uuid4())
+        for route, body, message in (
+            ('/graphs', node, '$.nodes.square: duplicate key'),
+            ('/graphs', f'{{"graph": {node}}}', '$.graph.nodes.square: duplicate key'),
+            ('/graphs', f'{{"graph": {graph}, "graph": {graph}}}', '$.graph: duplicate key'),
+            ('/graphs', hidden, f'$["{raw}"]: reserved key'),
+            ('/runs', f'{{"graph": {node}, "inputs": {good}, "packages": {packages}}}',
+             '$.graph.nodes.square: duplicate key'),
+            ('/runs', f'{{"graph": {graph}, "inputs": {twice}, "packages": {packages}}}',
+             '$.inputs["generator.value"]: duplicate key'),
+            (run, f'{{"id": "{name}", "inputs": {twice}}}', '$.inputs["generator.value"]: duplicate key'),
+            (run, f'{{"inputs": {{"generator.record": {{"a": [{{"b": 1, "b": 2}}]}}}}}}',
+             '$.inputs["generator.record"].a[0].b: duplicate key'),
+        ):
+            with self.subTest(route=route, message=message):
+                self.assertEqual(self.request('POST', route, body),
+                                 (422, {'errors': [{'error': 'invalid-document', 'message': message}]}))
+        self.assertEqual(files(), before)
+        self.assertFalse(self.shell_uses())
+
+
 @unittest.skipUnless(args.fixtures, 'requires Nix fixture graphs')
-class Restricted(ServerClient):
+class RestrictedClient(ServerClient):
     def rotate(self):
         self.password = secrets.token_hex(32)
         pair = ('operator:' + self.password).encode()
@@ -1113,13 +1150,16 @@ class Restricted(ServerClient):
     def request(self, method, path, body=None, headers=None):
         return super().request(method, path, body, self.headers if headers is None else headers)
 
-    def approve(self, fixture):
+    def approval(self, ref, fixture):
         path = args.fixtures / fixture
         encoded = json.dumps(json.loads(path.read_text()), sort_keys=True, separators=(',', ':'))
-        graph = hashlib.sha256(encoded.encode()).hexdigest()
-        self.deployment['graphs'] = [{'ref': 'demo', 'id': graph, 'path': str(path)}]
+        return {'ref': ref, 'id': hashlib.sha256(encoded.encode()).hexdigest(), 'path': str(path)}
+
+    def approve(self, fixture):
+        approval = self.approval('demo', fixture)
+        self.deployment['graphs'] = [approval]
         self.config.write_text(json.dumps(self.deployment))
-        return f'/graphs/{graph}/runs'
+        return f'/graphs/{approval["id"]}/runs'
 
     def start(self):
         if '--restricted' not in self.command:
@@ -1142,6 +1182,8 @@ with open(""")
             self.shell.write_text(script)
         super().start()
 
+
+class Restricted(RestrictedClient):
     def test_route_boundary(self):
         for path in ['/', '/assets/test.js', '/catalog', '/catalog/x', '/graphs/x/view',
                      '/runs/x/view', '/runs/x', '/runs/x/events', self.route[:-5]]:
@@ -1278,7 +1320,7 @@ os.execv(""")
         overlay = self.root / 'catalog.json'
         overlay.write_bytes(Path(args.catalog).read_bytes())
         refused(self.command + ['--catalog', str(overlay)])
-        for fixture in ['vm', 'node-vm', 'unpinned']:
+        for fixture in ['vm', 'node-vm', 'unpinned', 'repeated-node']:
             self.approve(fixture)
             refused(self.command)
         self.approve('a')
@@ -1296,6 +1338,384 @@ os.execv(""")
         self.verifier.unlink()
         refused(self.command)
         self.assertFalse(self.shell_uses())
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'requires Linux child subreaper')
+class ManagedChildren(RestrictedClient):
+    DENIED = (401, 403, 404)
+    REFUSED = (400, 403, 404, 409, 422)
+    BUSY = (409, 429, 503)
+
+    def setUp(self):
+        super().setUp()
+        self.stop()
+        self.command[self.command.index('--catalog') + 1] = str(args.fixtures / 'catalog.json')
+        names = ['parent', 'child', 'other']
+        graphs = [self.approval(name, name) for name in names]
+        self.parent, self.child, self.other = [graph['id'] for graph in graphs]
+        self.deployment.update(graphs=graphs, children={self.parent: [self.child]})
+        self.config.write_text(json.dumps(self.deployment))
+        path = Path(self.deployment['policy'])
+        policy = json.loads(path.read_text())
+        policy['triggers']['local']['graphs'] = names
+        policy['triggers']['local']['limits']['deadlineS'] = 60
+        path.write_text(json.dumps(policy))
+        self.start()
+
+    def launch(self, graph, body, token=None):
+        return self.request('POST', f'/graphs/{graph}/runs', body, token and self.bearer(token))
+
+    def bearer(self, token):
+        return {**self.headers, 'Authorization': 'Bearer ' + token}
+
+    def job(self, name='job'):
+        """Start a parent that waits for the file `start` before it does anything."""
+        folder = self.root / name
+        folder.mkdir()
+        child = {'id': str(uuid.uuid4()),
+                 'inputs': {'child.value': {'folder': str(folder), 'answer': name}}}
+        body = {'id': str(uuid.uuid4()), 'inputs': {'parent.value': {
+            'folder': str(folder), 'graph': self.child, 'run': child['id'], 'inputs': child['inputs']}}}
+        status, reply = self.launch(self.parent, body)
+        self.assertEqual(status, 200, reply)
+        return folder, body, child
+
+    def evidence(self, path, count=1):
+        """What each launch of a fixture node logged, once there are `count`."""
+        deadline = time.monotonic() + 10
+        while True:
+            text = path.read_text() if path.exists() else ''
+            if text.count('\n') >= count:
+                launches = [json.loads(line) for line in text.splitlines()]
+                self.assertEqual(len(launches), count)
+                return launches
+            self.assertLess(time.monotonic(), deadline, f'{path} never had {count} launches')
+            time.sleep(.01)
+
+    def attempt(self, folder, body, count=1):
+        """The newest parent attempt and its token."""
+        attempt = self.evidence(folder / 'parent.jsonl', count)[-1]
+        self.assertEqual(attempt['env']['RHYSIS_JOB_ID'], body['id'])
+        self.assertEqual(attempt['env']['RHYSIS_SERVER'], f'http://127.0.0.1:{self.port}')
+        path = Path(attempt['env']['RHYSIS_TOKEN_FILE'])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        token = path.read_text().strip()
+        self.assertTrue(token)
+        self.assertNotIn(token, json.dumps(attempt))
+        return attempt, token
+
+    def kill_parent(self, attempt, body):
+        os.kill(attempt['engine'], signal.SIGKILL)
+        self.assertEqual(self.wait_run(body['id'])['status'], 'failed')
+
+    def resume(self, body):
+        return {'id': str(uuid.uuid4()), 'inputs': body['inputs'], 'resume': body['id']}
+
+    def assert_denied(self, token, child):
+        run = '/runs/' + child['id']
+        self.assertIn(self.launch(self.child, child, token)[0], self.DENIED)
+        for path in (run, run + '/events'):
+            self.assertIn(self.request('GET', path, headers=self.bearer(token))[0], self.DENIED)
+
+    def assert_token_gone(self, attempt, token, child):
+        """Call this once every run ended, as it reads all files of the test."""
+        self.assert_denied(token, child)
+        path = Path(attempt['env']['RHYSIS_TOKEN_FILE'])
+        deadline = time.monotonic() + 5
+        while path.exists():
+            self.assertLess(time.monotonic(), deadline, 'the token file outlived its attempt')
+            time.sleep(.01)
+        for file in self.root.rglob('*'):
+            if file.is_file():
+                self.assertNotIn(token.encode(), file.read_bytes(), file)
+
+    def assert_returned(self, parent, child):
+        """The parent ended with the output of its child as its own output."""
+        record, result = self.wait_run(parent['id']), self.wait_run(child['id'])
+        self.assertEqual((record['status'], result['status']), ('ok', 'ok'), record)
+        self.assertEqual(record['outputs'][0]['port'], 'parent.value')
+        self.assertIn(result['outputs'], record['outputs'][0].values())
+        self.assertIn(child['inputs']['child.value']['answer'], json.dumps(result['outputs']))
+
+    def test_lost_replies_start_one_child_and_return_its_output(self):
+        folder, body, child = self.job()
+        attempt, token = self.attempt(folder, body)
+        (folder / 'start').touch()
+        [launch] = self.evidence(folder / 'child.jsonl')
+        self.assertFalse({'RHYSIS_TOKEN_FILE', 'RHYSIS_JOB_ID', 'RHYSIS_SERVER'} & launch['env'].keys())
+        self.assertNotIn(token, json.dumps(launch))
+        # The waiting parent leaves room for its child.
+        for run in (body, child):
+            self.assertEqual(self.request('GET', '/runs/' + run['id'])[1]['status'], 'running')
+        (folder / 'release').touch()
+        self.assert_returned(body, child)
+        _, events = self.request('GET', f'/runs/{body["id"]}/events')
+        for kind in ('run.started', 'run.finished'):
+            self.assertIn('child-event ' + kind, events)
+        self.assertEqual(self.launch(self.parent, body)[1]['id'], body['id'])
+        self.evidence(folder / 'child.jsonl')
+        self.assertEqual(len(self.shell_uses()), 2)
+        self.assert_token_gone(attempt, token, child)
+
+    def test_token_reaches_only_the_children_of_its_job(self):
+        folder, body, child = self.job()
+        folder2, body2, child2 = self.job('job2')
+        attempt, token = self.attempt(folder, body)
+        attempt2, token2 = self.attempt(folder2, body2)
+        self.assertNotEqual(token, token2)
+
+        for graph in (self.other, self.parent):
+            self.assertIn(self.launch(graph, child, token)[0], self.DENIED)
+        self.assertIn(self.launch(self.child, {'inputs': child['inputs']}, token)[0], self.REFUSED)
+        self.assertIn(self.launch(self.child, {**child, 'resume': body['id']}, token)[0], self.REFUSED)
+        # Naming a real parent is no authority.
+        self.assert_denied('0' * len(token), {**child, 'parent': body['id']})
+        headers = self.bearer(token)
+        for path in ('/', '/catalog', '/graphs/' + self.child, '/runs/' + body['id'],
+                     f'/runs/{body["id"]}/events', f'/runs/{child["id"]}/view', '/runs/' + child['id']):
+            self.assertIn(self.request('GET', path, headers=headers)[0], self.DENIED, path)
+        for path in ('/graphs', '/runs'):
+            self.assertIn(self.request('POST', path, {}, headers)[0], self.DENIED, path)
+        del headers['X-Rhysis-Client']
+        route = f'/graphs/{self.child}/runs'
+        self.assertIn(self.request('POST', route, child, headers)[0], self.DENIED)
+        self.assertEqual(len(self.shell_uses()), 2)
+
+        status, reply = self.launch(self.child, child, token)
+        self.assertEqual((status, reply['id']), (200, child['id']))
+        self.assertEqual(self.launch(self.child, child, token), (200, reply))
+        changed = copy.deepcopy(child)
+        changed['inputs']['child.value']['answer'] = 'changed'
+        self.assertEqual(self.launch(self.child, changed, token)[0], 409)
+        fresh = {**child, 'id': str(uuid.uuid4())}
+        self.assertIn(self.launch(self.child, fresh, token)[0], self.BUSY)
+        self.assertEqual(self.request('GET', '/runs/' + fresh['id'])[0], 404)
+        # The other job can neither see nor adopt this child.
+        run = '/runs/' + child['id']
+        for path in (run, run + '/events'):
+            self.assertIn(self.request('GET', path, headers=self.bearer(token2))[0], self.DENIED)
+        foreign = self.launch(self.child, child, token2)
+        self.assertIn(foreign[0], (*self.DENIED, 409))
+        self.assertEqual(self.launch(self.child, changed, token2), foreign)
+
+        for path in (folder, folder2):
+            (path / 'start').touch()
+            (path / 'release').touch()
+        self.assert_returned(body, child)
+        self.assert_returned(body2, child2)
+        self.assertEqual(len(self.shell_uses()), 4)
+        self.assert_token_gone(attempt, token, child)
+        self.assert_token_gone(attempt2, token2, child2)
+
+    def test_replacement_parent_reattaches_to_a_running_child(self):
+        folder, body, child = self.job()
+        attempt, token = self.attempt(folder, body)
+        (folder / 'start').touch()
+        [launch] = self.evidence(folder / 'child.jsonl')
+        again = self.resume(body)
+        self.assertIn(self.launch(self.parent, again)[0], self.REFUSED, 'the parent is still active')
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request('GET', f'/runs/{child["id"]}/events', headers=self.bearer(token))
+        stream = conn.getresponse()
+        self.assertEqual(stream.status, 200)
+        self.kill_parent(attempt, body)
+        stream.read()  # The old stream must end even though the child is still alive.
+        os.kill(launch['pid'], 0)
+        self.assertEqual(self.request('GET', '/runs/' + child['id'])[1]['status'], 'running')
+        self.assert_denied(token, child)
+
+        changed = copy.deepcopy(again)
+        changed['inputs']['parent.value']['run'] = str(uuid.uuid4())
+        for graph, refused in ((self.parent, {**again, 'resume': str(uuid.uuid4())}),
+                               (self.parent, {**again, 'resume': child['id']}),
+                               (self.parent, changed),
+                               (self.child, {**child, 'id': again['id'], 'resume': body['id']})):
+            self.assertIn(self.launch(graph, refused)[0], self.REFUSED, refused)
+        self.assertEqual(len(self.shell_uses()), 2)
+
+        status, reply = self.launch(self.parent, again)
+        self.assertEqual((status, reply['id']), (200, again['id']))
+        attempt2, token2 = self.attempt(folder, body, 2)
+        self.assertNotEqual(token, token2)
+        self.assertEqual(self.launch(self.parent, again), (200, reply))
+        self.assertEqual(self.launch(self.parent, body)[1]['id'], body['id'])
+        self.assert_denied(token, child)
+        (folder / 'release').touch()
+        self.assert_returned(again, child)
+        self.assertEqual(self.evidence(folder / 'child.jsonl'), [launch])
+        self.assertEqual(len(self.shell_uses()), 3)
+        self.assert_token_gone(attempt, token, child)
+        self.assert_token_gone(attempt2, token2, child)
+
+    def test_replacement_parent_reads_a_completed_child_after_restart(self):
+        folder, body, child = self.job()
+        attempt, token = self.attempt(folder, body)
+        (folder / 'start').touch()
+        self.evidence(folder / 'child.jsonl')
+        self.kill_parent(attempt, body)
+        (folder / 'release').touch()
+        result = self.wait_run(child['id'])
+        self.assertEqual(result['status'], 'ok', result)
+        self.stop()
+        self.start()
+        self.assert_denied(token, child)
+        again = self.resume(body)
+        self.assertEqual(self.launch(self.parent, again)[0], 200)
+        self.assert_returned(again, child)
+        self.assertEqual(self.wait_run(child['id']), result)
+        self.evidence(folder / 'child.jsonl')
+        self.assertEqual(len(self.shell_uses()), 3)
+
+    def test_child_lost_with_the_server_is_not_started_again(self):
+        folder, body, child = self.job()
+        attempt, token = self.attempt(folder, body)
+        (folder / 'start').touch()
+        [launch] = self.evidence(folder / 'child.jsonl')
+        supervisors = [self.supervisor([run['engine']]) for run in (attempt, launch)]
+        self.process.kill()
+        self.process.wait(timeout=5)
+        deadline = time.monotonic() + 10
+        while any(Path(f'/proc/{pid}/fd/0').exists() for pid in supervisors):
+            self.assertLess(time.monotonic(), deadline, 'cleanup never finished')
+            time.sleep(.01)
+        self.start()
+        for run in (body, child):
+            record = self.wait_run(run['id'])
+            self.assertEqual(record['status'], 'failed')
+            self.assertIn('External effects are unknown', record['error'])
+        self.assertEqual(len(self.shell_uses()), 2, 'a restart must not resume by itself')
+        self.assert_denied(token, child)
+        again = self.resume(body)
+        self.assertEqual(self.launch(self.parent, again)[0], 200)
+        record = self.wait_run(again['id'])
+        self.assertEqual((record['status'], record['outputs']), ('failed', []))
+        self.assertEqual(self.evidence(folder / 'child.jsonl'), [launch])
+        self.assertEqual(len(self.shell_uses()), 3)
+
+    def test_only_one_concurrent_child_claim_wins(self):
+        folder, body, child = self.job()
+        attempt, token = self.attempt(folder, body)
+        other = {**child, 'id': str(uuid.uuid4())}
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda req: self.launch(self.child, req, token), (child, other)))
+        self.assertEqual(sorted(status for status, _ in replies), [200, 409])
+        self.evidence(folder / 'child.jsonl')
+        (folder / 'release').touch()
+        winner = next(reply['id'] for status, reply in replies if status == 200)
+        self.assertEqual(self.wait_run(winner)['status'], 'ok')
+        self.kill_parent(attempt, body)
+        self.assertEqual(len(self.shell_uses()), 2)
+
+    def test_failed_child_record_write_reports_uncertainty(self):
+        folder, body, child = self.job()
+        attempt, token = self.attempt(folder, body)
+        self.assertEqual(self.launch(self.child, child, token)[0], 200)
+        self.evidence(folder / 'child.jsonl')
+        run = '/runs/' + child['id']
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request('GET', run + '/events', headers=self.bearer(token))
+        stream = conn.getresponse()
+        self.assertEqual(stream.status, 200)
+        # Keep the engine's open descriptors but force the final rename to fail.
+        record = self.root / 'state/runs' / child['id'] / 'run.json'
+        record.rename(record.with_suffix('.saved'))
+        self.assertNotEqual(self.launch(self.child, child, token)[0], 200)
+        record.mkdir()
+        (folder / 'release').touch()
+        stream.read()
+        record.rmdir()
+        record.with_suffix('.saved').rename(record)
+        self.assertEqual(self.request('GET', run, headers=self.bearer(token))[0], 503)
+        self.assertEqual(self.launch(self.child, child, token)[0], 503)
+        status, events = self.request('GET', run + '/events')
+        self.assertEqual(status, 200)
+        self.assertIn('run.started', events)
+        self.assertEqual(len(self.shell_uses()), 2)
+        self.assertIn(self.launch(self.child, {**child, 'id': str(uuid.uuid4())}, token)[0], self.BUSY)
+        self.kill_parent(attempt, body)
+
+    def test_uncertain_cleanup_blocks_a_replacement(self):
+        folder, body, _ = self.job()
+        attempt, _ = self.attempt(folder, body)
+        for pid in (attempt['engine'], attempt['pid']):
+            self.addCleanup(self.kill_if_alive, pid)
+        supervisor = self.supervisor([attempt['engine']])
+        os.kill(supervisor, signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while Path(f'/proc/{supervisor}').exists():
+            self.assertLess(time.monotonic(), deadline, 'server never reaped the supervisor')
+            time.sleep(.01)
+        for _ in range(20):
+            self.assertIn(self.launch(self.parent, self.resume(body))[0], (409, 503))
+            time.sleep(.01)
+        _, record = self.request('GET', '/runs/' + body['id'])
+        self.assertNotIn(record['status'], ('ok', 'failed'))
+        self.assertEqual(len(self.shell_uses()), 1)
+
+    def test_a_delayed_request_cannot_outlive_its_attempt(self):
+        # Pause after authentication and the initial decision, before commit.
+        self.stop()
+        gate = self.root / 'check-gate'
+        gate.write_text(f"""#!{sys.executable}
+import os, sys, time
+from pathlib import Path
+root = Path({str(self.root)!r})
+if sys.argv[1] == 'check' and sys.argv[2] == {str(args.fixtures / 'child')!r} and '--inputs' in sys.argv:
+    (root / 'checking').touch()
+    for _ in range(1000):
+        if (root / 'go').exists():
+            break
+        time.sleep(.01)
+    else:
+        sys.exit(1)
+os.execv({args.engine!r}, [{args.engine!r}, *sys.argv[1:]])
+""")
+        gate.chmod(0o700)
+        self.command[self.command.index('--engine') + 1] = str(gate)
+        self.start()
+        folder, body, child = self.job()
+        attempt, token = self.attempt(folder, body)
+        late = {**child, 'id': str(uuid.uuid4())}
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            delayed = pool.submit(self.launch, self.child, late, token)
+            deadline = time.monotonic() + 5
+            while not (self.root / 'checking').exists():
+                self.assertLess(time.monotonic(), deadline, 'child validation never started')
+                time.sleep(.01)
+            self.kill_parent(attempt, body)
+            again = self.resume(body)
+            self.assertEqual(self.launch(self.parent, again)[0], 200)
+            self.attempt(folder, body, 2)
+            (self.root / 'go').touch()
+            self.assertEqual(delayed.result()[0], 401)
+        self.assertEqual(self.request('GET', '/runs/' + late['id'])[0], 404)
+        (folder / 'start').touch()
+        (folder / 'release').touch()
+        self.assert_returned(again, child)
+        self.evidence(folder / 'child.jsonl')
+
+    def test_duplicate_parent_is_refused_at_startup(self):
+        self.stop()
+        # Both entries are valid alone. Keeping the last would silently grant access.
+        children = f'{{"{self.parent}": [], "{self.parent}": ["{self.child}"]}}'
+        config = json.dumps(self.deployment)
+        self.config.write_text(config.replace(json.dumps(self.deployment["children"]), children))
+        result = subprocess.run(self.command, env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"$.children.{self.parent}: duplicate key", result.stderr)
+
+    def test_invalid_children_are_refused_at_startup(self):
+        self.stop()
+        for children in ({'0' * 64: [self.child]}, {self.parent: ['0' * 64]},
+                         {self.parent: [self.parent]},
+                         {self.parent: [self.child], self.child: [self.other]}):
+            with self.subTest(children=children):
+                self.deployment['children'] = children
+                self.config.write_text(json.dumps(self.deployment))
+                result = subprocess.run(self.command, env=self.env, capture_output=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == '__main__':

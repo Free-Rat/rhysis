@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyEvent,
   applyEvents,
+  endRun,
   initialRunState,
   isFinished,
   nextStep,
@@ -52,6 +53,69 @@ describe('initialRunState', () => {
     expect(state.cursor).toBe(0)
     expect(state.wave).toEqual([])
     expect(state.waveIndex).toBe(0)
+  })
+})
+
+describe('endRun', () => {
+  const record = { status: 'failed' as const, error: 'engine killed' }
+
+  const outputs = [{ port: 'figlet.text', data: 'art' }]
+  // The log is cut while gather runs.
+  const cut = events.findIndex((event) => event.type === 'node.started' && event.node === 'gather')
+  const partial = replay(bundle.graph, events, cut + 1)
+
+  it('keeps the crash error and marks the nodes without a result unknown', () => {
+    const state = endRun(partial, record)
+    expect(state).toMatchObject({ status: 'failed', error: 'engine killed' })
+    expect(state.nodes.gather.status).toBe('unknown')
+    expect(state.nodes.generator.status).toBe('ok')
+    expect(state.nodes.figlet.status).toBe('unknown')
+    expect(nodeStatusCounts(state)).toMatchObject({ pending: 0, running: 0, ok: 3, failed: 0, unknown: 4 })
+  })
+
+  it('takes a successful status and the outputs from the record', () => {
+    const state = endRun(partial, { status: 'ok', outputs })
+    expect(state.status).toBe('ok')
+    expect(state.error).toBeUndefined()
+    expect(state.outputs).toEqual(outputs)
+    expect(state.nodes.gather.status).toBe('unknown')
+  })
+
+  it('keeps the outputs it has when the record has none', () => {
+    expect(endRun({ ...partial, outputs }, record).outputs).toEqual(outputs)
+  })
+
+  it('invents no error for unknown nodes and keeps their logs and start', () => {
+    const logged = applyEvent(partial, { ...base, type: 'node.log', node: 'gather', line: 'one' })
+    const state = endRun(logged, record)
+    expect(state.nodes.gather).toEqual({ ...logged.nodes.gather, status: 'unknown' })
+    expect(state.nodes.gather.logs).toContain('one')
+    expect(state.nodes.gather.startedAt).toBeDefined()
+    for (const node of Object.values(state.nodes)) expect(node.error).toBeUndefined()
+  })
+
+  it('preserves known results, including a genuine failure', () => {
+    let known = applyEvent(partial, {
+      ...base,
+      type: 'node.finished',
+      node: 'gather',
+      status: 'failed',
+      exit_code: 2,
+      error: 'boom',
+    })
+    known = applyEvent(known, { ...base, type: 'node.skipped', node: 'cowsay', reason: 'not selected' })
+    const state = endRun(known, record)
+    for (const id of ['generator', 'square', 'double', 'gather', 'cowsay']) {
+      expect(state.nodes[id]).toEqual(known.nodes[id])
+    }
+    expect(state.nodes.gather).toMatchObject({ status: 'failed', error: 'boom', exitCode: 2 })
+    expect(state.nodes.cowsay.status).toBe('skipped')
+    expect(state.nodes.figlet.status).toBe('unknown')
+  })
+
+  it('leaves a run that logged its own end alone', () => {
+    const state = replay(bundle.graph, events)
+    expect(endRun(state, record)).toBe(state)
   })
 })
 
@@ -338,6 +402,6 @@ describe('SSE log bookkeeping', () => {
 describe('counts', () => {
   it('counts statuses across the demo run', () => {
     const counts = nodeStatusCounts(replay(bundle.graph, events))
-    expect(counts).toEqual({ total: 7, pending: 0, running: 0, ok: 6, failed: 0, skipped: 1 })
+    expect(counts).toEqual({ total: 7, pending: 0, running: 0, ok: 6, failed: 0, skipped: 1, unknown: 0 })
   })
 })

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { fetchRun, type RunSummary as RunRecord } from '../api'
 import { GraphCanvas } from '../components/GraphCanvas'
 import { Inspector } from '../components/Inspector'
 import { Legend } from '../components/Legend'
@@ -6,7 +7,7 @@ import { RunSummary } from '../components/RunSummary'
 import { ReplayBar } from '../components/ReplayBar'
 import { type Selection, buildFlowElements } from '../flow'
 import { layoutGraph, parseLayoutSidecar, type Positions } from '../layout'
-import { nextStep, nextTick, replay, upsertEvent, type RunState } from '../reducer'
+import { endRun, nextStep, nextTick, replay, upsertEvent, type RunState } from '../reducer'
 import { openRunEvents } from '../sse'
 import { type Bundle, type Event, isInvalidVm } from '../types'
 import { GRAPH_VM_HEADING_ID, isPrivileged, vmSize } from '../vm'
@@ -23,6 +24,9 @@ export type ViewerProps = {
   banner?: { kind: 'info' | 'error'; text: string } | null
   onOpenOther?: () => void
 }
+
+const HISTORY_NOTICE =
+  'Event history may be incomplete. Nodes without a result are marked unknown.'
 
 function verdict(status: string): string {
   const words: Record<string, string> = { ok: "Succeeded", failed: "Failed", running: "Running", idle: "Not run" }
@@ -58,6 +62,7 @@ export function Viewer({
   const [sidecarName, setSidecarName] = useState<string | null>(null)
   const [flash, setFlash] = useState<ReadonlySet<string>>(new Set())
   const [liveError, setLiveError] = useState<string | null>(null)
+  const [ended, setEnded] = useState<RunRecord | null>(null)
   const [panelOpen, setPanelOpen] = useState(false)
   const layoutInput = useRef<HTMLInputElement>(null)
   const startedRef = useRef(false)
@@ -87,7 +92,10 @@ export function Viewer({
     if (selection) setPanelOpen(true)
   }, [selection])
 
-  const run: RunState = useMemo(() => replay(bundle.graph, events, cursor), [bundle, events, cursor])
+  const run: RunState = useMemo(() => {
+    const state = replay(bundle.graph, events, cursor)
+    return ended && cursor === events.length ? endRun(state, ended) : state
+  }, [bundle, events, cursor, ended])
   const elements = useMemo(
     () => buildFlowElements(bundle, run, positions, selection, flash),
     [bundle, run, positions, selection, flash],
@@ -114,30 +122,47 @@ export function Viewer({
   }, [bundle, sidecar])
 
   // Live run: one SSE stream, folded through the same reducer as replay.
-  const sawRunFinished = useRef(false)
   useEffect(() => {
     if (!liveRunId) return
-    sawRunFinished.current = false
+    let record: RunRecord | null = null
+    let openedAfterEnd = false
+    let empty = 0
     const source = openRunEvents(
       liveRunId,
       (event, offset) => {
-        setLiveError(null)
-        if (event.type === 'run.finished') {
-          sawRunFinished.current = true
-          source.close()
-        }
+        openedAfterEnd = false
+        empty = 0
+        if (event.type === 'run.finished') source.close()
         setEvents((previous) => upsertEvent(previous, event, offset))
       },
-      () => {
-        // The server closes a finished stream after replaying the log; that is
-        // not an error, only a disconnect mid-run is.
-        if (sawRunFinished.current) {
+      (reconnecting) => {
+        // A killed engine logs no `run.finished`. Allow one empty reconnect
+        // after the run ends, since the connection itself may have dropped.
+        if (openedAfterEnd && reconnecting) empty++
+        openedAfterEnd = false
+        if (reconnecting && empty >= 2) {
           source.close()
+          setEnded(record)
           return
         }
-        setLiveError('Live connection lost; reconnecting from the last event…')
+        setLiveError(
+          reconnecting
+            ? 'Live connection lost; reconnecting from the last event…'
+            : 'The server refused the live connection. Reload the page to try again.',
+        )
+        if (record) return
+        fetchRun(liveRunId).then(
+          (next) => {
+            if (next.status !== 'running') record = next
+          },
+          () => {}, // The server is away; the next lost connection asks again.
+        )
       },
     )
+    source.onopen = () => {
+      setLiveError(null)
+      openedAfterEnd = record !== null
+    }
     return () => source.close()
   }, [liveRunId])
 
@@ -269,6 +294,7 @@ export function Viewer({
     }
   }
 
+  const errorText = liveError ?? ended?.error ?? (banner?.kind === 'error' ? banner.text : null)
   const lastEvent = cursor > 0 ? events[cursor - 1] : undefined
   const nodeStatusMap = Object.fromEntries(
     Object.entries(run.nodes).map(([id, state]) => [id, state.status]),
@@ -361,8 +387,16 @@ export function Viewer({
         </div>
       </header>
 
-      {banner && banner.kind === "error" ? <div className="banner error">{banner.text}</div> : null}
-      {liveError ? <div className="banner error">{liveError}</div> : null}
+      {ended ? (
+        <div className={`banner ${errorText || ended.status === 'failed' ? 'error' : 'info'}`}>
+          {errorText && `${errorText} · `}{HISTORY_NOTICE}{' '}
+          <button type="button" className="link-button" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+        </div>
+      ) : errorText ? (
+        <div className="banner error">{errorText}</div>
+      ) : null}
 
       <div className={`viewer-body ${panelOpen ? "panel-open" : ""}`}>
         <main className="canvas-wrap">

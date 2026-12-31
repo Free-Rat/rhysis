@@ -10,7 +10,11 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use super::PolicyError;
 use crate::vm::is_name;
 
-pub(super) enum Json {
+/// `Value` replaces an object that starts with this key by the JSON text in its
+/// string, where a repeat would stay hidden.
+const RAW_VALUE: &str = "$serde_json::private::RawValue";
+
+pub(crate) enum Json {
     Null,
     Bool,
     Int(i128),
@@ -26,6 +30,31 @@ impl Json {
     pub fn keys(&self) -> Option<BTreeSet<&str>> {
         match self {
             Json::Object(entries) => Some(entries.iter().map(|(key, _)| key.as_str()).collect()),
+            _ => None,
+        }
+    }
+
+    /// The path of the first key that a parse into other types would lose, and
+    /// what is wrong with it.
+    pub fn refused_key(&self) -> Option<String> {
+        match self {
+            Json::Object(entries) => {
+                let mut seen = BTreeSet::new();
+                entries.iter().find_map(|(key, value)| {
+                    let rest = if key == RAW_VALUE {
+                        ": reserved key".into()
+                    } else if !seen.insert(key) {
+                        ": duplicate key".into()
+                    } else {
+                        value.refused_key()?
+                    };
+                    Some(field("", key) + &rest)
+                })
+            }
+            Json::Array(items) => items
+                .iter()
+                .enumerate()
+                .find_map(|(i, item)| Some(index("", i) + &item.refused_key()?)),
             _ => None,
         }
     }
@@ -282,5 +311,47 @@ impl Check {
             }
         }
         ok.then_some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::parse_json;
+    use serde_json::Value;
+
+    #[test]
+    fn a_lost_key_is_named_by_its_path() {
+        for (json, error) in [
+            (r#"{"a": 1, "a": 1}"#, "$.a: duplicate key"),
+            (r#"{"a": 1, "\u0061": 2}"#, "$.a: duplicate key"),
+            (
+                r#"{"nodes": {"a.b": 1, "c": 2, "a.b": 3}}"#,
+                r#"$.nodes["a.b"]: duplicate key"#,
+            ),
+            (
+                r#"[{"x": 1}, {"x": [{"y": 1, "y": 2}]}]"#,
+                "$[1].x[0].y: duplicate key",
+            ),
+            (
+                r#"{"x": {"$serde_json::private::RawValue": "{\"a\": 1, \"a\": 2}"}}"#,
+                r#"$.x["$serde_json::private::RawValue"]: reserved key"#,
+            ),
+        ] {
+            assert_eq!(parse_json::<Value>(json.as_bytes()).unwrap_err(), error);
+        }
+        let json = r#"[{"a": {"a": 1}}, {"a": 2}]"#;
+        assert!(parse_json::<Value>(json.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn malformed_json_fails_as_in_serde_json() {
+        let nested = |depth| "[".repeat(depth) + &"]".repeat(depth);
+        assert!(parse_json::<Value>(nested(127).as_bytes()).is_ok());
+        for json in [&nested(128), "", "{} {}", "1e400", r#""\ud800""#, "[1,]"] {
+            assert_eq!(
+                parse_json::<Value>(json.as_bytes()).unwrap_err(),
+                serde_json::from_str::<Value>(json).unwrap_err().to_string()
+            );
+        }
     }
 }

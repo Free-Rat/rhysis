@@ -12,7 +12,7 @@ export type EventHandler = (event: Event, offset: number) => void
 export function openRunEvents(
   runId: string,
   onEvent: EventHandler,
-  onError?: () => void,
+  onError: (reconnecting: boolean) => void,
 ): EventSource {
   const source = new EventSource(`/runs/${encodeURIComponent(runId)}/events`)
   source.onmessage = (message) => {
@@ -26,6 +26,7 @@ export function openRunEvents(
     const offset = message.lastEventId === '' ? -1 : Number.parseInt(message.lastEventId, 10)
     onEvent(payload, Number.isFinite(offset) ? offset : -1)
   }
-  if (onError) source.onerror = () => onError()
+  // The browser gives up when the server refuses the stream, e.g. with a 401.
+  source.onerror = () => onError(source.readyState !== EventSource.CLOSED)
   return source
 }
