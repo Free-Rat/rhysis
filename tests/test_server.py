@@ -1911,6 +1911,25 @@ os.execv("""))
         self.assert_cancelled(body, [body, child], [attempt, launch])
         self.assertEqual(len(self.shell_uses()), 2)
 
+    @unittest.skipUnless(sys.platform == 'linux' and len(MACHINE) == 32, 'requires a Linux machine ID')
+    def test_cancel_survives_a_change_of_boot(self):
+        _, body, child, attempt, launch, _ = self.running_job()
+        self.assertEqual(self.cancellation(body, 'POST'), (202, 'stopping'))
+        self.assert_cancelled(body, [body, child], [attempt, launch])
+        self.stop()
+        # Reconstruct a power loss before either run recorded its end.
+        for run in (body, child):
+            directory = self.root / 'state/runs' / run['id']
+            (directory / 'stopped').unlink()
+            path = directory / 'run.json'
+            record = json.loads(path.read_text())
+            record.update(status='running', error=None)
+            path.write_text(json.dumps(record))
+            (directory / 'boot.json').write_text(json.dumps({'machine': MACHINE, 'boot': str(uuid.uuid4())}))
+        self.start()
+        self.assert_cancelled(body, [body, child], [attempt, launch])
+        self.assertEqual(len(self.shell_uses()), 2)
+
     def test_invalid_marker_cannot_acknowledge_cancellation(self):
         folder, body, _ = self.job()
         attempt, _ = self.attempt(folder, body)

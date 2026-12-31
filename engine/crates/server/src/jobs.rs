@@ -308,13 +308,15 @@ pub async fn cancel(
     // and every launch is either visible here or sees the marker.
     let (jobs, job) = find(&app, &id).await?;
     let dir = app.root.join("runs").join(&job);
-    match fs::File::create_new(dir.join(CANCEL_FILE)) {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && is_cancelled(&app, &job)? => {}
-        result => {
-            result.map_err(internal)?.sync_all().map_err(internal)?;
+    let path = dir.join(CANCEL_FILE);
+    let file = match fs::File::create_new(&path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && is_cancelled(&app, &job)? => {
+            fs::File::open(path)
         }
-    }
+        result => result,
+    };
     // Also on a repeat, which must not hide that an earlier flush failed.
+    file.and_then(|file| file.sync_all()).map_err(internal)?;
     supervision::sync_dir(&dir).map_err(internal)?;
     // The supervisor may not have flushed the initial run's rename yet.
     supervision::sync_dir(&app.root.join("runs")).map_err(internal)?;
