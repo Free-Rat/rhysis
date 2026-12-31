@@ -845,9 +845,15 @@ for _ in range(1500):
     def test_restart_removes_only_the_files_of_a_cut_off_check(self):
         self.stop()
         state, cut_off = self.root / "state", uuid.uuid4()
-        for name in (f"inputs-{cut_off}.json", f"inputs-{cut_off}.{uuid.uuid4()}.tmp", f"check-{cut_off}.json"):
-            (state / name).touch()
         kept = {state / "inputs-for-demo.json", state / "check-list.txt"}
+        for prefix in ("inputs", "check"):
+            stem = f"{prefix}-{cut_off}"
+            (state / f"{stem}.json").touch()
+            (state / f"{stem}.{uuid.uuid4()}.tmp").touch()
+            kept.update(state / name for name in (
+                stem, f"{stem}.json.bak", f"{stem}.notes.tmp", f"{stem}.{uuid.uuid4()}.tmp.old",
+                f"{prefix}-{cut_off.hex}.json", f"{prefix}-{uuid.UUID(int=0)}.json",
+            ))
         for path in kept:
             path.touch()
         self.start()

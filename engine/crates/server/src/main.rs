@@ -831,10 +831,22 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     };
     // A request that was cut off leaves its staging folder or the files of its check.
     let is_check_file = |name: &str| {
-        name.strip_prefix("inputs-")
-            .or(name.strip_prefix("check-"))
-            .and_then(|rest| rest.get(..36))
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        let Some(rest) = name.strip_prefix("inputs-").or(name.strip_prefix("check-")) else {
+            return false;
+        };
+        let generated = |s: &str| {
+            uuid::Uuid::parse_str(s).is_ok_and(|id| {
+                id.get_version_num() == 4
+                    && id.get_variant() == uuid::Variant::RFC4122
+                    && id.to_string() == s
+            })
+        };
+        if let Some(id) = rest.strip_suffix(".json") {
+            return generated(id);
+        }
+        rest.strip_suffix(".tmp")
+            .and_then(|ids| ids.split_once('.'))
+            .is_some_and(|(id, temp)| generated(id) && generated(temp))
     };
     let mut entries = tokio::fs::read_dir(&root).await?;
     while let Some(entry) = entries.next_entry().await? {
