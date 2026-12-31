@@ -85,6 +85,16 @@ pub fn dispatch() -> io::Result<()> {
     if !alive() {
         return Err(io::Error::other("server exited before launch"));
     }
+    // A marker that cannot be checked counts as a cancellation.
+    let marker = super::jobs::watched_marker(run)?;
+    let cancelled = || {
+        marker
+            .as_ref()
+            .is_some_and(|marker| super::jobs::requested(marker).unwrap_or(true))
+    };
+    if cancelled() {
+        return Err(io::Error::other("job cancelled before launch"));
+    }
     // A supervisor crash during execution leaves no proof. Do not recover
     // such a run just because its lock was released.
     fs::remove_file(&stopped)?;
@@ -96,7 +106,7 @@ pub fn dispatch() -> io::Result<()> {
         })
     });
     let status = match spawned {
-        Ok(mut child) => Ok(supervise(&mut child, alive)?),
+        Ok(mut child) => Ok(supervise(&mut child, || alive() && !cancelled())?),
         Err(error) => Err(error),
     };
     File::create_new(stopped)?;

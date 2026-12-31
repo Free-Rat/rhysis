@@ -1443,6 +1443,78 @@ class ManagedChildren(RestrictedClient):
         self.assertIn(result['outputs'], record['outputs'][0].values())
         self.assertIn(child['inputs']['child.value']['answer'], json.dumps(result['outputs']))
 
+    def wait_until(self, ready, message):
+        deadline = time.monotonic() + 10
+        while not ready():
+            self.assertLess(time.monotonic(), deadline, message)
+            time.sleep(.01)
+
+    def gate_checks(self, fixture):
+        """Hold the launches of a fixture in their check while the returned file exists."""
+        self.stop()
+        gate, hold = self.root / 'check-gate', self.root / 'hold'
+        gate.write_text(f"""#!{sys.executable}
+import os, sys, time
+from pathlib import Path
+hold = Path({str(hold)!r})
+if (sys.argv[1] == 'check' and sys.argv[2] == {str(args.fixtures / fixture)!r}
+        and '--inputs' in sys.argv and hold.exists()):
+    hold.with_name('checking').touch()
+    for _ in range(1000):
+        if not hold.exists():
+            break
+        time.sleep(.01)
+    else:
+        sys.exit(1)
+os.execv({args.engine!r}, [{args.engine!r}, *sys.argv[1:]])
+""")
+        gate.chmod(0o700)
+        self.command[self.command.index('--engine') + 1] = str(gate)
+        self.start()
+        return hold
+
+    def running_job(self, name='job'):
+        """A job whose child waits for `release`, what both launches logged, and the token."""
+        folder, body, child = self.job(name)
+        attempt, token = self.attempt(folder, body)
+        (folder / 'start').touch()
+        [launch] = self.evidence(folder / 'child.jsonl')
+        for run in (attempt, launch):
+            self.addCleanup(self.kill_if_alive, run['engine'])
+            self.addCleanup(self.kill_if_alive, run['pid'])
+        return folder, body, child, attempt, launch, token
+
+    def cancellation(self, body, method='GET'):
+        """Ask for the cancellation of a job, or request it with POST."""
+        path = f'/jobs/{body["id"]}' + ('/cancel' if method == 'POST' else '')
+        status, reply = self.request(method, path)
+        self.assertIsInstance(reply, dict, (status, reply))
+        self.assertEqual(reply, {'job': body['id'], 'status': reply.get('status')}, status)
+        return status, reply['status']
+
+    def assert_cancelled(self, body, stopped, launches):
+        """The job settles with no process left, `stopped` runs failed and no way to go on."""
+        uses = self.shell_uses()
+        self.wait_until(lambda: self.cancellation(body)[1] != 'stopping', 'the job never settled')
+        for launch in launches:
+            for pid in (launch['engine'], launch['pid']):
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+        self.assertEqual(self.cancellation(body), (200, 'cancelled'))
+        for run in stopped:
+            _, record = self.request('GET', '/runs/' + run['id'])
+            self.assertEqual((record['status'], record['outputs']), ('failed', []), record)
+            self.assertTrue(record['error'].startswith('operator requested job cancellation'), record)
+        for _ in range(2):
+            self.assertEqual(self.cancellation(body, 'POST'), (200, 'cancelled'))
+        again = self.resume(body)
+        status, reply = self.launch(self.parent, again)
+        self.assertEqual((status, reply['errors'][0]['error']), (409, 'job-cancelled'))
+        self.assertEqual(self.request('GET', '/runs/' + again['id'])[0], 404)
+        status, reply = self.launch(self.parent, body)
+        self.assertEqual((status, reply['id']), (200, body['id']))
+        self.assertEqual(self.shell_uses(), uses)
+
     def test_lost_replies_start_one_child_and_return_its_output(self):
         folder, body, child = self.job()
         attempt, token = self.attempt(folder, body)
@@ -1662,45 +1734,243 @@ class ManagedChildren(RestrictedClient):
 
     def test_a_delayed_request_cannot_outlive_its_attempt(self):
         # Pause after authentication and the initial decision, before commit.
-        self.stop()
-        gate = self.root / 'check-gate'
-        gate.write_text(f"""#!{sys.executable}
-import os, sys, time
-from pathlib import Path
-root = Path({str(self.root)!r})
-if sys.argv[1] == 'check' and sys.argv[2] == {str(args.fixtures / 'child')!r} and '--inputs' in sys.argv:
-    (root / 'checking').touch()
-    for _ in range(1000):
-        if (root / 'go').exists():
-            break
-        time.sleep(.01)
-    else:
-        sys.exit(1)
-os.execv({args.engine!r}, [{args.engine!r}, *sys.argv[1:]])
-""")
-        gate.chmod(0o700)
-        self.command[self.command.index('--engine') + 1] = str(gate)
-        self.start()
+        hold = self.gate_checks('child')
         folder, body, child = self.job()
         attempt, token = self.attempt(folder, body)
         late = {**child, 'id': str(uuid.uuid4())}
+        hold.touch()
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             delayed = pool.submit(self.launch, self.child, late, token)
-            deadline = time.monotonic() + 5
-            while not (self.root / 'checking').exists():
-                self.assertLess(time.monotonic(), deadline, 'child validation never started')
-                time.sleep(.01)
+            self.wait_until((self.root / 'checking').exists, 'child validation never started')
             self.kill_parent(attempt, body)
             again = self.resume(body)
             self.assertEqual(self.launch(self.parent, again)[0], 200)
             self.attempt(folder, body, 2)
-            (self.root / 'go').touch()
+            hold.unlink()
             self.assertEqual(delayed.result()[0], 401)
         self.assertEqual(self.request('GET', '/runs/' + late['id'])[0], 404)
         (folder / 'start').touch()
         (folder / 'release').touch()
         self.assert_returned(again, child)
         self.evidence(folder / 'child.jsonl')
+
+    def test_cancel_stops_every_process_of_a_job(self):
+        # Each engine also gets a descendant that left its group and ignores signals.
+        log, stubborn = self.root / 'stubborn.jsonl', self.root / 'stubborn.py'
+        stubborn.write_text(f"""import json, os, signal, time
+for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(number, signal.SIG_IGN)
+with open({str(log)!r}, 'a') as log:
+    log.write(json.dumps({{'engine': os.getppid(), 'pid': os.getpid()}}) + '\\n')
+time.sleep(60)
+""")
+        self.shell.write_text(self.shell.read_text().replace('os.execv(', f"""import subprocess
+subprocess.Popen([{sys.executable!r}, {str(stubborn)!r}], start_new_session=True,
+                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+os.execv("""))
+        _, body, child, attempt, launch, _ = self.running_job()
+        extra = self.evidence(log, 2)
+        for run in extra:
+            self.addCleanup(self.kill_if_alive, run['pid'])
+        self.assertEqual({run['engine'] for run in extra}, {attempt['engine'], launch['engine']})
+        self.assertEqual(self.cancellation(body), (200, 'not-requested'))
+        self.assertEqual(self.cancellation(body, 'POST'), (202, 'stopping'))
+        self.assert_cancelled(body, [body, child], [attempt, launch, *extra])
+        self.assertEqual((self.root / 'state/runs' / body['id'] / 'cancel').read_bytes(), b'')
+        self.assertEqual(len(self.shell_uses()), 2)
+
+    def test_cancel_leaves_other_jobs_alone(self):
+        _, body, child, attempt, launch, _ = self.running_job()
+        folder2, body2, child2, attempt2, launch2, _ = self.running_job('job2')
+        self.assertEqual(self.cancellation(body, 'POST'), (202, 'stopping'))
+        self.assert_cancelled(body, [body, child], [attempt, launch])
+        self.assertEqual(self.cancellation(body2), (200, 'not-requested'))
+        for run in (attempt2, launch2):
+            os.kill(run['pid'], 0)
+        (folder2 / 'release').touch()
+        self.assert_returned(body2, child2)
+        folder3, body3, child3, *_ = self.running_job('job3')
+        (folder3 / 'release').touch()
+        self.assert_returned(body3, child3)
+        self.assertEqual(len(self.shell_uses()), 6)
+
+    def test_cancel_refuses_a_child_launch_already_in_its_check(self):
+        hold = self.gate_checks('child')
+        folder, body, child = self.job()
+        attempt, token = self.attempt(folder, body)
+        hold.touch()
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            delayed = pool.submit(self.launch, self.child, child, token)
+            self.wait_until((self.root / 'checking').exists, 'child validation never started')
+            # Keep the attempt live so token revocation cannot mask a missing
+            # cancellation check at commit.
+            supervisor = self.supervisor([attempt['engine']])
+            os.kill(supervisor, signal.SIGSTOP)
+            try:
+                self.wait_until(lambda: 'T (stopped)' in Path(f'/proc/{supervisor}/status').read_text(),
+                                'supervisor still running')
+                self.assertEqual(self.cancellation(body, 'POST'), (202, 'stopping'))
+                hold.unlink()
+                status, reply = delayed.result()
+                self.assertEqual((status, reply['errors'][0]['error']), (409, 'job-cancelled'))
+            finally:
+                os.kill(supervisor, signal.SIGCONT)
+            self.assert_cancelled(body, [body], [attempt])
+        self.assertEqual(self.request('GET', '/runs/' + child['id'])[0], 404)
+        self.assertEqual(len(self.shell_uses()), 1)
+
+    def test_cancel_refuses_a_resume_already_in_its_check(self):
+        hold = self.gate_checks('parent')
+        folder, body, _ = self.job()
+        attempt, _ = self.attempt(folder, body)
+        self.kill_parent(attempt, body)
+        late = self.resume(body)
+        hold.touch()
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            delayed = pool.submit(self.launch, self.parent, late)
+            self.wait_until((self.root / 'checking').exists, 'parent validation never started')
+            self.assertEqual(self.cancellation(body, 'POST'), (200, 'cancelled'))
+            hold.unlink()
+            status, reply = delayed.result()
+        self.assertEqual((status, reply['errors'][0]['error']), (409, 'job-cancelled'))
+        self.assertEqual(self.request('GET', '/runs/' + late['id'])[0], 404)
+        self.assert_cancelled(body, [], [attempt])
+        self.assertEqual(len(self.shell_uses()), 1)
+
+    def test_cancel_overrides_a_success_that_was_not_recorded_yet(self):
+        folder, body, child, attempt, launch, _ = self.running_job()
+        supervisor = self.supervisor([launch['engine']])
+        os.kill(supervisor, signal.SIGSTOP)
+        try:
+            def state(pid):
+                return Path(f'/proc/{pid}/status').read_text().split('State:\t')[1][0]
+            self.wait_until(lambda: state(supervisor) == 'T', 'the supervisor never stopped')
+            (folder / 'release').touch()
+            self.wait_until(lambda: state(launch['engine']) == 'Z', 'the child never finished')
+            self.assertEqual(self.cancellation(body, 'POST'), (202, 'stopping'))
+        finally:
+            os.kill(supervisor, signal.SIGCONT)
+        self.assert_cancelled(body, [body, child], [attempt, launch])
+        for name in ('outputs.jsonl', 'events.jsonl'):
+            self.assertTrue((self.root / 'state/runs' / child['id'] / name).read_text(), name)
+
+    def test_cancel_stops_a_child_that_outlived_its_parent(self):
+        _, body, child, attempt, launch, _ = self.running_job()
+        self.kill_parent(attempt, body)
+        os.kill(launch['pid'], 0)
+        ended = self.request('GET', '/runs/' + body['id'])
+        self.assertEqual(self.cancellation(body, 'POST'), (202, 'stopping'))
+        self.assert_cancelled(body, [child], [attempt, launch])
+        self.assertEqual(self.request('GET', '/runs/' + body['id']), ended)
+
+    def test_original_job_stops_the_replacement_parent(self):
+        folder, body, child, attempt, launch, _ = self.running_job()
+        self.kill_parent(attempt, body)
+        again = self.resume(body)
+        self.assertEqual(self.launch(self.parent, again)[0], 200)
+        replacement, _ = self.attempt(folder, body, 2)
+        self.assertEqual(self.cancellation(body, 'POST'), (202, 'stopping'))
+        self.assert_cancelled(body, [again, child], [replacement, launch])
+        self.assertEqual(len(self.shell_uses()), 3)
+
+    def test_cancel_without_a_supervisor_stays_uncertain(self):
+        folder, body, _ = self.job()
+        attempt, _ = self.attempt(folder, body)
+        for pid in (attempt['engine'], attempt['pid']):
+            self.addCleanup(self.kill_if_alive, pid)
+        supervisor = self.supervisor([attempt['engine']])
+        os.kill(supervisor, signal.SIGKILL)
+        self.wait_until(lambda: not Path(f'/proc/{supervisor}').exists(), 'server never reaped the supervisor')
+        # The server may or may not have noticed the loss by now.
+        self.assertIn(self.cancellation(body, 'POST'), ((202, 'stopping'), (503, 'uncertain')))
+        self.wait_until(lambda: self.cancellation(body)[1] != 'stopping', 'the job never settled')
+        for _ in range(20):
+            self.assertEqual(self.cancellation(body), (200, 'uncertain'))
+            self.assertEqual(self.cancellation(body, 'POST'), (503, 'uncertain'))
+            self.assertIn(self.launch(self.parent, self.resume(body))[0], (409, 503))
+        self.assertEqual(len(self.shell_uses()), 1)
+
+    def test_cancel_survives_the_death_of_the_server(self):
+        _, body, child, attempt, launch, _ = self.running_job()
+        supervisors = [self.supervisor([run['engine']]) for run in (attempt, launch)]
+        # Force the crash between a durable request and any cleanup.
+        for pid in supervisors:
+            os.kill(pid, signal.SIGSTOP)
+        try:
+            self.wait_until(lambda: all('T (stopped)' in Path(f'/proc/{pid}/status').read_text()
+                                        for pid in supervisors), 'supervisors still running')
+            self.assertEqual(self.cancellation(body, 'POST'), (202, 'stopping'))
+            self.process.kill()
+            self.process.wait(timeout=5)
+        finally:
+            for pid in supervisors:
+                os.kill(pid, signal.SIGCONT)
+        self.wait_until(lambda: not any(Path(f'/proc/{pid}/fd/0').exists() for pid in supervisors),
+                        'cleanup never finished')
+        self.start()
+        self.assert_cancelled(body, [body, child], [attempt, launch])
+        self.assertEqual(len(self.shell_uses()), 2)
+
+    def test_invalid_marker_cannot_acknowledge_cancellation(self):
+        folder, body, _ = self.job()
+        attempt, _ = self.attempt(folder, body)
+        self.kill_parent(attempt, body)
+        (self.root / 'state/runs' / body['id'] / 'cancel').symlink_to('missing')
+        job = '/jobs/' + body['id']
+        self.assertEqual(self.request('POST', job + '/cancel')[0], 500)
+        self.assertEqual(self.request('GET', job)[0], 500)
+        self.assertEqual(self.launch(self.parent, self.resume(body))[0], 500)
+        self.assertEqual(len(self.shell_uses()), 1)
+
+    def test_only_the_operator_cancels_and_only_whole_jobs(self):
+        # Without a parent, a run of the child graph is an ordinary run.
+        plain = self.root / 'plain'
+        plain.mkdir()
+        (plain / 'release').touch()
+        ordinary = {'id': str(uuid.uuid4()),
+                    'inputs': {'child.value': {'folder': str(plain), 'answer': 'plain'}}}
+        self.assertEqual(self.launch(self.child, ordinary)[0], 200)
+        self.assertEqual(self.wait_run(ordinary['id'])['status'], 'ok')
+        folder, body, child, attempt, _, _ = self.running_job()
+        self.kill_parent(attempt, body)
+        again = self.resume(body)
+        self.assertEqual(self.launch(self.parent, again)[0], 200)
+        _, token = self.attempt(folder, body, 2)
+
+        for run in (child['id'], again['id'], ordinary['id'], str(uuid.uuid4()), 'malformed'):
+            self.assertEqual(self.request('GET', f'/jobs/{run}')[0], 404, run)
+            self.assertEqual(self.request('POST', f'/jobs/{run}/cancel')[0], 404, run)
+        job = f'/jobs/{body["id"]}'
+        for method, path in (('GET', job), ('POST', job + '/cancel')):
+            self.assertEqual(self.request(method, path, headers=self.bearer(token))[0], 403, path)
+            self.assertEqual(self.request(method, path, headers={})[0], 401, path)
+        headers = self.headers.copy()
+        del headers['X-Rhysis-Client']
+        self.assertEqual(self.request('POST', job + '/cancel', headers=headers)[0], 403)
+
+        self.assertEqual(self.cancellation(body), (200, 'not-requested'))
+        self.assertEqual(list((self.root / 'state').rglob('cancel')), [])
+        (folder / 'release').touch()
+        self.assert_returned(again, child)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root ignores the mode of a folder')
+    def test_cancel_that_cannot_be_stored_changes_nothing(self):
+        _, body, child, attempt, launch, _ = self.running_job()
+        directory = self.root / 'state/runs' / body['id']
+        mode = directory.stat().st_mode & 0o777
+        directory.chmod(0o500)
+        try:
+            self.assertEqual(self.request('POST', f'/jobs/{body["id"]}/cancel')[0], 500)
+            self.assertEqual(self.cancellation(body), (200, 'not-requested'))
+            for run in (attempt, launch):
+                os.kill(run['engine'], 0)
+                os.kill(run['pid'], 0)
+            for run in (body, child):
+                self.assertEqual(self.request('GET', '/runs/' + run['id'])[1]['status'], 'running')
+        finally:
+            directory.chmod(mode)
+        self.assertEqual(self.cancellation(body, 'POST'), (202, 'stopping'))
+        self.assert_cancelled(body, [body, child], [attempt, launch])
 
     def test_duplicate_parent_is_refused_at_startup(self):
         self.stop()

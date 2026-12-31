@@ -6,11 +6,15 @@
 //! hold it, and slow checks run before it is taken.
 use super::{
     check_process, existing_run, failure, grant::Grant, internal, launch_run,
-    restricted::Restricted, ApiError, ApiResult, App, RunRequest, StatusCode,
+    restricted::Restricted, supervision, ApiError, ApiResult, App, RunRequest, StatusCode,
 };
-use axum::{http::Method, Json};
+use axum::{
+    extract::{self, State},
+    http::Method,
+    Json,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -23,12 +27,41 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
 /// Stored next to run.json before the run is published, and never changed.
 /// A run that an operator started outside any job has none.
 pub const JOB_FILE: &str = "job.json";
+/// Empty file in the folder of a job's first attempt. Once it exists, the
+/// whole job is cancelled for good.
+const CANCEL_FILE: &str = "cancel";
+
+/// The cancellation marker of `job`, given the folder of any run.
+fn marker(run: &Path, job: &str) -> PathBuf {
+    run.with_file_name(job).join(CANCEL_FILE)
+}
+
+/// Do not follow links. A dangling link conflicts with create_new but
+/// looks absent to try_exists, so accepting it would lose the request.
+pub fn requested(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err(io::Error::other("invalid cancellation marker")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The marker that the supervisor of a run must watch, if a job owns the run.
+pub fn watched_marker(run: &Path) -> io::Result<Option<PathBuf>> {
+    let bytes = match fs::read(run.join(JOB_FILE)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    let owner: Owner = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    Ok(Some(marker(run, &owner.job)))
+}
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -100,6 +133,21 @@ impl Jobs {
     }
     fn busy(&self, job: &str, role: Role) -> bool {
         self.unresolved.iter().any(|run| self.owns(job, role, run))
+    }
+    /// How far the cancellation of a job has come.
+    fn progress(&self, job: &str) -> &'static str {
+        let mut left = self
+            .unresolved
+            .iter()
+            .filter(|run| self.owners.get(*run).is_some_and(|owner| owner.job == job))
+            .peekable();
+        if left.peek().is_none() {
+            "cancelled"
+        } else if left.any(|run| self.uncertain.contains(run)) {
+            "uncertain"
+        } else {
+            "stopping"
+        }
     }
 }
 
@@ -203,9 +251,13 @@ impl Managed {
 
     /// Publish the terminal record and release the slot together. On I/O
     /// failure stop waiters but leave the slot reserved until reconciliation.
-    pub async fn finish(&self, run: &str, dir: &Path, value: &Value) -> ApiResult<()> {
+    /// A cancellation overrules the result.
+    pub async fn finish(&self, run: &str, dir: &Path, mut value: Value) -> ApiResult<()> {
         let mut jobs = self.jobs.lock().await;
-        let result = super::finish_run(dir, value).await;
+        let result = match apply_cancellation(dir, jobs.owners.get(run), &mut value) {
+            Ok(()) => super::finish_run(dir, &value).await,
+            Err(e) => Err(internal(e)),
+        };
         if result.is_ok() {
             jobs.unresolved.remove(run);
         } else {
@@ -215,6 +267,90 @@ impl Managed {
     }
 }
 
+/// Turn the terminal record of a run into that of a cancelled one.
+pub fn apply_cancellation(dir: &Path, owner: Option<&Owner>, record: &mut Value) -> io::Result<()> {
+    let Some(owner) = owner else { return Ok(()) };
+    if !requested(&marker(dir, &owner.job))? {
+        return Ok(());
+    }
+    let earlier = if record["status"] == "ok" {
+        "The run had finished; its outputs are kept in outputs.jsonl."
+    } else {
+        record["error"].as_str().unwrap_or_default()
+    };
+    let error = format!(
+        "operator requested job cancellation. This run has stopped. External effects are unknown. {earlier}"
+    );
+    record["status"] = json!("failed");
+    record["outputs"] = json!([]);
+    record["error"] = json!(error);
+    Ok(())
+}
+
+/// Lock the jobs and find the one that `id` names.
+async fn find<'a>(app: &'a App, id: &str) -> ApiResult<(MutexGuard<'a, Jobs>, String)> {
+    let unknown = || failure(StatusCode::NOT_FOUND, "not-found", "unknown job");
+    let job = Uuid::parse_str(id).map_err(|_| unknown())?.to_string();
+    let managed = app.managed.as_ref().ok_or_else(unknown)?;
+    let jobs = managed.jobs.lock().await;
+    if !jobs.owns(&job, Role::Attempt, &job) {
+        return Err(unknown());
+    }
+    Ok((jobs, job))
+}
+
+/// Cancel a job for good. Supervisors see the marker and stop their runs.
+pub async fn cancel(
+    State(app): State<Arc<App>>,
+    extract::Path(id): extract::Path<String>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    // No await once this holds the lock: a lost client cannot split the rest,
+    // and every launch is either visible here or sees the marker.
+    let (jobs, job) = find(&app, &id).await?;
+    let dir = app.root.join("runs").join(&job);
+    match fs::File::create_new(dir.join(CANCEL_FILE)) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && is_cancelled(&app, &job)? => {}
+        result => {
+            result.map_err(internal)?.sync_all().map_err(internal)?;
+        }
+    }
+    // Also on a repeat, which must not hide that an earlier flush failed.
+    supervision::sync_dir(&dir).map_err(internal)?;
+    // The supervisor may not have flushed the initial run's rename yet.
+    supervision::sync_dir(&app.root.join("runs")).map_err(internal)?;
+    supervision::sync_dir(&app.root).map_err(internal)?;
+    let status = jobs.progress(&job);
+    let code = match status {
+        "cancelled" => StatusCode::OK,
+        "stopping" => StatusCode::ACCEPTED,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    Ok((code, Json(json!({"job":job,"status":status}))))
+}
+
+pub async fn status(
+    State(app): State<Arc<App>>,
+    extract::Path(id): extract::Path<String>,
+) -> ApiResult<Json<Value>> {
+    let (jobs, job) = find(&app, &id).await?;
+    let status = if is_cancelled(&app, &job)? {
+        jobs.progress(&job)
+    } else {
+        "not-requested"
+    };
+    Ok(Json(json!({"job":job,"status":status})))
+}
+
+fn is_cancelled(app: &App, job: &str) -> ApiResult<bool> {
+    let dir = app.root.join("runs").join(job);
+    requested(&dir.join(CANCEL_FILE)).map_err(internal)
+}
+fn refuse_cancelled(app: &App, job: &str) -> ApiResult<()> {
+    if is_cancelled(app, job)? {
+        return Err(conflict("job-cancelled", "the operator cancelled this job"));
+    }
+    Ok(())
+}
 fn conflict(kind: &str, message: &str) -> ApiError {
     failure(StatusCode::CONFLICT, kind, message)
 }
@@ -287,6 +423,7 @@ impl Launch {
                 if !profile.allows_child(&live.graph, &self.graph) {
                     return Err(denied("graph is not an approved child"));
                 }
+                refuse_cancelled(app, &live.job)?;
                 if jobs.busy(&live.job, Role::Child) {
                     return Err(conflict(
                         "child-active",
@@ -318,6 +455,7 @@ impl Launch {
                     let _ = existing_run(app, job, &self.graph, &self.inputs)
                         .await?
                         .ok_or_else(unknown)?;
+                    refuse_cancelled(app, job)?;
                     if jobs.busy(job, Role::Attempt) {
                         return Err(conflict(
                             "attempt-active",
