@@ -127,12 +127,39 @@ export function Viewer({
     let record: RunRecord | null = null
     let openedAfterEnd = false
     let empty = 0
+    const confirmation = new AbortController()
+    let retry: number | undefined
+    let deadline: number | undefined
     const source = openRunEvents(
       liveRunId,
       (event, offset) => {
         openedAfterEnd = false
         empty = 0
         if (event.type === 'run.finished') source.close()
+        if (event.type === 'run.finished' && event.status === 'ok') {
+          // The engine can succeed before the server fails to save its outputs.
+          // Hold just this event until the run record confirms the outcome.
+          const { signal } = confirmation
+          const confirm = async (delay: number) => {
+            const saved = await fetchRun(liveRunId, signal).catch(() => null)
+            if (signal.aborted) return
+            if (!saved || saved.status === 'running') {
+              retry = window.setTimeout(() => confirm(Math.min(4000, delay * 2)), delay)
+              return
+            }
+            window.clearTimeout(deadline)
+            const final = { ...event, status: saved.status, outputs: saved.outputs ?? [], error: saved.error }
+            setEvents((previous) => upsertEvent(previous, final, offset))
+            if (saved.status === 'failed') setLiveError(saved.error ?? 'The server could not save the run.')
+          }
+          deadline = window.setTimeout(() => {
+            confirmation.abort()
+            window.clearTimeout(retry)
+            setLiveError('Could not confirm the saved result. Reload the page to check again.')
+          }, 30000)
+          void confirm(250)
+          return
+        }
         setEvents((previous) => upsertEvent(previous, event, offset))
       },
       (reconnecting) => {
@@ -163,7 +190,12 @@ export function Viewer({
       setLiveError(null)
       openedAfterEnd = record !== null
     }
-    return () => source.close()
+    return () => {
+      source.close()
+      confirmation.abort()
+      window.clearTimeout(retry)
+      window.clearTimeout(deadline)
+    }
   }, [liveRunId])
 
   // Following the live tail keeps the cursor at the end of the log.
