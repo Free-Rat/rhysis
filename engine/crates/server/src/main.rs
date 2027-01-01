@@ -661,7 +661,7 @@ async fn launch_run(
                 }
                 let value = serde_json::to_value(&record).unwrap();
                 let result = match &app.managed {
-                    Some(managed) => managed.finish(&record.id, &dir, &value).await,
+                    Some(managed) => managed.finish(&record.id, &dir, value).await,
                     None => finish_run(&dir, &value).await,
                 };
                 if let Err(e) = result {
@@ -904,6 +904,12 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             // Only the record changes: the run is never started again.
             record["status"] = json!("failed");
             record["error"] = json!(error);
+            let name = entry.file_name();
+            jobs::apply_cancellation(
+                &entry.path(),
+                owners.get(name.to_string_lossy().as_ref()),
+                &mut record,
+            )?;
             finish_run(&entry.path(), &record)
                 .await
                 .map_err(|error| error.1.to_string())?;
@@ -939,6 +945,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             .route("/graphs", post(deny))
             .route("/runs", post(deny))
             .route("/catalog/{name}", get(deny))
+            .route("/jobs/{id}", get(jobs::status))
+            .route("/jobs/{id}/cancel", post(jobs::cancel))
     } else {
         Router::new()
             .route("/graphs", post(push_graph))

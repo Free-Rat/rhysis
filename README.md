@@ -403,6 +403,12 @@ For writes, browsers send the matching Origin. Clients without Origin must send
 The operator can still inspect previous runs and retrieve a matching retry.
 Starting new work always needs current approval.
 
+For managed children, the operator can `POST /jobs/{original-parent-id}/cancel`
+and poll `GET /jobs/{original-parent-id}`. A 404 during the initial launch
+confirms nothing. Retry once the job exists. The request blocks new attempts immediately. Only `cancelled` confirms cleanup
+of local processes. Earlier results remain in the history.
+Reconcile any external writes separately. See [ManagedChildren](tests/test_server.py).
+
 ### Local nodes (no catalog rebuild)
 
 For local, supervised use, a node can be a directory with an executable `node`
